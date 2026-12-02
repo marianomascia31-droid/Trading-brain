@@ -28,6 +28,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 .bar{display:flex;gap:6px;padding:6px 10px;background:var(--sf);border-bottom:1px solid var(--bd);overflow-x:auto}
 .bar button{padding:6px 12px;border-radius:8px;background:var(--gr);font-weight:600;white-space:nowrap}
 .bar button.on{background:var(--ac);color:var(--ac2)}
+#onb{min-width:56px}
+#onb.on{background:var(--up);color:#fff}
 #wrap{flex:1;min-height:0;position:relative;background:var(--sf)}
 #cv{display:block;touch-action:pan-y}
 #badge{position:absolute;left:8px;top:8px;max-width:calc(100% - 70px);background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:7px 10px;font-size:13px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.18)}
@@ -46,14 +48,14 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </header>
 <div class="bar" id="tfs"></div>
 <div class="bar" id="tools">
-  <button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button>
+  <button data-t="on" id="onb">OFF</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button>
 </div>
 <div id="wrap"><canvas id="cv"></canvas><div id="badge"></div><div id="tag">Dati Twelve Data · aggiornamento ogni 3 minuti</div></div>
 <script>
 const SY=[{n:'Oro',s:'XAU/USD',q:'XAU/USD',p:3660},{n:'US500',s:'S&P 500 (ETF SPY)',q:'SPY',p:600},{n:'Nasdaq',s:'Nasdaq 100 (ETF QQQ)',q:'QQQ',p:600},{n:'EUR/USD',s:'EURUSD',q:'EUR/USD',p:1.16}];
 const TF=['M5','M15','H1','H4','D1'],IV=['5min','15min','1h','4h','1day'];
 const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d'),wrap=$('wrap');
-let si=0,ti=1,tool='',dr=[],draft=null,C=[],A=null,det=false,G={},LRES=null,ver=0;
+let si=0,ti=1,tool='',dr=[],draft=null,C=[],A=null,det=false,G={},LRES=null,ver=0,on=false,from=0;
 const col=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt=p=>p.toFixed(SY[si].p<10?4:2);
 let KEY='',msg='';try{KEY=localStorage.getItem('td_key')||''}catch(e){}
@@ -63,7 +65,7 @@ async function td(n){const u='https://api.twelvedata.com/time_series?symbol='+en
 const ema=(a,n)=>{const k=2/(n+1);let e=a[0];return a.map((v,i)=>i?e=v*k+e*(1-k):e)};
 function rsi(c,n=14){const r=Array(c.length).fill(50);let g=0,l=0;for(let i=1;i<c.length;i++){const d=c[i]-c[i-1],u=Math.max(d,0),w=Math.max(-d,0);if(i<=n){g+=u/n;l+=w/n}else{g=(g*(n-1)+u)/n;l=(l*(n-1)+w)/n}if(i>=n)r[i]=l?100-100/(1+g/l):100}return r}
 function atr(C,n=14){const a=[];let e=0;C.forEach((x,i)=>{const t=i?Math.max(x.h-x.l,Math.abs(x.h-C[i-1].c),Math.abs(x.l-C[i-1].c)):x.h-x.l;e=i<n?(e*i+t)/(i+1):(e*(n-1)+t)/n;a.push(e)});return a}
-function analyze(C){
+function analyze(C,from){
  const c=C.map(x=>x.c),e20=ema(c,20),e50=ema(c,50),r=rsi(c),at=atr(C);
  const sc=(i,d)=>{let s=0,w=[];
   if(d*(e20[i]-e50[i])>0&&d*(c[i]-e50[i])>0){s+=25;w.push('Trend '+(d>0?'rialzista':'ribassista')+' (medie 20/50)')}
@@ -76,7 +78,7 @@ function analyze(C){
   if(at[i]<=1.6*av){s+=10;w.push('Volatilità nella norma')}
   return{s,w}};
  const marks=[];let pos=null;
- for(let i=55;i<C.length;i++){const x=C[i];
+ for(let i=Math.max(55,from);i<C.length;i++){const x=C[i];
   if(pos){let out=false;
    if(pos.d>0){if(x.l<=pos.sl||x.h>=pos.tp||sc(i,-1).s>=70)out=true}
    else{if(x.h>=pos.sl||x.l<=pos.tp||sc(i,1).s>=70)out=true}
@@ -84,24 +86,27 @@ function analyze(C){
   const b=sc(i,1),s=sc(i,-1),d=b.s>=s.s?1:-1,m=d>0?b:s;
   if(m.s>=70){pos={d,i,score:m.s,w:m.w,entry:c[i],sl:c[i]-d*1.5*at[i],tp:c[i]+d*3*at[i]};marks.push({i,t:d>0?'buy':'sell'})}}
  const n=C.length-1;return{marks,pos,e20,e50,b:sc(n,1),s:sc(n,-1)}}
+const run=()=>{A=analyze(C.slice(0,-1),on?from:1e9)};
 function pill(x,y,t,c){cx.font='bold 11px system-ui,sans-serif';const w=cx.measureText(t).width+12;cx.fillStyle=c;cx.beginPath();cx.roundRect(x-w/2,y-9,w,18,5);cx.fill();cx.fillStyle='#fff';cx.textAlign='center';cx.textBaseline='middle';cx.fillText(t,x,y+.5)}
 function tri(x,y,d,c){cx.fillStyle=c;cx.beginPath();cx.moveTo(x,y);cx.lineTo(x-8,y+d*14);cx.lineTo(x+8,y+d*14);cx.closePath();cx.fill()}
 function draw(){
  const W=wrap.clientWidth,H=wrap.clientHeight,dp=devicePixelRatio||1;if(!W||!C.length)return;
  cv.width=W*dp;cv.height=H*dp;cv.style.width=W+'px';cv.style.height=H+'px';cx.setTransform(dp,0,0,dp,0,0);
- const tx=col('--tx'),mu=col('--mu'),gr=col('--gr'),up=col('--up'),dn=col('--dn'),cl=col('--cl');
+ const mu=col('--mu'),gr=col('--gr'),up=col('--up'),dn=col('--dn'),cl=col('--cl');
  cx.fillStyle=col('--sf');cx.fillRect(0,0,W,H);
- const V=70,st=C.length-V,pw=W-56,ph=H-22,step=pw/V,vis=C.slice(st);
+ const V=70,T=46,st=C.length-V,pw=W-56,ph=H-22,step=pw/V,vis=C.slice(st);
  let hi=Math.max(...vis.map(x=>x.h)),lo=Math.min(...vis.map(x=>x.l));
  if(A.pos){hi=Math.max(hi,A.pos.tp,A.pos.sl);lo=Math.min(lo,A.pos.tp,A.pos.sl)}
- const pad=(hi-lo)*.1;hi+=pad;lo-=pad;G={st,step,hi,lo,ph};
- const X=i=>(i-st+.5)*step,Y=p=>8+(hi-p)/(hi-lo)*(ph-8);
+ const pad=(hi-lo)*.06;hi+=pad;lo-=pad;G={st,step,hi,lo,ph,T};
+ const X=i=>(i-st+.5)*step,Y=p=>T+(hi-p)/(hi-lo)*(ph-T);
  cx.font='11px system-ui,sans-serif';cx.textBaseline='middle';
  for(let k=0;k<=5;k++){const p=lo+(hi-lo)*k/5,y=Y(p);cx.strokeStyle=gr;cx.lineWidth=1;cx.beginPath();cx.moveTo(0,y);cx.lineTo(pw,y);cx.stroke();cx.fillStyle=mu;cx.textAlign='left';cx.fillText(fmt(p),pw+4,y)}
  vis.forEach((x,k)=>{const i=st+k,xx=X(i),u=x.c>=x.o,c=u?up:dn;cx.strokeStyle=c;cx.fillStyle=c;cx.lineWidth=1;cx.beginPath();cx.moveTo(xx,Y(x.h));cx.lineTo(xx,Y(x.l));cx.stroke();
   const t=Y(Math.max(x.o,x.c)),b=Y(Math.min(x.o,x.c));cx.fillRect(xx-step*.34,t,step*.68,Math.max(1,b-t))});
  [[A.e20,'#f0a020'],[A.e50,'#9a7cf0']].forEach(([e,c])=>{cx.strokeStyle=c;cx.lineWidth=1.2;cx.beginPath();for(let i=st;i<e.length;i++)i===st?cx.moveTo(X(i),Y(e[i])):cx.lineTo(X(i),Y(e[i]));cx.stroke()});
- const p=A.pos;if(p){cx.setLineDash([5,4]);[[p.entry,mu,'Entrata'],[p.sl,dn,'Stop'],[p.tp,up,'Target']].forEach(([v,c,t])=>{const y=Y(v);cx.strokeStyle=c;cx.lineWidth=1.2;cx.beginPath();cx.moveTo(Math.max(0,X(p.i)),y);cx.lineTo(pw,y);cx.stroke();cx.fillStyle=c;cx.textAlign='left';cx.fillText(t,Math.max(4,X(p.i)+6),y-7)});cx.setLineDash([]);const pc=p.d*(C[C.length-1].c/p.entry-1)*100;pill(pw-42,Y(p.entry),(pc>=0?'+':'')+pc.toFixed(2)+'%',pc>=0?up:dn)}
+ const p=A.pos;if(p){cx.setLineDash([5,4]);[[p.entry,mu,'Entrata'],[p.sl,dn,'Stop'],[p.tp,up,'Target']].forEach(([v,c,t])=>{const y=Y(v);cx.strokeStyle=c;cx.lineWidth=1.2;cx.beginPath();cx.moveTo(Math.max(0,X(p.i)),y);cx.lineTo(pw,y);cx.stroke();
+  const lx=Math.max(4,X(p.i)+6),tw=cx.measureText(t).width;cx.setLineDash([]);cx.fillStyle=col('--sf');cx.globalAlpha=.85;cx.fillRect(lx-2,y-18,tw+4,14);cx.globalAlpha=1;cx.fillStyle=c;cx.textAlign='left';cx.fillText(t,lx,y-11);cx.setLineDash([5,4])});
+  cx.setLineDash([]);const pc=p.d*(C[C.length-1].c/p.entry-1)*100;pill(pw-42,Y(p.entry),(pc>=0?'+':'')+pc.toFixed(2)+'%',pc>=0?up:dn)}
  A.marks.forEach(m=>{if(m.i<st)return;const x=X(m.i),k=C[m.i];
   if(m.t==='buy'){const y=Y(k.l)+8;tri(x,y,1,up);pill(x,y+27,'BUY',up)}
   else if(m.t==='sell'){const y=Y(k.h)-8;tri(x,y,-1,dn);pill(x,Math.max(12,y-27),'SELL',dn)}
@@ -111,21 +116,28 @@ function draw(){
  L.forEach(d=>{cx.beginPath();cx.moveTo(X(d.a.i),Y(d.a.p));cx.lineTo(X(d.b.i),Y(d.b.p));cx.stroke()});
  dr.filter(d=>d.k==='d').forEach(d=>{cx.beginPath();cx.arc(X(d.a.i),Y(d.a.p),4.5,0,7);cx.fill()})}
 function head(){const s=SY[si];$('name').textContent=s.n;$('sub').textContent=s.s+' · '+TF[ti];if(C.length<2){$('last').textContent='';$('chg').textContent='';return}const n=C.length-1,l=C[n].c,ch=(l/C[n-1].c-1)*100;
- $('name').textContent=s.n;$('sub').textContent=s.s+' · '+TF[ti];$('last').textContent=fmt(l);
- $('chg').textContent=(ch>=0?'+':'')+ch.toFixed(2)+'%';$('chg').className=ch>=0?'up':'dn'}
-function badge(){const b=$('badge');if(!A){b.textContent=msg;return}const p=A.pos;let h,d;
+ $('last').textContent=fmt(l);$('chg').textContent=(ch>=0?'+':'')+ch.toFixed(2)+'%';$('chg').className=ch>=0?'up':'dn'}
+function badge(){const b=$('badge');if(!A){b.textContent=msg;return}
+ const m2=msg?`<div class="d">${msg}</div>`:'';
+ if(!on){b.innerHTML='<b>Analisi spenta</b> · tocca ON'+m2;return}
+ const p=A.pos;let h,d;
  if(p){const c=p.d>0?'up':'dn';const pc=p.d*(C[C.length-1].c/p.entry-1)*100;h=`<b class="${c}">${p.d>0?'BUY':'SELL'} ${p.score}/100</b> in corso · <b class="${pc>=0?'up':'dn'}">${pc>=0?'+':''}${pc.toFixed(2)}%</b>`;
   d=`<div>Entrata ${fmt(p.entry)} · Stop ${fmt(p.sl)} · Target ${fmt(p.tp)}</div>`+p.w.map(x=>'• '+x).join('<br>')}
  else{const m=A.b.s>=A.s.s?A.b:A.s,dir=A.b.s>=A.s.s?'BUY':'SELL';h=`<b>Nessun segnale</b> · ${dir} ${m.s}/100`+(LRES!==null?` · ultima: <b class="${LRES>=0?'up':'dn'}">${LRES>=0?'+':''}${LRES.toFixed(2)}%</b>`:'');
   d='Il segnale parte da 70/100. Ora aspetto conferme.<br>'+(m.w.length?m.w.map(x=>'• '+x).join('<br>'):'Nessuna condizione soddisfatta.')}
- b.innerHTML=h+(msg?`<div class="d">${msg}</div>`:'')+(det?`<div class="d">${d}</div>`:'')}
-async function load(){C=[];A=null;dr=[];draft=null;LRES=null;msg='';const my=++ver;
+ b.innerHTML=h+m2+(det?`<div class="d">${d}</div>`:'')}
+async function load(){C=[];A=null;dr=[];draft=null;LRES=null;msg='';on=false;const ob=$('onb');ob.textContent='OFF';ob.classList.remove('on');const my=++ver;
  [...$('dd').children].forEach((e,i)=>e.classList.toggle('on',i===si));[...$('tfs').children].forEach((e,i)=>e.classList.toggle('on',i===ti));
  head();draw();
  if(!KEY){msg='Tocca Chiave e incolla la chiave API di Twelve Data.';badge();return}
  msg='Carico i prezzi…';badge();
- try{const d=await td(300);if(my!==ver)return;C=d;A=analyze(C.slice(0,-1));msg=''}catch(e){if(my!==ver)return;msg='Errore: '+e.message}
+ try{const d=await td(300);if(my!==ver)return;C=d;run();msg=''}catch(e){if(my!==ver)return;msg='Errore: '+e.message}
  head();badge();draw()}
+async function refresh(){if(!KEY||!C.length||document.hidden)return;const my=ver;
+ try{const d=await td(3);if(my!==ver)return;for(const x of d){const k=C.findIndex(y=>y.t===x.t);if(k>=0)C[k]=x;else if(x.t>C[C.length-1].t)C.push(x)}
+ run();const x=C[C.length-1],p=A.pos;
+ if(p&&(p.d>0?(x.l<=p.sl||x.h>=p.tp):(x.h>=p.sl||x.l<=p.tp))){const ex=p.d>0?(x.l<=p.sl?p.sl:p.tp):(x.h>=p.sl?p.sl:p.tp);LRES=p.d*(ex/p.entry-1)*100;A.marks.push({i:C.length-1,t:'close',d:p.d});A.pos=null}
+ msg='';head();badge();draw()}catch(e){msg='Errore aggiornamento: '+e.message;badge()}}
 $('dd').innerHTML=SY.map((s,i)=>`<button data-i="${i}"><b>${s.n}</b><span>${s.s}</span></button>`).join('');
 $('tfs').innerHTML=TF.map((t,i)=>`<button data-i="${i}">${t}</button>`).join('');
 $('menu').onclick=e=>{e.stopPropagation();$('dd').hidden=!$('dd').hidden};
@@ -133,21 +145,19 @@ document.addEventListener('click',()=>{$('dd').hidden=true});
 $('dd').onclick=e=>{const b=e.target.closest('button');if(b){si=+b.dataset.i;$('dd').hidden=true;load()}};
 $('tfs').onclick=e=>{const b=e.target.closest('button');if(b){ti=+b.dataset.i;load()}};
 $('tools').onclick=e=>{const b=e.target.closest('button');if(!b)return;const t=b.dataset.t;
- if(t==='key'){const k=prompt('Incolla la chiave API di Twelve Data',KEY);if(k!==null){KEY=k.trim();try{localStorage.setItem('td_key',KEY)}catch(e){}load()}return}if(t==='clear'){dr=[];draft=null;draw();return}
+ if(t==='on'){if(!A)return;on=!on;if(on)from=C.length-2;b.textContent=on?'ON':'OFF';b.classList.toggle('on',on);LRES=null;run();head();badge();draw();if(on)refresh();return}
+ if(t==='key'){const k=prompt('Incolla la chiave API di Twelve Data',KEY);if(k!==null){KEY=k.trim();try{localStorage.setItem('td_key',KEY)}catch(e){}load()}return}
+ if(t==='clear'){dr=[];draft=null;draw();return}
  tool=tool===t?'':t;cv.style.touchAction=tool?'none':'pan-y';[...$('tools').children].forEach(x=>{if(x.dataset.t==='line'||x.dataset.t==='dot')x.classList.toggle('on',x.dataset.t===tool)})};
 $('badge').onclick=()=>{det=!det;badge()};
-const pt=e=>{const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;return{i:x/G.step+G.st-.5,p:G.hi-(y-8)/(G.ph-8)*(G.hi-G.lo),x,y}};
+const pt=e=>{const r=cv.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;return{i:x/G.step+G.st-.5,p:G.hi-(y-G.T)/(G.ph-G.T)*(G.hi-G.lo),x,y}};
 cv.onpointerdown=e=>{if(!tool)return;const q=pt(e);if(tool==='dot'){dr.push({k:'d',a:q});draw()}else{draft={a:q,b:q};cv.setPointerCapture(e.pointerId)}};
 cv.onpointermove=e=>{if(draft){draft.b=pt(e);draw()}};
 cv.onpointerup=()=>{if(draft){if(Math.hypot(draft.b.x-draft.a.x,draft.b.y-draft.a.y)>8)dr.push({k:'l',a:draft.a,b:draft.b});draft=null;draw()}};
 new ResizeObserver(draw).observe(wrap);
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw);
 load();
-setInterval(async()=>{if(!KEY||!C.length||document.hidden)return;const my=ver;
- try{const d=await td(3);if(my!==ver)return;for(const x of d){const k=C.findIndex(y=>y.t===x.t);if(k>=0)C[k]=x;else if(x.t>C[C.length-1].t)C.push(x)}
- A=analyze(C.slice(0,-1));const x=C[C.length-1],p=A.pos;
- if(p&&(p.d>0?(x.l<=p.sl||x.h>=p.tp):(x.h>=p.sl||x.l<=p.tp))){const ex=p.d>0?(x.l<=p.sl?p.sl:p.tp):(x.h>=p.sl?p.sl:p.tp);LRES=p.d*(ex/p.entry-1)*100;A.marks.push({i:C.length-1,t:'close',d:p.d});A.pos=null}
- msg='';head();badge();draw()}catch(e){msg='Errore aggiornamento: '+e.message;badge()}},180000);
+setInterval(refresh,180000);
 </script>
 </body>
 </html>
