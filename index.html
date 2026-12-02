@@ -26,6 +26,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #dd button.on{background:var(--gr)}
 #dd span{color:var(--mu);font-size:12px}
 .bar{display:flex;gap:6px;padding:6px 10px;background:var(--sf);border-bottom:1px solid var(--bd);overflow-x:auto}
+#tools{flex-wrap:wrap}
 .bar button{padding:6px 12px;border-radius:8px;background:var(--gr);font-weight:600;white-space:nowrap}
 .bar button.on{background:var(--ac);color:var(--ac2)}
 #onb{min-width:56px}
@@ -48,14 +49,14 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </header>
 <div class="bar" id="tfs"></div>
 <div class="bar" id="tools">
-  <button data-t="on" id="onb">OFF</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button>
+  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button>
 </div>
-<div id="wrap"><canvas id="cv"></canvas><div id="badge"></div><div id="tag">Dati Twelve Data · aggiornamento ogni 3 minuti</div></div>
+<div id="wrap"><canvas id="cv"></canvas><div id="badge"></div><div id="tag">v2 · Dati Twelve Data · aggiornamento ogni 3 minuti</div></div>
 <script>
 const SY=[{n:'Oro',s:'XAU/USD',q:'XAU/USD',p:3660},{n:'US500',s:'S&P 500 (ETF SPY)',q:'SPY',p:600},{n:'Nasdaq',s:'Nasdaq 100 (ETF QQQ)',q:'QQQ',p:600},{n:'EUR/USD',s:'EURUSD',q:'EUR/USD',p:1.16}];
 const TF=['M5','M15','H1','H4','D1'],IV=['5min','15min','1h','4h','1day'];
 const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d'),wrap=$('wrap');
-let si=0,ti=1,tool='',dr=[],draft=null,C=[],A=null,det=false,G={},LRES=null,ver=0,on=false,from=0;
+let si=0,ti=1,tool='',dr=[],draft=null,C=[],A=null,det=false,G={},LRES=null,ver=0,on=false,from=0,thr=80;
 const col=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const fmt=p=>p.toFixed(SY[si].p<10?4:2);
 let KEY='',msg='';try{KEY=localStorage.getItem('td_key')||''}catch(e){}
@@ -65,7 +66,7 @@ async function td(n){const u='https://api.twelvedata.com/time_series?symbol='+en
 const ema=(a,n)=>{const k=2/(n+1);let e=a[0];return a.map((v,i)=>i?e=v*k+e*(1-k):e)};
 function rsi(c,n=14){const r=Array(c.length).fill(50);let g=0,l=0;for(let i=1;i<c.length;i++){const d=c[i]-c[i-1],u=Math.max(d,0),w=Math.max(-d,0);if(i<=n){g+=u/n;l+=w/n}else{g=(g*(n-1)+u)/n;l=(l*(n-1)+w)/n}if(i>=n)r[i]=l?100-100/(1+g/l):100}return r}
 function atr(C,n=14){const a=[];let e=0;C.forEach((x,i)=>{const t=i?Math.max(x.h-x.l,Math.abs(x.h-C[i-1].c),Math.abs(x.l-C[i-1].c)):x.h-x.l;e=i<n?(e*i+t)/(i+1):(e*(n-1)+t)/n;a.push(e)});return a}
-function analyze(C,from){
+function analyze(C,from,thr){
  const c=C.map(x=>x.c),e20=ema(c,20),e50=ema(c,50),r=rsi(c),at=atr(C);
  const sc=(i,d)=>{let s=0,w=[];
   if(d*(e20[i]-e50[i])>0&&d*(c[i]-e50[i])>0){s+=25;w.push('Trend '+(d>0?'rialzista':'ribassista')+' (medie 20/50)')}
@@ -77,16 +78,17 @@ function analyze(C,from){
   const av=at.slice(i-50,i).reduce((a,b)=>a+b,0)/50;
   if(at[i]<=1.6*av){s+=10;w.push('Volatilità nella norma')}
   return{s,w}};
- const marks=[];let pos=null;
+ const marks=[];let pos=null,cd=0;
  for(let i=Math.max(55,from);i<C.length;i++){const x=C[i];
   if(pos){let out=false;
-   if(pos.d>0){if(x.l<=pos.sl||x.h>=pos.tp||sc(i,-1).s>=70)out=true}
-   else{if(x.h>=pos.sl||x.l<=pos.tp||sc(i,1).s>=70)out=true}
-   if(out){marks.push({i,t:'close',d:pos.d});pos=null}continue}
+   if(pos.d>0){if(x.l<=pos.sl||x.h>=pos.tp||sc(i,-1).s>=thr)out=true}
+   else{if(x.h>=pos.sl||x.l<=pos.tp||sc(i,1).s>=thr)out=true}
+   if(out){marks.push({i,t:'close',d:pos.d});pos=null;cd=i+6}continue}
+  if(i<cd)continue;
   const b=sc(i,1),s=sc(i,-1),d=b.s>=s.s?1:-1,m=d>0?b:s;
-  if(m.s>=70){pos={d,i,score:m.s,w:m.w,entry:c[i],sl:c[i]-d*1.5*at[i],tp:c[i]+d*3*at[i]};marks.push({i,t:d>0?'buy':'sell'})}}
+  if(m.s>=thr){pos={d,i,score:m.s,w:m.w,entry:c[i],sl:c[i]-d*1.5*at[i],tp:c[i]+d*3*at[i]};marks.push({i,t:d>0?'buy':'sell'})}}
  const n=C.length-1;return{marks,pos,e20,e50,b:sc(n,1),s:sc(n,-1)}}
-const run=()=>{A=analyze(C.slice(0,-1),on?from:1e9)};
+const run=()=>{A=analyze(C.slice(0,-1),on?from:1e9,thr)};
 function pill(x,y,t,c){cx.font='bold 11px system-ui,sans-serif';const w=cx.measureText(t).width+12;cx.fillStyle=c;cx.beginPath();cx.roundRect(x-w/2,y-9,w,18,5);cx.fill();cx.fillStyle='#fff';cx.textAlign='center';cx.textBaseline='middle';cx.fillText(t,x,y+.5)}
 function tri(x,y,d,c){cx.fillStyle=c;cx.beginPath();cx.moveTo(x,y);cx.lineTo(x-8,y+d*14);cx.lineTo(x+8,y+d*14);cx.closePath();cx.fill()}
 function draw(){
@@ -124,7 +126,7 @@ function badge(){const b=$('badge');if(!A){b.textContent=msg;return}
  if(p){const c=p.d>0?'up':'dn';const pc=p.d*(C[C.length-1].c/p.entry-1)*100;h=`<b class="${c}">${p.d>0?'BUY':'SELL'} ${p.score}/100</b> in corso · <b class="${pc>=0?'up':'dn'}">${pc>=0?'+':''}${pc.toFixed(2)}%</b>`;
   d=`<div>Entrata ${fmt(p.entry)} · Stop ${fmt(p.sl)} · Target ${fmt(p.tp)}</div>`+p.w.map(x=>'• '+x).join('<br>')}
  else{const m=A.b.s>=A.s.s?A.b:A.s,dir=A.b.s>=A.s.s?'BUY':'SELL';h=`<b>Nessun segnale</b> · ${dir} ${m.s}/100`+(LRES!==null?` · ultima: <b class="${LRES>=0?'up':'dn'}">${LRES>=0?'+':''}${LRES.toFixed(2)}%</b>`:'');
-  d='Il segnale parte da 70/100. Ora aspetto conferme.<br>'+(m.w.length?m.w.map(x=>'• '+x).join('<br>'):'Nessuna condizione soddisfatta.')}
+  d='Il segnale parte da '+thr+'/100. Ora aspetto conferme.<br>'+(m.w.length?m.w.map(x=>'• '+x).join('<br>'):'Nessuna condizione soddisfatta.')}
  b.innerHTML=h+m2+(det?`<div class="d">${d}</div>`:'')}
 async function load(){C=[];A=null;dr=[];draft=null;LRES=null;msg='';on=false;const ob=$('onb');ob.textContent='OFF';ob.classList.remove('on');const my=++ver;
  [...$('dd').children].forEach((e,i)=>e.classList.toggle('on',i===si));[...$('tfs').children].forEach((e,i)=>e.classList.toggle('on',i===ti));
@@ -146,6 +148,7 @@ $('dd').onclick=e=>{const b=e.target.closest('button');if(b){si=+b.dataset.i;$('
 $('tfs').onclick=e=>{const b=e.target.closest('button');if(b){ti=+b.dataset.i;load()}};
 $('tools').onclick=e=>{const b=e.target.closest('button');if(!b)return;const t=b.dataset.t;
  if(t==='on'){if(!A)return;on=!on;if(on)from=C.length-2;b.textContent=on?'ON':'OFF';b.classList.toggle('on',on);LRES=null;run();head();badge();draw();if(on)refresh();return}
+ if(t==='thr'){thr=thr===70?80:thr===80?90:70;b.textContent='Soglia '+thr;if(A){run();head();badge();draw()}return}
  if(t==='key'){const k=prompt('Incolla la chiave API di Twelve Data',KEY);if(k!==null){KEY=k.trim();try{localStorage.setItem('td_key',KEY)}catch(e){}load()}return}
  if(t==='clear'){dr=[];draft=null;draw();return}
  tool=tool===t?'':t;cv.style.touchAction=tool?'none':'pan-y';[...$('tools').children].forEach(x=>{if(x.dataset.t==='line'||x.dataset.t==='dot')x.classList.toggle('on',x.dataset.t===tool)})};
