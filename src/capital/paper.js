@@ -2,6 +2,7 @@ import { allocateCapital, capitalSettings, createCapitalBook, markCapital, settl
 import { observeDay } from './daily.js';
 import { recordEntry, signalDiagnostics, trackExcursion, tradeDiagnostics } from './diagnostics.js';
 import { seriesKey } from '../market.js';
+import { assessAllocation, paperAllocationSettings } from '../live/risk-guard.js';
 
 export function configurePaperCapital(root, enabled, settings) {
   const prior = root.paperCapital;
@@ -17,7 +18,7 @@ export function configurePaperCapital(root, enabled, settings) {
     book: book?.initial === validated.initial ? book : createCapitalBook(validated.initial) };
 }
 
-export function paperCapitalHooks(root, instrument, frame, context) {
+export function paperCapitalHooks(root, instrument, frame, context, reliable) {
   const paper = root.paperCapital;
   if (!paper) return {};
   return {
@@ -26,7 +27,9 @@ export function paperCapitalHooks(root, instrument, frame, context) {
     },
     onFill(position, bar, observedAt) {
       if (!paper.enabled) return;
-      const result = allocateCapital(paper.book, position, observedAt, paper.settings, bar);
+      const settings = paperAllocationSettings(paper.settings, root.riskGuard);
+      const result = allocateCapital(paper.book, position, observedAt, settings, bar,
+        trade => assessAllocation(paper.book, trade, root.riskGuard, observedAt, reliable));
       position.capitalStatus = result.trade ? 'allocated' : 'denied';
       if (result.trade) {
         const signal = root.signals.findLast(mark => mark.positionId === position.id && mark.type !== 'CLOSE');
@@ -39,9 +42,9 @@ export function paperCapitalHooks(root, instrument, frame, context) {
       } else position.capitalReason = result.reason;
       // The technical position still follows the original signal lifecycle.
     },
-    onPositionMark(position, bar) {
+    onPositionMark(position, bar, observedAt) {
       if (position.capitalDiagnostic) trackExcursion(position.capitalDiagnostic, position, bar);
-      markCapital(paper.book, position.id, bar.c, bar.end, bar);
+      markCapital(paper.book, position.id, bar.c, bar.end, bar, observedAt);
     },
     onPositionClosed(position, bar, observedAt) {
       const closed = settleCapital(paper.book, position, bar, observedAt);

@@ -130,27 +130,33 @@ export function valueCapitalTrade(trade, price, at, quote = {}) {
   return { exitPrice, exitRaw: price, exitAt: at, exitRate, exitSpreadTicks: exitSpec.spreadTicks, fees, overnight, nights, friction, gross, net, r: net / trade.initialRisk };
 }
 
-export function allocateCapital(book, position, at, settings, quote) {
+export function allocateCapital(book, position, at, settings, quote, guard) {
   if (book.open[position.id]) return { trade: book.open[position.id] };
   const status = capitalStatus(book, settings.brokers[position.instrument], at, settings.daily);
   const allocation = status.block ? { reason: status.block } : sizeCapitalPosition(position, settings, status.free, book.balance, quote);
-  if (allocation.reason) {
+  const reason = allocation.reason ?? guard?.(allocation.trade);
+  if (reason) {
     book.denied++;
     const denials = book.denials ??= {};
-    denials[allocation.reason] = (denials[allocation.reason] ?? 0) + 1;
-    return allocation;
+    denials[reason] = (denials[reason] ?? 0) + 1;
+    return { reason };
   }
   const { trade } = allocation;
   book.open[trade.id] = trade;
-  trade.markNet = valueCapitalTrade(trade, position.entry.price, position.entry.at, quote).net;
+  markCapital(book, trade.id, position.entry.price, position.entry.at, quote, at);
   status.day.entries++;
   book.peakMargin = Math.max(book.peakMargin, status.used + trade.margin);
   return allocation;
 }
 
-export function markCapital(book, id, price, at, quote) {
+export function markCapital(book, id, price, at, quote, observedAt = at) {
   const trade = book.open[id];
-  if (trade) trade.markNet = valueCapitalTrade(trade, price, at, quote).net;
+  if (trade) {
+    trade.markNet = valueCapitalTrade(trade, price, at, quote).net;
+    trade.markAt = at;
+    trade.markObservedAt = observedAt;
+    trade.markPrice = price;
+  }
 }
 
 export function settleCapital(book, position, bar, observedAt) {

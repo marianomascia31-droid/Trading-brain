@@ -2,7 +2,7 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.6.0';
+export const APP_VERSION = '3.7.0';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {

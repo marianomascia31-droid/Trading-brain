@@ -11,7 +11,10 @@ const head = '<head>';
 if (!html.includes(head)) throw new Error('Tag head mancante');
 await mkdir(resolve(destination), { recursive: true });
 await mkdir(preview);
-await cp(join(root, 'src'), join(preview, 'src'), { recursive: true, errorOnExist: true, force: false });
+const staticAssets = ['src', 'icons', 'manifest.webmanifest', 'sw.js', 'pwa-assets.js'];
+for (const name of staticAssets) {
+  await cp(join(root, name), join(preview, name), { recursive: true, errorOnExist: true, force: false });
+}
 await writeFile(join(preview, 'index.html'), html.replace(head,
   head + '\n<meta name="trading-brain-storage" content="preview">'), { flag: 'wx' });
 console.log(preview);

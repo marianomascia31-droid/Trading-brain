@@ -1,13 +1,13 @@
 import { frames, instrumentFor, instruments, seriesKey } from './market.js';
 import { createFeed, createTwelveDataAdapter } from './feed.js';
-import { configure, initialState, processBatch } from './engine.js';
+import { configure, ENTRY_AGE, initialState, processBatch } from './engine.js';
 import { baseline, strongest } from './strategy.js';
 import { openStore } from './storage.js';
 import { createChart, chartBars } from './chart.js';
 import { marketContext, updateMarketIntelligence } from './intelligence/context.js';
 import { intelligenceSeries } from './intelligence/integration.js';
 import { createIntelligencePanel } from './intelligence/panel.js';
-import { dataStatus, FRAME_ORDER, ingestNative, recordFeedFailure, refreshDue, requestAnchor, warmupRequest } from './multi-timeframe/data.js';
+import { dataStatus, ingestNative, recordFeedFailure, requestAnchor, warmupRequest } from './multi-timeframe/data.js';
 import { multiTimeframeContext, resolveRoles } from './multi-timeframe/analysis.js';
 import { multiDataFor } from './multi-timeframe/integration.js';
 import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } from './multi-timeframe/budget.js';
@@ -20,8 +20,13 @@ import { expectedTrigger, renderDecisionDiagnostics } from './decision-diagnosti
 import { createSimulationPanel } from './simulation/panel.js';
 import { createCapitalFields } from './capital/panel.js';
 import { configurePaperCapital, observePaperDay, paperCapitalHooks } from './capital/paper.js';
-import { capitalStatus } from './capital/engine.js';
+import { capitalStatus, sizeCapitalPosition } from './capital/engine.js';
 import { dailyBlock, dailySummary, dayKey } from './capital/daily.js';
+import { claimLocalAlerts, dailyAlerts, feedAlert, localAlertAdapter, radarAlerts, tradeAlert } from './live/alerts.js';
+import { createLivePanels } from './live/panel.js';
+import { baselineObservation, radarObservation } from './live/scanner.js';
+import { monitoringStatus, monitorRecovery, operationalTrigger, planLiveRequests, requestIsDue } from './live/scheduler.js';
+import { queueStopOut } from './live/risk-guard.js';
 
 const $ = id => document.getElementById(id);
 const isolatedPreview = document.querySelector('meta[name=trading-brain-storage]')?.content === 'preview';
@@ -33,7 +38,7 @@ const frameList = Object.keys(frames);
 const roleInputs = createRoleInputs($('mtf-role-fields'));
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const reason = {
-  STOP: 'Stop loss', STOP_GAP: 'Stop con gap al prezzo di apertura',
+  STOP: 'Stop loss', STOP_OUT: 'Stop-out virtuale su margine', STOP_GAP: 'Stop con gap al prezzo di apertura',
   STOP_AMBIGUO: 'Stop prioritario: entrambi i livelli toccati',
   TARGET: 'Take profit', TARGET_GAP: 'Gap favorevole: fill al target',
   SCORE_OPPOSTO: 'Score opposto: fill all’apertura successiva',
@@ -43,25 +48,64 @@ const reason = {
 let state = initialState(), store, id = instruments[0].id, frame = 'M15';
 let key = '', storageError = '', viewSince = Date.now(), instrumentSince = viewSince, expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
+let scannerCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
 try { key = localStorage.getItem(keyStorage) ?? ''; } catch {}
 const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store);
 const feed = createFeed(budgetedAdapter);
 const paperFields = createCapitalFields($('paper-fields'));
 const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
 const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store) });
-let appMode = 'live';
+let appMode = 'live', liveTab = 'chart';
 const selected = () => seriesKey(id, frame);
 const isExperimental = root => root.decisionMode === 'experimental';
 const effectiveRisk = root => riskSettings({ minimumScore: root.config.threshold, ...(root.experimentalRisk ?? {}) });
 const profileFor = root => ({ profile: root.multiProfile ?? 'intraday', roles: root.multiRoles?.[root.multiProfile ?? 'intraday'] });
-const triggerFor = root => {
+const rolesFor = root => {
   const { profile, roles } = profileFor(root);
-  const resolved = resolveRoles(profile, roles);
+  return resolveRoles(profile, roles);
+};
+const triggerFor = root => {
+  const resolved = rolesFor(root);
   return resolved.trigger ?? resolved.setup;
 };
 function clearExperimentalSetups(root) {
   root.decisionSince = Date.now();
   root.decisions = {};
+  root.radar = {};
+}
+
+const localAlerts = localAlertAdapter();
+const livePanels = createLivePanels(document, {
+  saveScanner: async options => {
+    await change(current => { current.scanner = options; });
+    void refresh();
+    return storageError || undefined;
+  },
+  saveAlerts: async options => { await change(current => { current.alertPreferences = options; }); return storageError || undefined; },
+  saveGuard: async options => { await change(current => { current.riskGuard = options; }); return storageError || undefined; },
+  editCapital: () => $('paper-capital-button').click(),
+  openChart: symbol => { changeView('chart'); select(symbol, frame); }
+});
+
+function reliableMark(root, trade, now) {
+  const archive = root.multiTimeframe?.[trade.instrument];
+  if (!archive || !navigator.onLine || !key || !Number.isFinite(trade.markObservedAt)) return false;
+  const current = dataStatus(archive, trade.frame, Math.max(now, archive.asOf));
+  return current.status === 'ready' && !current.stale && trade.markAt === current.lastCloseAt;
+}
+function renderLivePanels() {
+  const now = Date.now();
+  const monitoring = monitoringStatus({ online: navigator.onLine, key, storage: store, hidden: document.hidden,
+    now, lastCycle: state.monitoring?.lastCycle ?? null, previous: state.monitoring?.recovery });
+  const historical = appMode !== 'live';
+  if (!historical) livePanels.render(state, liveTab, {
+    selected: id, frame, radarFrame: triggerFor(state), experimental: isExperimental(state), now, monitoring,
+    reasons: reason, reliable: trade => reliableMark(state, trade, now), temporary: monitoring.status !== 'active'
+  });
+  const positions = Object.keys(state.positions).length;
+  $('sim-live-status').textContent = positions + ' posizioni virtuali live · ' +
+    (!positions ? 'Nessuna uscita da monitorare' : monitoring.status === 'active' ? 'Monitoraggio uscite disponibile secondo feed e budget' :
+      'Monitoraggio limitato · ' + monitoring.status) + ' · nuovi ingressi live sospesi in questa vista';
 }
 
 function node(tag, value) {
@@ -115,7 +159,9 @@ function drawLedger() {
 }
 
 function render() {
-  if (appMode !== 'live') return;
+  renderLivePanels();
+  if ($('paper-capital').open) drawPaperCapital();
+  if (appMode !== 'live' || liveTab !== 'chart') return;
   const instrument = instrumentFor(id), series = state.series[selected()], position = state.positions[id];
   const formatPrice = value => format(id, value);
   const history = series?.history ?? [];
@@ -210,7 +256,6 @@ function render() {
   intelligence.render(context, formatPrice);
   chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers });
   if ($('ledger').open) drawLedger();
-  if ($('paper-capital').open) drawPaperCapital();
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
     hasKey: Boolean(key), online: navigator.onLine, pending: pending.has(selected()),
@@ -240,7 +285,7 @@ function render() {
 }
 
 async function change(mutator) {
-  if (!store) return;
+  if (!store) { storageError = 'Archivio locale non disponibile'; return; }
   try {
     state = await store.update(mutator);
     storageError = '';
@@ -250,7 +295,76 @@ async function change(mutator) {
   render();
 }
 
-async function refreshSeries(instrument, interval, operational) {
+function emitLocalAlerts() {
+  if (!store || !localAlerts.available() || !state.alertPreferences?.local || document.hidden) return;
+  if (alertDispatch || !state.liveAlerts?.events.some(event => event.local && Date.now() - event.at <= 360_000 && !state.liveAlerts.delivered.includes(event.id))) return;
+  const storage = store;
+  alertDispatch = (async () => {
+    let events;
+    await storage.update(current => { events = claimLocalAlerts(current, Date.now()); });
+    for (const event of events) {
+      try { await localAlerts.send(event); } catch { $('alert-feedback').textContent = 'Consegna locale non riuscita; avviso nel registro'; }
+    }
+  })().catch(() => { $('alert-feedback').textContent = 'Archivio avvisi locale non disponibile'; })
+    .finally(() => { alertDispatch = null; });
+}
+
+function observedFeedFrame(root, symbol) {
+  return root.positions[symbol]?.frame ?? (isExperimental(root) ? triggerFor(root) :
+    symbol === id ? frame : root.scanner?.frame ?? 'M15');
+}
+
+function checkFeedAge(root, now, historical) {
+  const symbols = new Set([...Object.keys(root.positions), ...(historical ? [] : [id, ...(root.scanner?.watch ?? [])])]);
+  for (const symbol of symbols) {
+    const archive = root.multiTimeframe?.[symbol];
+    if (!archive) continue;
+    const interval = observedFeedFrame(root, symbol);
+    const data = dataStatus(archive, interval, Math.max(now, archive.asOf));
+    if (data.status === 'degraded' || data.status === 'ready') feedAlert(root, symbol, interval, data.status, data.message, now);
+  }
+}
+
+function updateScanner(current, archive, interval, at, symbol, snapshot) {
+  if (document.hidden || appMode !== 'live') return;
+  const watched = current.scanner?.watch.includes(symbol) ?? false;
+  if (!watched && symbol !== id) return;
+  const radarFrame = triggerFor(current);
+  const baselineFrame = symbol === id ? frame : current.scanner?.frame ?? 'M15';
+  const info = dataStatus(archive, interval, at);
+  if (interval === observedFeedFrame(current, symbol)) feedAlert(current, symbol, interval, info.status, info.message, at);
+  if (interval === baselineFrame && info.status === 'ready' && at - info.lastCloseAt <= ENTRY_AGE) {
+    const key = seriesKey(symbol, interval);
+    if (current.baselineScan?.[key]?.candleCloseAt !== info.lastCloseAt) {
+      const result = baselineObservation(archive.series[interval].intelligence.history, current.config.threshold);
+      if (result) (current.baselineScan ??= {})[key] = { ...result, candleCloseAt: info.lastCloseAt, at };
+    }
+  }
+  const triggerInfo = dataStatus(archive, radarFrame, at);
+  if (triggerInfo.status !== 'ready' || at - triggerInfo.lastCloseAt > ENTRY_AGE) return;
+  const previous = current.radar?.[symbol];
+  if (previous?.frame === radarFrame && previous.candleCloseAt >= triggerInfo.lastCloseAt) return;
+  const roles = Object.values(rolesFor(current)).filter(Boolean);
+  if (roles.some(role => dataStatus(archive, role, at).status !== 'ready')) return;
+  const observation = radarObservation(snapshot(profileFor(current)), previous, {
+    settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies
+  });
+  if (!observation) return;
+  (current.radar ??= {})[symbol] = observation;
+  radarAlerts(current, symbol, observation);
+}
+
+function estimateSignalRisk(current, position) {
+  const paper = current.paperCapital;
+  if (!paper?.enabled) return { reason: 'Configurare il capitale paper per stimare il rischio in euro' };
+  const { risk, reference, direction, atr } = position;
+  const free = capitalStatus(paper.book, paper.settings.brokers[position.instrument]).free;
+  const proposed = { ...position, entry: { price: reference, at: position.signalAt }, stop: risk?.stop ?? reference - direction * 1.5 * atr };
+  const result = sizeCapitalPosition(proposed, paper.settings, free, paper.book.balance);
+  return result.trade ?? result;
+}
+
+async function refreshSeries(instrument, interval, priority, process) {
   const series = seriesKey(instrument.id, interval);
   const version = credentialVersion, startedAt = Date.now();
   let minimumBars = 0;
@@ -260,31 +374,44 @@ async function refreshSeries(instrument, interval, operational) {
     const monitor = state.multiTimeframe?.[instrument.id];
     const nativeAnchor = monitor && requestAnchor(monitor, interval);
     minimumBars = monitor ? warmupRequest(monitor, interval, Math.max(startedAt, monitor.asOf)) : 0;
-    const coreAnchor = operational && state.series[series]?.history.at(-1);
+    const coreAnchor = process && state.series[series]?.history.at(-1);
     const anchor = [nativeAnchor, coreAnchor].filter(Boolean).sort((a, b) => a.t - b.t)[0];
-    const bootstrap = !nativeAnchor || operational && !coreAnchor;
-    const batch = await feed.read(instrument, interval, anchor, { priority: operational ? 'operational' : 'analysis', bootstrap, minBars: minimumBars });
-    if (!batch || version !== credentialVersion || appMode !== 'live') return;
+    const bootstrap = !nativeAnchor || process && !coreAnchor;
+    const batch = await feed.read(instrument, interval, anchor, { priority, bootstrap, minBars: minimumBars });
+    if (!batch || version !== credentialVersion) return;
     await change(current => {
-      if (version !== credentialVersion || appMode !== 'live') return;
+      if (version !== credentialVersion) return;
+      const symbol = instrument.id, historical = appMode !== 'live';
       const archive = multiDataFor(current, instrument, batch.requestedAt - 1);
-      ingestNative(archive, interval, batch, { asOf: Math.max(archive.asOf, batch.observedAt) });
+      const asOf = Math.max(archive.asOf, batch.observedAt);
+      ingestNative(archive, interval, batch, { asOf });
       if (batch.recoveryError && archive.series[interval].requestedAt === batch.requestedAt) {
-        recordFeedFailure(archive, interval, batch.recoveryError, batch.observedAt, operational ? 'operational' : 'analysis');
+        recordFeedFailure(archive, interval, batch.recoveryError, batch.observedAt, priority);
       }
       if (minimumBars && archive.series[interval].requestedAt === batch.requestedAt) {
         archive.series[interval].warmupAttemptAt = batch.observedAt;
       }
+      const snapshot = options => multiTimeframeContext(archive, asOf, options);
       const experimental = isExperimental(current);
-      const isTrigger = experimental && triggerFor(current) === interval && id === instrument.id;
-      if (!operational && !isTrigger && (selected() !== series || document.hidden)) return;
+      const effectiveTrigger = operationalTrigger(current, symbol, id, frame, experimental ? triggerFor(current) : null,
+        !historical && !document.hidden);
+      const isTrigger = effectiveTrigger === interval;
+      const activePosition = current.positions[symbol]?.frame === interval;
+      const cooldown = current.cooldown[symbol]?.frame === interval;
+      if (!historical) updateScanner(current, archive, interval, asOf, symbol, snapshot);
+      if (!(activePosition || !historical && (process || isTrigger || cooldown))) return;
       const core = intelligenceSeries(current, instrument, interval);
-      const snapshot = options => multiTimeframeContext(archive, Math.max(archive.asOf, batch.observedAt), options);
-      const contextForExit = position => snapshot({ profile: position.setup.profile, roles: position.setup.roles });
+      const reliable = trade => reliableMark(current, trade, batch.observedAt);
+      const paper = paperCapitalHooks(current, instrument, interval, () => {
+        const intelligence = archive.series[interval]?.intelligence;
+        return intelligence?.cursor && intelligence.observedAt <= batch.observedAt ?
+          marketContext(intelligence, { asOf: batch.observedAt }) : null;
+      }, reliable);
+      const scopeAt = symbol === id ? (experimental ? instrumentSince : viewSince) : current.scanner?.enabledAt ?? 0;
       processBatch(current, {
         instrument, frame: interval, ...batch,
-        entryAfter: experimental ? Math.max(instrumentSince, current.decisionSince ?? 0) : viewSince,
-        allowEntries: (experimental ? isTrigger : selected() === series) && !document.hidden,
+        entryAfter: Math.max(scopeAt, resumeAt, experimental ? current.decisionSince ?? 0 : 0),
+        allowEntries: isTrigger,
         entryDecision: experimental ? (bar, at) => {
           try {
             const assessment = snapshot(profileFor(current));
@@ -295,38 +422,51 @@ async function refreshSeries(instrument, interval, operational) {
             }
             return { ...evaluateDecision(assessment, {
               at, settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies,
-              previous: current.decisions?.[instrument.id]
+              previous: current.decisions?.[symbol]
             }), candleCloseAt: bar.end, observedAt: at };
           } catch (error) {
             return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at, reason: 'Errore del decisore: ' + error.message };
           }
         } : undefined,
-        onDecision: decision => { (current.decisions ??= {})[instrument.id] = decision; },
-        contextForExit, ...paperCapitalHooks(current, instrument, interval, () => {
-          const intelligence = archive.series[interval]?.intelligence;
-          return intelligence?.cursor && intelligence.observedAt <= batch.observedAt ?
-            marketContext(intelligence, { asOf: batch.observedAt }) : null;
-        }),
+        onDecision: decision => { (current.decisions ??= {})[symbol] = decision; },
+        contextForExit: position => snapshot({ profile: position.setup.profile, roles: position.setup.roles }),
+        ...paper,
+        onSignal: (signal, position, bar) => {
+          paper.onSignal?.(signal, position, bar);
+          tradeAlert(current, signal, position, estimateSignalRisk(current, position));
+        },
+        onPositionClosed: (position, bar, at) => {
+          paper.onPositionClosed?.(position, bar, at);
+          tradeAlert(current, current.signals.at(-1), position);
+        },
         onConfirmed: (bars, observedAt) => {
           updateMarketIntelligence(core, bars, observedAt);
-          if (bars.length) observePaperDay(current, observedAt);
+          if (!bars.length) return;
+          observePaperDay(current, observedAt);
+          queueStopOut(current, observedAt, reliable);
+          dailyAlerts(current, observedAt);
         }
       });
+      if (activePosition && (historical || document.hidden)) {
+        const info = dataStatus(archive, interval, asOf);
+        feedAlert(current, symbol, interval, info.status, info.message, batch.observedAt);
+      }
     });
     failures.delete(series);
+    emitLocalAlerts();
   } catch (error) {
-    if (version !== credentialVersion || appMode !== 'live') return;
-    if (operational || selected() === series) failures.set(series, error.message);
+    if (version !== credentialVersion) return;
+    if (process || selected() === series) failures.set(series, error.message);
     await change(current => {
       if (version !== credentialVersion) return;
       const monitor = multiDataFor(current, instrument, startedAt - 1);
       if (monitor.series[interval].requestedAt <= startedAt) {
-        recordFeedFailure(monitor, interval, error, Date.now(), operational ? 'operational' : 'analysis');
-        if (error.kind !== 'budget' && minimumBars) {
-          monitor.series[interval].warmupAttemptAt = startedAt;
-        }
+        recordFeedFailure(monitor, interval, error, Date.now(), priority);
+        if (error.kind !== 'budget' && minimumBars) monitor.series[interval].warmupAttemptAt = startedAt;
+        if (error.kind !== 'budget' && interval === observedFeedFrame(current, instrument.id)) feedAlert(current, instrument.id, interval, 'unavailable', error.message, Date.now());
       }
     });
+    emitLocalAlerts();
   } finally {
     pending.delete(series);
     render();
@@ -334,7 +474,7 @@ async function refreshSeries(instrument, interval, operational) {
 }
 
 async function refresh() {
-  if (!store || appMode !== 'live') return;
+  if (!store) return;
   if (running) { rerun = true; return; }
   running = true;
   try {
@@ -342,54 +482,39 @@ async function refresh() {
       rerun = false;
       state = await store.read();
       render();
-      if (!key || !navigator.onLine || appMode !== 'live') break;
-      const targets = new Map(), analysisInstrument = id;
-      // The direct operational request is reused by context analysis if both need the same series.
-      for (const [instrument, position] of Object.entries(state.positions)) {
-        targets.set(seriesKey(instrument, position.frame), [instrument, position.frame, true]);
-      }
-      if (!document.hidden) targets.set(selected(), [id, frame, true]);
-      for (const [instrument, cooldown] of Object.entries(state.cooldown)) {
-        targets.set(seriesKey(instrument, cooldown.frame), [instrument, cooldown.frame, true]);
-      }
-      if (!document.hidden) {
-        const analysisSymbols = new Set([analysisInstrument]);
-        for (const position of Object.values(state.positions)) if (position.risk) analysisSymbols.add(position.instrument);
-        for (const symbol of analysisSymbols) {
-          for (const interval of FRAME_ORDER) {
-            const series = seriesKey(symbol, interval);
-            if (!targets.has(series)) targets.set(series, [symbol, interval, false]);
-          }
-        }
-        if (isExperimental(state)) {
-          const trigger = triggerFor(state), series = seriesKey(analysisInstrument, trigger);
-          const { profile, roles } = profileFor(state);
-          const required = new Set(Object.values(resolveRoles(profile, roles)));
-          const deferred = [];
-          // Keep exits first. In Scalping, D1/H4 must not consume the trigger's slot before M5.
-          for (const [key, tuple] of targets) {
-            if (!tuple[2] && (tuple[0] !== analysisInstrument || !required.has(tuple[1]))) {
-              deferred.push([key, tuple]);
-              targets.delete(key);
-            }
-          }
-          if (!state.positions[analysisInstrument]) targets.delete(series);
-          targets.set(series, [analysisInstrument, trigger, true]);
-          for (const [key, tuple] of deferred) targets.set(key, tuple);
-        }
-      }
-      for (const [instrument, interval, operational] of targets.values()) {
-        if (!navigator.onLine || !key || appMode !== 'live') break;
+      if (!key || !navigator.onLine) break;
+      const historical = appMode !== 'live';
+      const plans = planLiveRequests({ root: state, selected: id, frame, trigger: isExperimental(state) ? triggerFor(state) : null,
+        roles: rolesFor(state), visible: !document.hidden, historical, cursor: scannerCursor });
+      scannerCursor = plans.next;
+      if (!document.hidden && plans.rows.length) await change(current => {
+        const now = Date.now(), monitoring = current.monitoring ??= {};
+        const previous = monitoring.lastCycle && now - monitoring.lastCycle > 360_000 ? monitoring.lastCycle : null;
+        const recovered = monitorRecovery(previous, now, lastPause);
+        if (recovered) monitoring.recovery = recovered;
+        monitoring.lastCycle = now;
+        checkFeedAge(current, now, historical);
+      });
+      if (!storageError && !document.hidden && plans.rows.length) lastPause = null;
+      emitLocalAlerts();
+      for (const task of plans.rows) {
+        const { instrument, frame: interval, priority, process } = task;
+        if (!navigator.onLine || !key) break;
+        // A screen transition can happen while a request is in flight.
+        if (historical !== (appMode !== 'live')) { rerun = true; break; }
         if (document.hidden && state.positions[instrument]?.frame !== interval) continue;
         const monitor = state.multiTimeframe?.[instrument];
         const now = Math.max(Date.now(), monitor?.asOf ?? 0);
-        if (!operational && (instrument !== id && !state.positions[instrument]?.risk ||
-            monitor && !refreshDue(monitor, interval, now))) continue;
+        const operational = priority === 'operational';
+        const activeChart = !historical && liveTab === 'chart' && instrument === id && frame === interval;
+        if (!requestIsDue(state, task, now, activeChart)) continue;
         const error = monitor?.series[interval].error;
         const canUseReserve = operational && error?.kind === 'budget' && error.priority === 'analysis';
         if (error?.retryAt > now && !canUseReserve) continue;
-        if ((state.apiBudget?.blockedUntil ?? 0) > now) break;
-        await refreshSeries(instrumentFor(instrument), interval, operational);
+        const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
+        if (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay) break;
+        if (!operational && usage.usedDay >= usage.perDay - usage.reserve) continue;
+        await refreshSeries(instrumentFor(instrument), interval, priority, process);
       }
     } while (rerun);
   } catch {
@@ -469,7 +594,7 @@ $('tools').onclick = async event => {
       if (key) localStorage.setItem(keyStorage, key);
       else localStorage.removeItem(keyStorage);
     } catch {}
-    viewSince = instrumentSince = Date.now();
+    viewSince = instrumentSince = resumeAt = Date.now();
     render();
     void refresh();
   } else if (tool === 'ledger') {
@@ -498,22 +623,31 @@ for (const name of panels) $(name).addEventListener('toggle', () => {
   }
   render();
 });
-$('app-mode').onclick = event => {
-  const mode = event.target.closest('button')?.dataset.mode;
-  if (!mode || mode === appMode) return;
+function changeView(view) {
+  const mode = ['backtest', 'replay'].includes(view) ? view : 'live';
+  const next = view === 'live' ? 'chart' : view;
+  if (mode === appMode && next === liveTab) return;
+  const previous = appMode;
   appMode = mode;
-  feed.invalidate();
-  for (const button of $('app-mode').children) {
-    button.classList.toggle('on', button.dataset.mode === mode);
-    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  liveTab = next;
+  for (const button of $('app-mode').querySelectorAll('[data-mode]')) {
+    const active = (button.dataset.mode === 'live' ? 'chart' : button.dataset.mode) === next;
+    button.classList.toggle('on', active);
+    button.setAttribute('aria-pressed', String(active));
   }
-  $('live-workspace').hidden = mode !== 'live';
+  $('live-workspace').hidden = next !== 'chart';
+  for (const tab of ['scanner', 'signals', 'capital']) $('view-' + tab).hidden = next !== tab;
   simulator.select(mode);
-  if (mode === 'live') {
-    viewSince = instrumentSince = Date.now();
-    render();
+  if (mode === 'live') livePanels.load(state, next);
+  if (previous !== mode) {
+    if (mode === 'live') viewSince = instrumentSince = resumeAt = Date.now();
     void refresh();
   }
+  render();
+}
+$('app-mode').onclick = event => {
+  const mode = event.target.closest('button')?.dataset.mode;
+  if (mode) changeView(mode);
 };
 function showRoleInputs() {
   const profile = state.multiProfile ?? 'intraday';
@@ -601,14 +735,30 @@ $('risk-form').onsubmit = async event => {
   }
 };
 
+function suspendMonitoring() {
+  lastPause ??= Date.now();
+  render();
+}
+function resumeMonitoring() {
+  viewSince = instrumentSince = resumeAt = Date.now();
+  void refresh();
+}
+window.addEventListener('pageshow', event => { if (event.persisted) resumeMonitoring(); });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    viewSince = instrumentSince = Date.now();
-    void refresh();
-  }
+  if (document.hidden) suspendMonitoring();
+  else resumeMonitoring();
 });
-window.addEventListener('online', () => { viewSince = instrumentSince = Date.now(); void refresh(); });
-window.addEventListener('offline', () => render());
+window.addEventListener('online', resumeMonitoring);
+window.addEventListener('offline', () => {
+  suspendMonitoring();
+  if (key) void change(current => {
+    const now = Date.now();
+    for (const symbol of new Set([id, ...(current.scanner?.watch ?? []), ...Object.keys(current.positions)])) {
+      feedAlert(current, symbol, current.positions[symbol]?.frame ?? (isExperimental(current) ? triggerFor(current) : frame),
+        'unavailable', 'Connessione del dispositivo assente', now);
+    }
+  });
+});
 try {
   store = await openStore(undefined, isolatedPreview ? 'trading-brain-v33-preview' : undefined);
   state = await store.read();
@@ -685,3 +835,9 @@ $('paper-form').onsubmit = async event => {
     else $('paper-capital').close();
   } catch (error) { $('paper-error').textContent = error.message; }
 };
+
+if (globalThis.isSecureContext && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).catch(() => {
+    $('alert-feedback').textContent = 'Cache locale PWA non disponibile';
+  });
+}
