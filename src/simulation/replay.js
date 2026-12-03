@@ -1,3 +1,5 @@
+import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
+import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
 import { frames, GRACE, hasGap, inspectBars, MINUTE } from '../market.js';
 import { baselineFilters, baselineQualityGate, isBaseline, stopReferenceATR, weekendCutoff, weekendEntryAllowed } from './baseline-variants.js';
@@ -8,7 +10,7 @@ import { multiTimeframeContext } from '../multi-timeframe/analysis.js';
 import { createMultiData, ingestNative } from '../multi-timeframe/data.js';
 import { baseline } from '../strategy.js';
 import { evaluateDecision } from '../strategies/decision.js';
-import { simulationFrames, simulationRoles, ALL_VARIANTS } from './data.js';
+import { simulationFrames, simulationFrameSize, simulationRoles, ALL_VARIANTS } from './data.js';
 import { allocateCapital, capitalSettings, capitalStatus, createCapitalBook, markCapital, settleCapital } from '../capital/engine.js';
 import { dailySummary, observeDay } from '../capital/daily.js';
 import { capitalScenarios, riskResearch } from '../capital/research.js';
@@ -20,18 +22,21 @@ export function createSimulation(dataset, options) {
   if (!instrument || !Object.hasOwn(frames, frame) || !Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
       !ALL_VARIANTS.some(([id]) => id === variant) || ![70, 80, 90].includes(threshold)) throw new RangeError('Configurazione simulazione non valida');
   const costs = simulationCosts(options.costs);
-  const capital = options.capital ? capitalSettings(options.capital) : null;
+  const studyMode = isPriceStudy(variant);
+  const capital = !studyMode && options.capital ? capitalSettings(options.capital) : null;
   const starting = capital?.initial ?? costs.capital;
   if (capital && !capital.brokers[instrument.id]) throw new RangeError('Specifiche broker richieste per ' + instrument.id);
-  const experimental = !isBaseline(variant);
-  const strategy = !experimental && variant !== 'baseline' ? { ...baseline, version: baseline.version + '+' + variant + '/1' } : undefined;
+  const experimental = !studyMode && !isBaseline(variant);
+  const strategy = !studyMode && !experimental && variant !== 'baseline' ? { ...baseline, version: baseline.version + '+' + variant + '/1' } : undefined;
   const filters = baselineFilters(options.filters);
   const delay = filters.latencyMinutes * MINUTE;
-  const roles = experimental ? simulationRoles(frame, profile) : null;
+  const roles = experimental || variant === 'structure-flow' ? simulationRoles(frame, profile) : null;
+  const studyOptions = { operating: frame, guide: roles?.structure, opening: openingSettings(options.opening) };
   const needed = simulationFrames({ frame, profile, variants: [variant] });
   const missing = needed.filter(key => !dataset.series[key]?.length);
   const warnings = [...(dataset.warnings ?? [])];
   if (missing.length) warnings.push('Timeframe assenti: ' + missing.join(', '));
+  if (studyMode) warnings.push(STUDY_GATE);
   if (experimental && !roles) warnings.push('Su D1 è disponibile la sola Baseline: manca un timeframe guida superiore.');
   const events = needed.flatMap(key => {
     let last = -Infinity;
@@ -51,7 +56,7 @@ export function createSimulation(dataset, options) {
     });
   });
   events.sort((a, b) => a.at - b.at || Number(a.frame === frame) - Number(b.frame === frame) ||
-    frames[b.frame].ms - frames[a.frame].ms || a.bar.t - b.bar.t);
+    simulationFrameSize(b.frame) - simulationFrameSize(a.frame) || a.bar.t - b.bar.t);
   const batches = [];
   let lastCounted = -Infinity, total = 0;
   for (const event of events) {
@@ -63,7 +68,7 @@ export function createSimulation(dataset, options) {
       if (event.at >= start) total++;
     }
   }
-  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays;
+  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings;
   function reset() {
     state = initialState();
     configure(state, { enabled: true, threshold }, start - 1);
@@ -82,13 +87,21 @@ export function createSimulation(dataset, options) {
     snapshots = new Map();
     observedDays = {};
     decisionChecks = 0;
+    studies = studyMode ? createPriceStudy() : null;
+    study = null;
+    openings = new Map();
   }
   reset();
 
   function advance(item) {
     const { frame: current, bars, at } = item;
+    if (current === 'M1') {
+      if (variant === 'opening-pulse') ingestOpeningMinutes(studies.opening, bars, at);
+      return false;
+    }
     // Historical request time is modeled as availability, or supplied by the input.
-    ingestNative(archive, current, { bars, requestedAt: at, observedAt: at }, { targets: needed });
+    ingestNative(archive, current, { bars, requestedAt: at, observedAt: at }, { targets: needed.filter(interval => interval !== 'M1') });
+    if (variant === 'structure-flow') observeStructureStudy(studies, archive, frame, roles?.structure, at);
     if (current !== frame) return false;
     const visible = at >= start;
     let accepted = [];
@@ -123,7 +136,11 @@ export function createSimulation(dataset, options) {
     const broker = capital?.brokers[instrument.id];
     const getSnapshot = (config = { profile, roles }) =>
       snapshot ??= roles ? multiTimeframeContext(archive, at, config) : null;
-    if (!gapLocked) {
+    if (studyMode && visible) {
+      study = priceStudyContext(studies, variant, instrument, at, studyOptions);
+      for (const row of study.windows ?? []) if (row.open <= at && row.expires > start) openings.set(row.key, row);
+    }
+    if (!studyMode && !gapLocked) {
       processBatch(state, {
         instrument, frame, strategy, bars: accepted, observedAt: at, entryAfter: start - 1, allowEntries: visible,
         entryDecision: experimental ? (_bar, time) => {
@@ -225,7 +242,10 @@ export function createSimulation(dataset, options) {
       ...(lightweight ? {} : { daily: dailySummary(book, capital.daily),
         research: options.researchEnabled === false ? null : riskResearch(closed, capital, options.research,
           Boolean(gapLocked || gaps || missing.length || warnings.length || !coverageComplete)) }) } : {};
-    return { variant, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
+    const studyReport = studyMode ? { analysisOnly: true, study, openingCoverage: {
+      sessions: openings.size, complete: [...openings.values()].filter(row => row.range).length
+    } } : {};
+    return { variant, ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
       equity: [...equity], trades: [...closed], stats, gaps, gapLocked, decisionChecks,
       cancellations: state.operations.filter(operation => operation.status === 'cancelled').length,
       warnings: [...warnings, ...(gaps ? ['Lacune di mercato sul trigger: ' + gaps] : []),
@@ -236,7 +256,7 @@ export function createSimulation(dataset, options) {
     return {
       bars: seen.slice(-300), marks: state.signals.filter(event => event.candleAt >= from),
       position: state.positions[instrument.id] ? structuredClone(state.positions[instrument.id]) : null,
-      progress: seen.length, total, previous, warnings, gapLocked
+      progress: seen.length, total, previous, warnings, gapLocked, ...(studyMode ? { study } : {})
     };
   }
   return { step, reset, view, report };

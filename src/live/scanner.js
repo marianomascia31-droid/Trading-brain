@@ -1,3 +1,5 @@
+import { strategyLabel } from '../strategies/names.js';
+import { isPriceStudy } from '../price-action/modules.js';
 import { expectedTrigger } from '../decision-diagnostics.js';
 import { marketContext } from '../intelligence/context.js';
 import { instrumentFor, seriesKey } from '../market.js';
@@ -40,10 +42,11 @@ export function describeScanner(root, id, frame, radarFrame, experimental, asOf,
   const fallback = !radar && structuralFrame ? marketContext(archive.series[structuralFrame].intelligence, { asOf: now }) : null;
   const position = root.positions[id];
   const mark = root.signals.findLast(mark => mark.instrument === id);
-  const decision = experimental ? root.decisions?.[id] : root.baselineScan?.[seriesKey(id, frame)];
+  const decision = isPriceStudy(root.decisionMode) ? null : experimental ? root.decisions?.[id] : root.baselineScan?.[seriesKey(id, frame)];
   const decisionCurrent = decision && data?.lastCloseAt === decision.candleCloseAt ? decision : null;
-  const compatible = radar?.strategies.filter(row => row.compatible).map(row => row.name) ?? [];
-  if (!experimental && data?.status === 'ready') compatible.unshift('Baseline V2');
+  const study = isPriceStudy(root.decisionMode);
+  const compatible = study ? [] : radar?.strategies.filter(row => row.compatible).map(row => strategyLabel(row.id, row.name)) ?? [];
+  if (!study && !experimental && data?.status === 'ready') compatible.unshift(strategyLabel('baseline'));
   const markCurrent = mark && (position?.id === mark.positionId ||
     mark.type === 'CLOSE' && mark.frame === trigger && mark.candleCloseAt === data?.lastCloseAt);
   const price = data?.lastPrice ?? display?.c ?? null;
@@ -53,9 +56,9 @@ export function describeScanner(root, id, frame, radarFrame, experimental, asOf,
     compatible, trace: radar?.strategies ?? [],
     candidates: radar?.candidates ?? [], analyticalSetup: radar?.state === 'confirmed' ? radar.setup : null, trigger: radarFrame,
     next: expectedTrigger(instrument, radarFrame, radarData?.lastCloseAt, now),
-    state: markCurrent ? mark.type : (radar?.state === 'forming' || !data || data.status === 'warming' || data.status === 'missing' || !root.config.enabled || !entryAllowed) ? 'WAIT' : 'NO TRADE',
+    state: markCurrent ? mark.type : study ? 'WAIT' : (radar?.state === 'forming' || !data || data.status === 'warming' || data.status === 'missing' || !root.config.enabled || !entryAllowed) ? 'WAIT' : 'NO TRADE',
     score: markCurrent && mark.score != null ? mark.score : decisionCurrent?.setup?.score ?? decisionCurrent?.score ?? radar?.setup?.score ?? null,
-    reason: data?.status !== 'ready' ? data?.message ?? 'Feed in attesa' : position?.capitalReason ??
+    reason: study && !position ? 'Modulo di sola analisi · regole operative da validare' : data?.status !== 'ready' ? data?.message ?? 'Feed in attesa' : position?.capitalReason ??
       (!root.config.enabled && !position ? 'Nuovi ingressi OFF' :
         !entryAllowed && !position ? 'Solo monitoraggio · ingressi scanner disattivati' :
           decisionCurrent?.reason ?? radar?.reason ?? 'In attesa di un nuovo trigger'),

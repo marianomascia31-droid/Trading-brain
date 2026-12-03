@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.7.0';
+const BUILD_VERSION = '3.8.0';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
@@ -39,6 +39,10 @@ const ASSETS = [
   './src/multi-timeframe/integration.js',
   './src/multi-timeframe/panel.js',
   './src/positions.js',
+  './src/price-action/modules.js',
+  './src/price-action/opening-pulse.js',
+  './src/price-action/panel.js',
+  './src/price-action/structure-flow.js',
   './src/simulation/baseline-variants.js',
   './src/simulation/data.js',
   './src/simulation/panel.js',
@@ -48,6 +52,7 @@ const ASSETS = [
   './src/simulation/worker.js',
   './src/storage.js',
   './src/strategies/decision.js',
+  './src/strategies/names.js',
   './src/strategies/registry.js',
   './src/strategies/risk.js',
   './src/strategy.js',

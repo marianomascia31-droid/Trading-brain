@@ -44,6 +44,9 @@ export function compareOutOfSample(runs, reference = 'baseline') {
   const baseline = runs.find(row => row.variant === reference);
   if (!baseline) throw new RangeError('Baseline di riferimento assente');
   const rows = runs.filter(row => row !== baseline).map(run => {
+    if (run.windows.length && run.windows.every(item => item.analysisOnly)) {
+      return { variant: run.variant, days: 0, trades: 0, complete: false, estimate: null, holmP: null, analysisOnly: true };
+    }
     const daily = [];
     let complete = true, count = 0, referenceCount = 0;
     for (const [i, report] of run.windows.entries()) {
@@ -67,11 +70,12 @@ export function compareOutOfSample(runs, reference = 'baseline') {
     return { variant: run.variant, days: daily.length, trades: count, complete,
       estimate: enough ? bootstrap(daily.map(day => day.value)) : null, holmP: null };
   });
+  const familySize = rows.filter(row => !row.analysisOnly).length;
   const ordered = rows.filter(row => row.estimate).sort((a, b) => a.estimate.p - b.estimate.p);
   let adjusted = 0;
   for (const [i, row] of ordered.entries()) {
     // All planned comparisons count in the family, including those with insufficient samples.
-    adjusted = Math.max(adjusted, Math.min(1, row.estimate.p * (rows.length - i)));
+    adjusted = Math.max(adjusted, Math.min(1, row.estimate.p * (familySize - i)));
     row.holmP = adjusted;
   }
   return { reference, blockDays: BLOCK, replicates: REPS, rows };

@@ -1,4 +1,4 @@
-import { frames, instrumentFor, instruments, seriesKey } from './market.js';
+import { frames, MINUTE, instrumentFor, instruments, seriesKey } from './market.js';
 import { createFeed, createTwelveDataAdapter } from './feed.js';
 import { configure, ENTRY_AGE, initialState, processBatch } from './engine.js';
 import { baseline, strongest } from './strategy.js';
@@ -14,6 +14,10 @@ import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } fr
 import { createRoleInputs, renderMultiPanel } from './multi-timeframe/panel.js';
 import { renderDiagnostics } from './diagnostics.js';
 import { evaluateDecision } from './strategies/decision.js';
+import { strategyLabel, strategyReason } from './strategies/names.js';
+import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, studyLines } from './price-action/modules.js';
+import { ingestOpeningMinutes, nextOpeningRequest, openingSettings } from './price-action/opening-pulse.js';
+import { renderPriceStudy } from './price-action/panel.js';
 import { strategies } from './strategies/registry.js';
 import { riskSettings } from './strategies/risk.js';
 import { expectedTrigger, renderDecisionDiagnostics } from './decision-diagnostics.js';
@@ -48,7 +52,7 @@ const reason = {
 let state = initialState(), store, id = instruments[0].id, frame = 'M15';
 let key = '', storageError = '', viewSince = Date.now(), instrumentSince = viewSince, expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
-let scannerCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
+let scannerCursor = 0, openingCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
 try { key = localStorage.getItem(keyStorage) ?? ''; } catch {}
 const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store);
 const feed = createFeed(budgetedAdapter);
@@ -93,6 +97,19 @@ function reliableMark(root, trade, now) {
   const current = dataStatus(archive, trade.frame, Math.max(now, archive.asOf));
   return current.status === 'ready' && !current.stale && trade.markAt === current.lastCloseAt;
 }
+const moduleOptions = root => ({ operating: triggerFor(root), guide: rolesFor(root).structure, opening: root.openingSettings });
+function studyFor(root, symbol, at) {
+  if (!isPriceStudy(root.decisionMode)) return null;
+  const options = moduleOptions(root);
+  const study = priceStudyContext(root.priceStudies?.[symbol], root.decisionMode, instrumentFor(symbol), at, options);
+  const archive = root.multiTimeframe?.[symbol];
+  if (study.id === 'structure-flow' && archive) {
+    study.data = Object.fromEntries([...new Set([options.operating, options.guide])].map(interval =>
+      [interval, dataStatus(archive, interval, Math.max(at, archive.asOf))]));
+  }
+  return study;
+}
+
 function renderLivePanels() {
   const now = Date.now();
   const monitoring = monitoringStatus({ online: navigator.onLine, key, storage: store, hidden: document.hidden,
@@ -100,7 +117,7 @@ function renderLivePanels() {
   const historical = appMode !== 'live';
   if (!historical) livePanels.render(state, liveTab, {
     selected: id, frame, radarFrame: triggerFor(state), experimental: isExperimental(state), now, monitoring,
-    reasons: reason, reliable: trade => reliableMark(state, trade, now), temporary: monitoring.status !== 'active'
+    studyFor: symbol => studyFor(state, symbol, now), reasons: reason, reliable: trade => reliableMark(state, trade, now), temporary: monitoring.status !== 'active'
   });
   const positions = Object.keys(state.positions).length;
   $('sim-live-status').textContent = positions + ' posizioni virtuali live · ' +
@@ -132,7 +149,8 @@ function drawLedger() {
     item.append(node('div', 'Pubblicato ' + date(mark.observedAt) + ' · candela ' + date(mark.candleCloseAt)));
     item.append(node('div', 'Riferimento ' + format(mark.instrument, mark.reference) +
       (mark.score == null ? '' : ' · score tecnico ' + mark.score + '/100') + ' · ' + mark.strategyVersion));
-    if (mark.strategyName) item.append(node('div', mark.strategyName + ' · ' + mark.reason));
+    if (mark.type !== 'CLOSE') item.append(node('div',
+      strategyLabel(operation?.setup?.strategyId ?? mark.strategyName ?? 'baseline', mark.strategyName) + ' · ' + strategyReason(mark.reason)));
     if (mark.risk) item.append(node('div', 'SL ' + format(mark.instrument, mark.risk.stop) +
       ' · TP ' + format(mark.instrument, mark.risk.target) + ' · R/R ' + mark.risk.rr.toFixed(2)));
     if (mark.type === 'CLOSE') {
@@ -181,7 +199,7 @@ function render() {
   $('onb').setAttribute('aria-pressed', String(state.config.enabled));
   $('onb').disabled = !store;
   $('decision-mode').disabled = !store;
-  $('decision-mode').value = isExperimental(state) ? 'experimental' : 'baseline';
+  $('decision-mode').value = state.decisionMode ?? 'baseline';
   $('risk-button').hidden = !isExperimental(state);
   $('tools').querySelector('[data-t="thr"]').textContent = isExperimental(state) ?
     'Soglia exp. ' + effectiveRisk(state).minimumScore : 'Soglia ' + state.config.threshold;
@@ -198,8 +216,9 @@ function render() {
 
   const badge = $('badge');
   badge.setAttribute('aria-expanded', String(expanded));
+  const study = studyFor(state, id, Date.now());
   const experimental = isExperimental(state), activeSeries = state.multiTimeframe?.[id];
-  const result = experimental ? null : baseline.evaluate(history);
+  const result = experimental || study ? null : baseline.evaluate(history);
   const best = result && strongest(result);
   const side = direction => direction > 0 ? 'BUY' : 'SELL';
   const mark = position && marks.find(item => item.id === position.id + ':' + side(position.direction));
@@ -214,7 +233,7 @@ function render() {
   const decisionLabel = { noTrade: 'NO TRADE', forming: 'Setup in formazione', confirmed: 'Setup confermato', invalidated: 'Setup invalidato' };
   const title = position ? side(position.direction) + ' · ' + position.frame +
     (position.entry ? ' · posizione virtuale' : ' · ingresso teorico in attesa') :
-    experimental ? decisionLabel[usableDecision?.state] ?? 'NO TRADE' :
+    study ? strategyLabel(study.id) + ' · solo analisi' : experimental ? decisionLabel[usableDecision?.state] ?? 'NO TRADE' :
       state.config.enabled ? 'Nessuna posizione' : 'Ingressi sospesi';
   badge.replaceChildren(node('b', title));
   if (position?.capitalStatus === 'denied') badge.append(node('span', 'Solo segnale tecnico · ' + position.capitalReason));
@@ -229,13 +248,13 @@ function render() {
     (!mark && !experimental && (!info?.healthy || !key || failures.has(selected()) || !navigator.onLine) ? ' · ultimo dato valido' : '')));
   if (experimental || position?.setup) {
     const setup = position?.setup ?? usableDecision?.setup;
-    if (setup) badge.append(node('span', setup.name + ' · riferimento ' + formatPrice(setup.reference)));
+    if (setup) badge.append(node('span', strategyLabel(setup.strategyId, setup.name) + ' · riferimento ' + formatPrice(setup.reference)));
     const risk = position?.risk ?? setup?.risk;
     if (risk) badge.append(node('span', 'SL ' + formatPrice(position?.stop ?? risk.stop) + ' · TP ' +
       formatPrice(risk.target) + ' · R/R ' + (position?.executionRR ?? risk.rr).toFixed(2)));
     if (!position || expanded) badge.append(node('span', position ?
       position.exitIntent ? reason[position.exitIntent.reason] ?? reason.SCORE_OPPOSTO : setup?.reason ?? '' :
-      usableDecision?.reason ?? (missingRoles.length ? 'Dati insufficienti: ' + missingRoles.join(', ') :
+      strategyReason(usableDecision?.reason) ?? (missingRoles.length ? 'Dati insufficienti: ' + missingRoles.join(', ') :
         state.series[seriesKey(id, triggerFor(state))]?.info?.cycle?.reason ?? 'In attesa della prossima chiusura del trigger')));
     if (!state.config.enabled && !position) badge.append(node('span', 'Paper trading · ingressi OFF'));
   }
@@ -254,7 +273,11 @@ function render() {
     feed: { healthy: Boolean(info?.healthy && key && navigator.onLine && !failures.has(selected())), message: status }
   }) : null;
   intelligence.render(context, formatPrice);
-  chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers });
+  $('price-study').hidden = !study;
+  $('opening-settings').hidden = study?.id !== 'opening-pulse';
+  if ($('price-study').open && study) renderPriceStudy($('price-study-content'), study, formatPrice);
+  chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers,
+    studyLines: studyLines(study) });
   if ($('ledger').open) drawLedger();
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
@@ -266,7 +289,7 @@ function render() {
     const series = state.series[seriesKey(id, trigger)];
     const now = Math.max(Date.now(), activeSeries?.asOf ?? 0);
     renderDecisionDiagnostics($('decision-diagnostics-content'), {
-      frame: trigger, active: experimental, selected: frame,
+      frame: trigger, active: experimental, selected: frame, study: study?.id,
       threshold: experimental ? effectiveRisk(state).minimumScore : state.config.threshold,
       cycle: series?.info?.cycle, decision,
       next: expectedTrigger(instrument, trigger, series?.history.at(-1)?.end, now),
@@ -325,10 +348,21 @@ function checkFeedAge(root, now, historical) {
   }
 }
 
+function storeStructureObservation(current, symbol, archive, at) {
+  if (!archive || current.decisionMode !== 'structure-flow') return;
+  const studies = current.priceStudies ??= {};
+  const study = studies[symbol] ??= createPriceStudy();
+  const { operating, guide } = moduleOptions(current);
+  observeStructureStudy(study, archive, operating, guide, Math.max(at, archive.asOf));
+}
 function updateScanner(current, archive, interval, at, symbol, snapshot) {
   if (document.hidden || appMode !== 'live') return;
   const watched = current.scanner?.watch.includes(symbol) ?? false;
   if (!watched && symbol !== id) return;
+  if (isPriceStudy(current.decisionMode)) {
+    storeStructureObservation(current, symbol, archive, at);
+    return;
+  }
   const radarFrame = triggerFor(current);
   const baselineFrame = symbol === id ? frame : current.scanner?.frame ?? 'M15';
   const info = dataStatus(archive, interval, at);
@@ -395,7 +429,7 @@ async function refreshSeries(instrument, interval, priority, process) {
       const experimental = isExperimental(current);
       const effectiveTrigger = operationalTrigger(current, symbol, id, frame, experimental ? triggerFor(current) : null,
         !historical && !document.hidden);
-      const isTrigger = effectiveTrigger === interval;
+      const isTrigger = !isPriceStudy(current.decisionMode) && effectiveTrigger === interval;
       const activePosition = current.positions[symbol]?.frame === interval;
       const cooldown = current.cooldown[symbol]?.frame === interval;
       if (!historical) updateScanner(current, archive, interval, asOf, symbol, snapshot);
@@ -473,6 +507,57 @@ async function refreshSeries(instrument, interval, priority, process) {
   }
 }
 
+async function refreshOpening() {
+  if (appMode !== 'live' || state.decisionMode !== 'opening-pulse' || document.hidden || !navigator.onLine || !key) return;
+  const now = Date.now();
+  const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
+  if (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay - usage.reserve) return;
+  const symbols = [...new Set([id, ...(state.scanner?.watch ?? [])])];
+  let selectedWindow, symbol;
+  for (let attempt = 0; attempt < symbols.length; attempt++) {
+    symbol = symbols[openingCursor++ % symbols.length];
+    selectedWindow = nextOpeningRequest(state.priceStudies?.[symbol]?.opening, instrumentFor(symbol), now);
+    if (selectedWindow) break;
+  }
+  if (!selectedWindow) return;
+  const instrument = instrumentFor(symbol), version = credentialVersion;
+  let admitted = false;
+  await change(current => {
+    if (current.decisionMode !== 'opening-pulse' || version !== credentialVersion) return;
+    const studies = current.priceStudies ??= {};
+    const book = (studies[symbol] ??= createPriceStudy()).opening;
+    if (nextOpeningRequest(book, instrument, now)?.key !== selectedWindow.key) return;
+    book.lastRequestAt = now;
+    const attempts = book.attempts ??= {};
+    for (const key of Object.keys(attempts)) if (+key.split('|').at(-1) < selectedWindow.day - 3 * frames.D1.ms) delete attempts[key];
+    attempts[selectedWindow.key] = (attempts[selectedWindow.key] ?? 0) + 1;
+    admitted = true;
+  });
+  if (!admitted || storageError) return;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  let rows, error;
+  try {
+    ({ bars: rows } = await budgetedAdapter.read({ instrument, frame: 'M1', limit: 6,
+      before: selectedWindow.open, now: Date.now, priority: 'analysis', signal: controller.signal }));
+  } catch (failure) {
+    const access = [401, 403, 404].includes(failure.status);
+    error = { message: failure.message, retryAt: failure.retryAt ?? Date.now() + (access ? 15 : 3) * MINUTE };
+  } finally { clearTimeout(timeout); }
+  if (version !== credentialVersion) return;
+  await change(current => {
+    const book = current.priceStudies?.[symbol]?.opening;
+    if (!book || book.lastRequestAt !== now || version !== credentialVersion) return;
+    book.error = error ?? null;
+    const at = Date.now();
+    if (rows) ingestOpeningMinutes(book, rows.filter(bar => bar.t >= selectedWindow.start && bar.t < selectedWindow.open), at);
+    const study = priceStudyContext(current.priceStudies[symbol], 'opening-pulse', instrument, at, moduleOptions(current));
+    if (error || study.window?.key === selectedWindow.key && ['insufficient', 'invalidated'].includes(study.window.status)) {
+      feedAlert(current, symbol, 'M1', 'unavailable', error?.message ?? study.window.reason, at);
+    } else if (study.window?.range) feedAlert(current, symbol, 'M1', 'ready', 'Range M1 confermato', at);
+  });
+}
+
 async function refresh() {
   if (!store) return;
   if (running) { rerun = true; return; }
@@ -497,12 +582,17 @@ async function refresh() {
       });
       if (!storageError && !document.hidden && plans.rows.length) lastPause = null;
       emitLocalAlerts();
+      let openingChecked = false;
       for (const task of plans.rows) {
         const { instrument, frame: interval, priority, process } = task;
         if (!navigator.onLine || !key) break;
         // A screen transition can happen while a request is in flight.
         if (historical !== (appMode !== 'live')) { rerun = true; break; }
         if (document.hidden && state.positions[instrument]?.frame !== interval) continue;
+        if (!openingChecked && priority === 'analysis') {
+          openingChecked = true;
+          await refreshOpening();
+        }
         const monitor = state.multiTimeframe?.[instrument];
         const now = Math.max(Date.now(), monitor?.asOf ?? 0);
         const operational = priority === 'operational';
@@ -516,6 +606,8 @@ async function refresh() {
         if (!operational && usage.usedDay >= usage.perDay - usage.reserve) continue;
         await refreshSeries(instrumentFor(instrument), interval, priority, process);
       }
+      if (!openingChecked) await refreshOpening();
+      emitLocalAlerts();
     } while (rerun);
   } catch {
     storageError = 'Archivio locale non disponibile';
@@ -546,6 +638,7 @@ function select(instrument, interval) {
   render();
   void change(current => {
     current.view = { instrument, frame: interval };
+    storeStructureObservation(current, instrument, current.multiTimeframe?.[instrument], Date.now());
     if (current.series[seriesKey(instrument, interval)]) intelligenceSeries(current, instrumentFor(instrument), interval);
   });
   void refresh();
@@ -584,6 +677,11 @@ $('tools').onclick = async event => {
     feed.invalidate();
     failures.clear();
     await change(current => {
+      for (const study of Object.values(current.priceStudies ?? {})) {
+        study.opening.error = null;
+        study.opening.attempts = {};
+        study.opening.lastRequestAt = null;
+      }
       for (const monitor of Object.values(current.multiTimeframe ?? {})) {
         for (const entry of Object.values(monitor.series)) {
           if (entry.error?.kind === 'access') entry.error = null;
@@ -611,10 +709,11 @@ $('tools').onclick = async event => {
   }
 };
 $('badge').onclick = () => { expanded = !expanded; render(); };
-const panels = ['intelligence', 'multi-timeframe', 'diagnostics', 'decision-diagnostics'];
+const panels = ['intelligence', 'multi-timeframe', 'diagnostics', 'decision-diagnostics', 'price-study'];
 for (const name of panels) $(name).addEventListener('toggle', () => {
   if ($(name).open) {
     for (const other of panels) if (other !== name) $(other).open = false;
+    if (name === 'price-study') $('opening-settings').elements.dailyLimit.value = openingSettings(state.openingSettings).dailyLimit;
     if (name === 'multi-timeframe') {
       showRoleInputs();
       const config = (state.apiBudget ?? createBudget()).config;
@@ -695,8 +794,26 @@ $('mtf-budget').onsubmit = async event => {
 
 $('decision-mode').onchange = async event => {
   const mode = event.target.value;
-  await change(current => { current.decisionMode = mode; clearExperimentalSetups(current); });
+  await change(current => {
+    current.decisionMode = mode;
+    clearExperimentalSetups(current);
+    if (mode === 'structure-flow') for (const symbol of new Set([id, ...(current.scanner?.watch ?? [])])) {
+      storeStructureObservation(current, symbol, current.multiTimeframe?.[symbol], Date.now());
+    }
+  });
+  if (isPriceStudy(mode)) {
+    $('opening-settings').elements.dailyLimit.value = openingSettings(state.openingSettings).dailyLimit;
+    $('price-study').open = true;
+  }
   void refresh();
+};
+$('opening-settings').onsubmit = async event => {
+  event.preventDefault();
+  try {
+    const settings = openingSettings({ dailyLimit: Number(event.currentTarget.elements.dailyLimit.value) });
+    await change(current => { current.openingSettings = settings; });
+    $('opening-feedback').textContent = storageError || 'Limite salvato';
+  } catch (error) { $('opening-feedback').textContent = error.message; }
 };
 for (const strategy of strategies) {
   const label = node('label', '');
@@ -705,7 +822,7 @@ for (const strategy of strategies) {
   input.type = 'checkbox';
   input.name = 'strategy';
   input.value = strategy.id;
-  label.append(input, strategy.name);
+  label.append(input, strategyLabel(strategy.id, strategy.name));
   $('strategy-options').append(label);
 }
 $('risk-button').onclick = () => {

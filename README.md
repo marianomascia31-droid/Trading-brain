@@ -1,4 +1,4 @@
-# Trading Brain V3.7
+# Trading Brain V3.8
 
 Analisi tecnica e posizioni virtuali su un frontend statico in italiano. GitHub Pages può servire la radice del ramo con HTTPS, senza build o dipendenze runtime. Per una prova locale usare `python3 -m http.server 8000` e aprire http://localhost:8000. I moduli richiedono un’origine HTTP(S). I test si eseguono con Node.js 20+ e `npm test`.
 
@@ -200,3 +200,35 @@ Il limite simultaneo somma il rischio iniziale in euro delle posizioni finanziat
 La build di anteprima include manifest, icone, avvio standalone e service worker con scope relativo alla directory pubblicata. L’installazione della cache avviene per versione e include soltanto l’interfaccia e i moduli statici. Le candele e le richieste API restano fuori dalla cache PWA. Offline l’app può riaprirsi con lo stato locale e indica che il feed non è disponibile. Aggiornare la versione della cache e l’inventario PWA in occasione di rilasci successivi. La conversione futura in APK può riusare i motori di dominio e sostituire gli adattatori di storage, feed e notifiche.
 
 Il riferimento V3.6 è il commit **6bdba1e**, tag locale **reference/v3.6.0**. La build di riferimento è conservata separatamente dallo staging V3.7. Per riprodurla, usare lo script di packaging del commit di riferimento in una directory libera. Per evitare che due preview sullo stesso dominio condividano chiave e archivio, servire il riferimento su un’origine diversa, per esempio una porta locale separata.
+
+## V3.8 · Advanced Price Action & Session Engine
+
+I nomi visualizzati sono Core Momentum, Trend Flow, Trend Recovery, Level Break, Structure Shift, Range Edge e Volatility Release. Identificativi, versioni, configurazioni, regole V3.7 e dati già salvati mantengono il proprio significato. Il cambio di nome è applicato al rendering, anche allo storico e agli avvisi già presenti. Nel selettore del grafico e in quello storico compaiono anche **Structure Flow** e **Opening Pulse** come studi osservativi. Selezionare uno studio live sospende i nuovi ingressi. Il monitoraggio delle posizioni già aperte segue le regole originali della posizione.
+
+### Structure Flow
+
+Le serie operative e macro sono mantenute separatamente e usano i ruoli trigger/setup e struttura del profilo multi-timeframe. In replay lo studio usa come serie operativa il timeframe scelto. Lo studio riusa il rilevatore Swing, HH/HL/LH/LL e BOS/CHoCH del progetto. Ogni livello ha un istante di formazione e un istante di effettiva disponibilità. Il ritracciamento osservativo viene registrato quando una barra confermata successiva interseca il livello rotto. Un'ulteriore chiusura dalla parte della rottura viene annotata come reazione osservata. Si tratta di evidenze descrittive. La macchina a stati richiede regole validate per passare alla conferma operativa del ritracciamento, al trigger, al setup e alla posizione virtuale. Un’interruzione della serie può invalidare l’osservazione per qualità dei dati.
+
+Il contratto di rischio accetta un’ancora di stop esplicita, un margine, un target a livello o in multipli R e un rapporto R/R minimo. Nessun parametro di entrata o uscita è dedotto dalle osservazioni. L’ingestione lavora su barre canoniche confermate. Range Bar, Tick e Renko richiederanno adattatori coerenti con il timestamp di disponibilità e dati idonei. VWAP e bande restano inattivi finché mancano volume qualificato e una definizione del calcolo.
+
+### Opening Pulse
+
+La finestra europea parte alle 09:00 Europe/Rome. Quella americana segue le 09:30 America/New_York e può iniziare alle 14:30 italiane nelle settimane di sfasamento. Entrambe durano al massimo 45 minuti. Gli ETF USA usano la sola finestra americana con il calendario USA già presente. Per forex e metalli è usato il calendario incorporato, con la relativa copertura limitata delle festività. Il limite operativo predisposto è una operazione per strumento al giorno Europe/Rome, condivisa tra le due finestre e modificabile. L’ammissione futura richiede una finestra attiva e un range disponibile, oltre alla convalida della strategia.
+
+Il range richiede tre barre M1 distinte, contigue e confermate con inizio nei tre minuti immediatamente precedenti l’apertura. I livelli si mostrano dal momento in cui i dati sono osservabili. Si applica il margine di conferma di 60 secondi del progetto. Una lacuna, una candela incompatibile o una revisione discordante rende indisponibile il range. Nessuna serie M5 viene usata per ricostruirlo. Per il CSV usare la colonna **timeframe** con **M1** per i minuti reali e il timeframe del grafico per la serie principale. L’importer esistente accetta **available_at** facoltativo per modellare il ritardo osservato.
+
+La fonte Twelve Data usa **1min** sul budget di analisi. Per gli ETF la richiesta M1 include il pre-market. La disponibilità degli orari estesi dipende dal piano e dallo strumento, e il servizio può omettere il volume in richieste estese. L’interfaccia segnala le indisponibilità e il CSV permette di verificare range con dati acquisiti separatamente e utilizzabili. [Twelve Data · pre/post-market](https://support.twelvedata.com/en/articles/5195429-pre-post-market-data)
+
+### Integrazione e provenienza
+
+Scanner e radar mostrano evidenze e limiti del modulo selezionato. Replay e Backtest possono eseguire ciascuno studio individualmente e mostrano la copertura osservata. La validazione quantitativa riconosce le righe di sola analisi ed esclude rendimento, inferenza e selezione walk-forward per questi moduli. Le strategie operative sono ancora confrontabili singolarmente o insieme. Con l’emissione disattivata, i moduli non aprono operazioni paper e non generano notifiche operative.
+
+Le finestre, il range di tre minuti e il limite iniziale sono requisiti preliminari forniti nella specifica V3.8. Il rilevamento strutturale e le regole delle sette strategie operative derivano dal codice del progetto. La verifica del ramo e della sua cronologia non ha individuato un file di licenza del progetto. Per i due studi non sono state fornite né importate specifiche proprietarie, implementazioni terze o dataset da distribuire. Un’eventuale fonte strategica esterna va identificata e verificata prima di integrarne le regole. I termini Twelve Data regolano separatamente utilizzo, conservazione e redistribuzione dei dati, con condizioni specifiche per piano ed exchange. [Twelve Data · termini d’uso](https://twelvedata.com/terms)
+
+### Regole operative da specificare
+
+| Modulo | Specifiche mancanti |
+| --- | --- |
+| Structure Flow | Timeframe e sensibilità autorizzate per ogni strumento, criteri di allineamento tra struttura operativa e macro, tipo di rottura ammesso e margine minimo, regola che conferma il ritracciamento e relativo tempo massimo, criterio di ripartenza e trigger BUY/SELL, scadenza, invalidazione e riarmo, livello e margine dello stop, scelta di target a livello o in R, R/R minimo, uscite attive e gestione degli ingressi successivi, contributi e soglia dello score. |
+| Opening Pulse | Strumenti e aperture ufficiali di riferimento con festività e sedute ridotte, regola direzionale e di trigger (tocco, chiusura, retest o altro), soglie e buffer prezzo/spread, trattamento di spike o range troppo stretto/ampio, invalidazione e riarmo, criteri di stop e target, R/R, uscita temporale e gestione di posizioni ancora aperte allo scadere, eventuale ripartizione delle operazioni tra finestre, contributi e soglia dello score. |
+| Estensioni dati | Origine, granularità e regole di costruzione di Range Bar, Tick e Renko. Definizione del volume ammesso per asset e venue, sessione di reset, prezzo di riferimento e calcolo delle bande VWAP. |

@@ -7,7 +7,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.7</title>
+<title>Trading Brain V3.8</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -55,6 +55,11 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #workspace-surface{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 #panel-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--sf);border-bottom:1px solid var(--bd)}
 #panel-strip > details{min-width:0}
+#panel-strip:has(#price-study:not([hidden])){grid-template-columns:repeat(5,minmax(0,1fr))}
+#price-study-body div{margin-block:4px}
+#opening-settings label{display:block}
+#opening-settings input{width:4em;min-height:36px;font:inherit}
+#opening-settings button{background:var(--gr);min-height:36px;border-radius:8px}
 #decision-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
 #decision-bar select{font:inherit;min-width:0;max-width:100%;min-height:36px}
 #decision-bar button,#risk-settings button,#paper-capital button{min-height:40px;background:var(--gr);border-radius:8px;padding:0 10px}
@@ -64,7 +69,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #risk-settings form{display:grid;gap:5px}
 #risk-settings fieldset{margin:0;padding:8px;border:1px solid var(--bd)}
 #panel-strip > details > summary{padding:7px 8px;cursor:pointer;font-weight:600;min-height:44px;font-size:12px;box-sizing:border-box}
-#intelligence-body,#mtf-body,#diagnostics-content,#decision-diagnostics-content{position:absolute;z-index:5;left:0;right:0;bottom:0;background:var(--sf);border-top:1px solid var(--bd);box-shadow:0 -4px 16px rgba(0,0,0,.12);max-height:min(42%,270px);overflow:auto;padding:6px 10px;overscroll-behavior:contain}
+#intelligence-body,#mtf-body,#diagnostics-content,#decision-diagnostics-content,#price-study-body{position:absolute;z-index:5;left:0;right:0;bottom:0;background:var(--sf);border-top:1px solid var(--bd);box-shadow:0 -4px 16px rgba(0,0,0,.12);max-height:min(42%,270px);overflow:auto;padding:6px 10px;overscroll-behavior:contain}
 #intelligence-controls{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center}
 #intelligence-controls label{display:flex;align-items:center;gap:4px;min-height:38px}
 #intelligence-controls select{font:inherit}
@@ -149,7 +154,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="decision-bar">
-  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Baseline V2</option><option value="experimental">Multi-strategia sperimentale</option></select>
+  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum</option><option value="experimental">Multi-strategia sperimentale</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
   <button id="risk-button" hidden>Strategie</button>
   <button id="paper-capital-button">Capitale paper</button>
 </div>
@@ -196,6 +201,16 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 <details id="diagnostics">
   <summary>Diagnostica feed</summary>
   <div id="diagnostics-content"></div>
+</details>
+<details id="price-study" hidden>
+  <summary>Price Action</summary>
+  <div id="price-study-body">
+    <div id="price-study-content"></div>
+    <form id="opening-settings" hidden>
+      <label>Limite giornaliero per strumento <input name="dailyLimit" type="number" min="1" max="100" step="1" required></label>
+      <button>Salva limite</button><div id="opening-feedback" role="status"></div>
+    </form>
+  </div>
 </details>
 <details id="decision-diagnostics">
   <summary>Decisione live</summary>
@@ -299,11 +314,13 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Timeframe del trigger <select name="frame"></select></label>
     <label>Profilo <select name="profile"><option value="scalping">Scalping</option><option value="intraday">Intraday</option></select></label>
     <label>Strategia <select name="variant"></select></label>
+    <p id="sim-study-status" hidden>Studio osservativo. Il report mostra la copertura dei dati e dei livelli.</p>
+    <label id="sim-opening-settings" hidden>Limite Opening Pulse <input name="dailyLimit" type="number" step="1" min="1" max="100" value="1"></label>
     <label>Dal giorno (UTC) <input name="start" type="date" required></label>
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
-    <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta tutte le strategie</span></label>
+    <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta le strategie operative</span></label>
     <details>
       <summary>Capitale, rischio e costi</summary>
       <div class="sim-options">
@@ -337,7 +354,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
       </details>
     </details>
     <details>
-      <summary>Filtri Baseline ed esecuzione</summary>
+      <summary>Filtri Core Momentum ed esecuzione</summary>
       <div class="sim-options">
         <label>Stop/ATR minimo <input name="minStopATR" type="number" value="1" step="any"></label>
         <label>Stop/ATR massimo <input name="maxStopATR" type="number" value="2" step="any"></label>
@@ -370,14 +387,14 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <div id="sim-comparison"></div>
     <div id="sim-validation-results"></div>
     <select id="sim-result-select" aria-label="Risultati della strategia"></select>
-    <h2>Curva del capitale</h2>
+    <h2 id="sim-equity-title">Curva del capitale</h2>
     <canvas id="sim-equity" aria-label="Curva del capitale simulato"></canvas>
     <div id="sim-stats"></div>
     <ul id="sim-groups"></ul>
     <button id="sim-export">CSV operazioni</button>
     <button id="sim-export-summary">CSV riepilogo</button>
     <button id="sim-export-daily" type="button">CSV giornaliero</button>
-    <h2>Ultime operazioni</h2>
+    <h2 id="sim-trades-title">Ultime operazioni</h2>
     <ol id="sim-trades"></ol>
   </div>
 </section>

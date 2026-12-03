@@ -1,3 +1,6 @@
+import { strategyLabel, strategyReason } from '../strategies/names.js';
+import { isPriceStudy } from '../price-action/modules.js';
+import { describeStudy } from '../price-action/panel.js';
 import { budgetStatus, createBudget } from '../multi-timeframe/budget.js';
 import { frames, instruments, instrumentFor } from '../market.js';
 import { ALERT_TYPES, alertSettings, alertText } from './alerts.js';
@@ -142,7 +145,7 @@ export function createLivePanels(documentRoot, handlers) {
     const block = make('details', '');
     block.dataset.key = symbol + '|' + idea.strategyId + '|' + idea.frame + '|' + idea.direction;
     block.open = expanded.has(block.dataset.key);
-    block.append(make('summary', 'In formazione · ' + idea.name + ' · ' + idea.frame),
+    block.append(make('summary', 'In formazione · ' + strategyLabel(idea.strategyId, idea.name) + ' · ' + idea.frame),
       make('p', 'Soddisfatte · ' + idea.evidence.satisfied.join(' · ')),
       make('p', 'Mancanti · ' + idea.evidence.missing.join(' · ')),
       make('p', 'Riferimento di conferma · ' + price(symbol, idea.evidence.level) + ' · ' + idea.trigger),
@@ -152,7 +155,7 @@ export function createLivePanels(documentRoot, handlers) {
   }
 
   function renderScanner(root, options) {
-    const { selected, frame, radarFrame, experimental, now, monitoring, temporary } = options;
+    const { selected, frame, radarFrame, experimental, now, monitoring, temporary, studyFor } = options;
     const quota = budgetStatus(root.apiBudget ?? createBudget(), now);
     $('scanner-status').textContent = monitorLabel[monitoring.status] + ' · ' + quota.usedMinute + '/' + quota.perMinute +
       ' al minuto · ' + quota.usedDay + '/' + quota.perDay + ' in 24 ore · riserva uscite ' + quota.reserve +
@@ -171,17 +174,27 @@ export function createLivePanels(documentRoot, handlers) {
         info.freshness + ' · età ' + minutes(info.ageMs) + (info.displayOnly ? ' · prezzo solo grafico' : '')),
       make('p', 'Struttura ' + (translated[info.direction] ?? '—') + ' · regime ' + (translated[info.regime] ?? '—')),
       make('p', 'Strategie compatibili · ' + (info.compatible.join(', ') || '—')),
-      make('p', 'Score tecnico ' + (info.score == null ? '—' : info.score + '/100') + ' · ' + info.reason));
+      make('p', 'Score tecnico ' + (info.score == null ? '—' : info.score + '/100') + ' · ' + strategyReason(info.reason)));
       if (info.position) item.append(make('p', 'Posizione ' + (info.position.entry ? 'aperta' : 'in attesa') +
         ' · ' + info.position.frame + (info.position.capitalStatus === 'denied' ? ' · simulazione tecnica senza allocazione' : '')));
+      if (isPriceStudy(root.decisionMode)) {
+        const module = studyFor(id);
+        const analysis = make('details', '');
+        analysis.dataset.key = id + '|price-study';
+        analysis.open = open.has(analysis.dataset.key);
+        analysis.append(make('summary', strategyLabel(root.decisionMode) + ' · solo analisi'),
+          ...describeStudy(module, value => price(id, value)).map(row => make('p', row)));
+        item.append(analysis);
+        return item;
+      }
       if (!temporary && info.analyticalSetup && !info.position) item.append(make('p',
-        'Condizioni tecniche osservate · ' + info.analyticalSetup.name + ' · ' + info.analyticalSetup.frame));
+        'Condizioni tecniche osservate · ' + strategyLabel(info.analyticalSetup.strategyId, info.analyticalSetup.name) + ' · ' + info.analyticalSetup.frame));
       if (!temporary && info.candidates.length) item.append(...info.candidates.map(idea => showSetup(id, idea, info.next, open)));
       if (info.trace.length) {
         const breakdown = make('details', ''), list = make('ul', '');
         breakdown.dataset.key = id + '|trace';
         breakdown.open = open.has(breakdown.dataset.key);
-        for (const row of info.trace) list.append(make('li', row.name + ' · ' + row.reason));
+        for (const row of info.trace) list.append(make('li', strategyLabel(row.id, row.name) + ' · ' + strategyReason(row.reason)));
         breakdown.append(make('summary', 'Condizioni delle strategie'), list);
         item.append(breakdown);
       }
@@ -204,7 +217,7 @@ export function createLivePanels(documentRoot, handlers) {
       const duration = item.entry ? (item.exit?.at ?? item.exit?.observedAt ?? now) - item.entry.at : null;
       const entry = item.capitalPlan?.entryPrice ?? item.entry?.price;
       row.append(make('strong', item.instrument + ' · ' + (item.direction > 0 ? 'BUY' : 'SELL') + ' · ' + item.frame),
-        make('p', (item.setup?.name ?? 'Baseline V2') + ' · ' + (isOpen ? (item.entry ? 'Aperta' : 'In attesa di esecuzione') :
+        make('p', strategyLabel(item.setup?.strategyId ?? 'baseline', item.setup?.name) + ' · ' + (isOpen ? (item.entry ? 'Aperta' : 'In attesa di esecuzione') :
           'Chiusa · ' + (options.reasons[item.exit.reason] ?? item.exit.reason))),
         make('p', 'Ingresso ' + price(item.instrument, entry) + ' · SL ' + price(item.instrument, item.stop) +
           ' · TP ' + price(item.instrument, item.target) + ' · durata ' + minutes(duration)),

@@ -1,3 +1,6 @@
+import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
+import { openingSettings } from '../price-action/opening-pulse.js';
+import { renderPriceStudy } from '../price-action/panel.js';
 import { createChart } from '../chart.js';
 import { frames, instrumentFor, instruments } from '../market.js';
 import { ALL_VARIANTS as VARIANTS, fetchHistory, importCsv, simulationFrames } from './data.js';
@@ -35,12 +38,12 @@ function download(name, body) {
 function summaryCsv(results) {
   const cols = ['initial', 'final', 'profit', 'returnPercent', 'winRate', 'profitFactor', 'maxDrawdown',
     'maxDrawdownPercent', 'expectancy', 'count', 'maxWins', 'maxLosses', 'meanR', 'openPositions', 'insufficient'];
-  return ['variant,capitalProfile,currency,instrument,frame,processed,decisionChecks,gaps,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
-    ...results.map(result => [result.variant, result.capitalProfile, result.currency ?? 'USD', result.instrument, result.frame,
+  return ['variant,analysisOnly,capitalProfile,currency,instrument,frame,processed,decisionChecks,gaps,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
+    ...results.map(result => [result.variant, Boolean(result.analysisOnly), result.capitalProfile, result.currency ?? 'USD', result.instrument, result.frame,
       result.processed, result.decisionChecks, result.gaps, result.peakMargin, result.denied, result.daily?.targetRate,
       result.daily?.lossRate, result.research?.probability, result.research?.scenarios?.reduced.probability,
       result.research?.scenarios?.zero.probability, result.analysis?.withoutBest, result.analysis?.topFiveShare,
-      ...cols.map(key => result.stats[key])].map(quote).join(','))].join('\r\n') + '\r\n';
+      ...cols.map(key => result.analysisOnly ? null : result.stats[key])].map(quote).join(','))].join('\r\n') + '\r\n';
 }
 function drawEquity(canvas, points) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -78,9 +81,10 @@ function comparisonTable(results) {
   table.append(head);
   for (const report of results) {
     const s = report.stats;
-    const availability = report.gapLocked ? 'Percorso incompleto' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
+    const availability = report.analysisOnly ? STUDY_GATE : report.gapLocked ? 'Percorso incompleto' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
     const row = element('tr', '');
-    for (const value of [resultLabel(report), String(s.count), number(s.profit), number(s.maxDrawdownPercent) + '%', availability]) {
+    const metrics = report.analysisOnly ? ['—', '—', '—'] : [String(s.count), number(s.profit), number(s.maxDrawdownPercent) + '%'];
+    for (const value of [resultLabel(report), ...metrics, availability]) {
       row.append(element('td', value));
     }
     table.append(row);
@@ -130,10 +134,22 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   }
   function showReport(report) {
     const stats = $('sim-stats'), ledger = $('sim-trades');
+    for (const id of ['sim-equity', 'sim-equity-title', 'sim-trades-title']) $(id).hidden = Boolean(report?.analysisOnly);
     if (!report) {
       stats.replaceChildren();
       ledger.replaceChildren();
       drawEquity($('sim-equity'), []);
+      return;
+    }
+    if (report.analysisOnly) {
+      stats.replaceChildren(element('p', STUDY_GATE));
+      const context = element('div', '');
+      renderPriceStudy(context, report.study, value => number(value, config?.instrument.digits ?? 2));
+      if (report.study?.id === 'opening-pulse') stats.append(element('p', 'Finestre con range M1 completo · ' +
+        report.openingCoverage.complete + '/' + report.openingCoverage.sessions));
+      stats.append(context);
+      ledger.replaceChildren();
+      $('sim-groups').replaceChildren();
       return;
     }
     const s = report.stats;
@@ -230,6 +246,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   function updateReplay(force = false) {
     const view = replay?.view() ?? { bars: [], marks: [], position: null, progress: 0, total: 0 };
     chart.render({ key: chartKey, frame: config?.frame, bars: view.bars, marks: view.marks, position: view.position,
+      studyLines: studyLines(view.study),
       format: value => number(value, config?.instrument.digits ?? 2) });
     $('replay-counter').textContent = view.progress + ' / ' + view.total + ' candele · ' +
       (view.bars.length ? when(view.bars.at(-1).end) : 'in attesa') +
@@ -275,6 +292,11 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
     if (items.length) download('trading-brain-riepilogo.csv', summaryCsv(items));
   };
+  inputs.variant.onchange = () => {
+    $('sim-opening-settings').hidden = inputs.dailyLimit.disabled = inputs.variant.value !== 'opening-pulse';
+    $('sim-study-status').hidden = !isPriceStudy(inputs.variant.value);
+  };
+  inputs.variant.onchange();
   inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
 
   function renderValidation(result) {
@@ -292,13 +314,14 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       item.append(element('summary', title[row.variant] + ' · ' + row.days + ' giorni / ' + row.trades + ' operazioni'),
         element('p', row.estimate ? 'Differenza media al giorno ' + percent(row.estimate.mean) +
           ' · IC nominale 95% ' + row.estimate.interval.map(percent).join(' → ') +
-          ' · p Holm ' + number(row.holmP, 4) : row.complete ? 'Campione insufficiente per inferenza.' :
+          ' · p Holm ' + number(row.holmP, 4) : row.analysisOnly ? STUDY_GATE : row.complete ? 'Campione insufficiente per inferenza.' :
           'Confronto incompleto per copertura o lacune.'));
       const candidate = result.runs.find(run => run.variant === row.variant);
       const baseline = result.runs.find(run => run.variant === test.reference);
       candidate.windows.forEach((value, i) => item.append(element('div', dateValue(result.windows[i].start) + ' → ' +
-        dateValue(result.windows[i].end - 1) + ' · rendimento ' + number(value.stats.returnPercent) +
-        '% · Baseline ' + number(baseline.windows[i].stats.returnPercent) + '%')));
+        dateValue(result.windows[i].end - 1) + (value.analysisOnly ? ' · osservazioni ' + value.processed :
+          ' · rendimento ' + number(value.stats.returnPercent) + '% · Core Momentum ' +
+          number(baseline.windows[i].stats.returnPercent) + '%'))));
       section.append(item);
     }
     if (result.selection) {
@@ -317,13 +340,14 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       const rows = result.runs.flatMap(run => run.windows.map((item, i) => {
         const estimate = byVariant.get(run.variant);
         const window = result.windows[i];
-        return [run.variant, dateValue(window.start), dateValue(window.end - 1), item.stats.returnPercent,
-          item.stats.maxDrawdownPercent, item.stats.count, item.coverageComplete, item.gaps, item.gapLocked,
+        return [run.variant, Boolean(item.analysisOnly), dateValue(window.start), dateValue(window.end - 1),
+          item.analysisOnly ? null : item.stats.returnPercent, item.analysisOnly ? null : item.stats.maxDrawdownPercent,
+          item.analysisOnly ? null : item.stats.count, item.coverageComplete, item.gaps, item.gapLocked,
           result.selection?.[i].variant === run.variant, estimate?.days, estimate?.estimate?.mean,
           ...(estimate?.estimate?.interval ?? [null, null]), estimate?.holmP].map(quote).join(',');
       }));
       download('trading-brain-fuori-campione.csv',
-        ['variant,from,to,returnPercent,maxDrawdownPercent,trades,complete,gaps,gapLocked,walkSelected,pairedDays,meanDailyDifference,ciLow,ciHigh,holmP',
+        ['variant,analysisOnly,from,to,returnPercent,maxDrawdownPercent,trades,complete,gaps,gapLocked,walkSelected,pairedDays,meanDailyDifference,ciLow,ciHigh,holmP',
           ...rows].join('\r\n') + '\r\n');
     };
     section.append(button);
@@ -346,14 +370,17 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const from = Date.parse(inputs.start.value + 'T00:00Z');
     const end = Date.parse(inputs.end.value + 'T00:00Z') + DAY;
     const instrument = instrumentFor(inputs.instrument.value);
-    const advanced = $('sim-capital-enabled').checked;
+    const historicalStudy = isPriceStudy(inputs.variant.value);
+    const advanced = !historicalStudy && $('sim-capital-enabled').checked;
     const capitalComparison = mode === 'backtest' && advanced && $('sim-capital-compare').checked;
-    const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison ? VARIANTS.map(([id]) => id) : [inputs.variant.value];
-    let costs, risk, capital, research, filters, validation;
+    const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy ?
+      VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
+    let costs, risk, capital, research, filters, validation, opening;
     try {
       costs = simulationCosts(Object.fromEntries(Object.keys(DEFAULT_COSTS).map(key => [key, Number(inputs[key].value)])));
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
       if (!instrument || !(from < end)) throw new Error('Intervallo date non valido');
+      if (inputs.variant.value === 'opening-pulse') opening = openingSettings({ dailyLimit: Number(inputs.dailyLimit.value) });
       if (advanced) {
         capital = capitalFields.read(instrument.id);
         research = researchSettings({ paths: Number(inputs.paths.value), horizon: Number(inputs.horizon.value),
@@ -373,7 +400,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     stopTask();
     const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
-      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation };
+      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening };
     config = { instrument, frame: options.frame };
     const source = inputs.source.value;
     running = true;

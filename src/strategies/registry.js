@@ -107,5 +107,7 @@ export const strategies = [
 
 export const plannedStrategies = Object.freeze([
   { id: 'uno-due-trend', name: 'Uno Due Trend', status: 'awaiting-rules' },
-  { id: 'starnuto', name: 'Starnuto', status: 'awaiting-rules' }
+  { id: 'starnuto', name: 'Starnuto', status: 'awaiting-rules' },
+  { id: 'structure-flow', name: 'Structure Flow', status: 'awaiting-rules', analysis: true },
+  { id: 'opening-pulse', name: 'Opening Pulse', status: 'awaiting-rules', analysis: true }
 ]);

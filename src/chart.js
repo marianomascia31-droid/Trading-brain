@@ -129,6 +129,20 @@ export function createChart(canvas, wrap) {
         }
       }
     }
+    for (const level of view.studyLines ?? []) {
+      if (level.price < lo || level.price > hi || level.from > last.end + GRACE || level.until <= visible[0].t) continue;
+      const index = visible.findIndex(bar => bar.end > level.from);
+      const left = index < 0 ? visible.length - 1 : index;
+      const right = level.until ? visible.findLastIndex(bar => bar.t < level.until) : visible.length - 1;
+      if (left < 0 || right < left) continue;
+      const from = Math.max(0, X(start + left) - step / 2);
+      const to = Math.min(plot, X(start + right) + step / 2);
+      const y = Y(level.price), fill = '#7862ae';
+      cx.setLineDash([4, 3]);
+      line(from, y, to, y, fill);
+      cx.setLineDash([]);
+      label(Math.min(plot - 40, Math.max(40, to - 38)), y, level.title, fill);
+    }
     for (const mark of marks) {
       const i = bars.findIndex(bar => mark.frame === view.frame ? bar.t === mark.candleAt :
         bar.t < mark.candleCloseAt && mark.candleCloseAt <= bar.end);

@@ -1,3 +1,4 @@
+import { isPriceStudy, studyDecision } from '../price-action/modules.js';
 import { riskSettings, structuralRisk } from './risk.js';
 import { strategies } from './registry.js';
 
@@ -18,6 +19,7 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
   };
   if (position) return { ...noTrade('Una posizione virtuale per strumento'), state: position.entry ? 'open' : 'pending',
     setup: position.setup ?? null };
+  if (enabledStrategies?.length && enabledStrategies.every(isPriceStudy)) return noTrade(studyDecision(enabledStrategies[0]).reason);
   if (!snapshot || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at) {
     return noTrade('Snapshot multi-timeframe non disponibile all’ora della decisione');
   }

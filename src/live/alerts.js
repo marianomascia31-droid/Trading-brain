@@ -1,3 +1,4 @@
+import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { dayKey } from '../capital/daily.js';
 
 export const ALERT_TYPES = {
@@ -102,12 +103,12 @@ export function alertText(event, date = value => new Date(value).toLocaleString(
   const title = ALERT_TYPES[event.type] + (event.instrument ? ' · ' + event.instrument : '');
   const price = value => value == null ? '—' : Number(value.toPrecision(10)).toString();
   const body = [
-    event.strategy, event.frame, date(event.at),
+    strategyLabel(event.strategy), event.frame, date(event.at),
     ...(event.reference == null ? [] : ['Rif. ' + price(event.reference), 'SL ' + price(event.stop),
       'TP ' + price(event.target), 'Score tecnico ' + (event.score ?? '—') + '/100',
       'Rischio teorico ' + (event.risk == null ? 'da calcolare' : event.risk.toFixed(2) + ' €'),
       event.theoretical ? 'Livelli teorici al riferimento' : null]),
-    event.exit == null ? null : 'Uscita ' + price(event.exit), event.reason, event.riskReason
+    event.exit == null ? null : 'Uscita ' + price(event.exit), strategyReason(event.reason), event.riskReason
   ].filter(Boolean).join(' · ');
   return { title, body };
 }
