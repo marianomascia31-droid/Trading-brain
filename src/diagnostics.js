@@ -2,7 +2,7 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.3.1';
+export const APP_VERSION = '3.4.0';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
@@ -59,7 +59,7 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
     const series = monitor?.series[frame];
     const row = text('li', '');
     row.append(text('b', frame), text('div', (info?.message ?? 'In attesa di dati') + ' · chiusura ' +
-      date(info?.lastCloseAt) + (info?.ageMs == null ? '' : ' · ' + Math.floor(info.ageMs / MINUTE) + ' min fa')),
+      date(info?.lastCloseAt) + (info ? ' · ' + info.availableBars + '/' + info.requiredBars + ' barre per il warm-up' : '') + (info?.ageMs == null ? '' : ' · ' + Math.floor(info.ageMs / MINUTE) + ' min fa')),
       text('div', 'Aggregazione · ' + aggregation(series, info)));
     if (series?.error) row.append(text('div', 'Errore feed · ' + series.error.message));
     const validation = series?.validation;

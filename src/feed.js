@@ -59,13 +59,13 @@ export function createFeed(adapter, now = Date.now) {
       for (const job of jobs.values()) job.controller.abort();
       jobs.clear();
     },
-    read(instrument, frame, anchor, { priority, bootstrap = false } = {}) {
+    read(instrument, frame, anchor, { priority, bootstrap = false, minBars = 0 } = {}) {
       const key = seriesKey(instrument.id, frame);
       if (jobs.has(key)) return jobs.get(key).promise;
       const current = generation, requestedAt = now();
       const cursor = anchor?.t;
       const elapsed = cursor === null || cursor === undefined ? 0 : (requestedAt - cursor) / frames[frame].ms;
-      const limit = cursor == null ? 300 : Math.min(MAX_BARS, Math.max(bootstrap ? 300 : 12, Math.ceil(elapsed) + 10));
+      const limit = Math.min(MAX_BARS, Math.max(minBars, cursor == null || bootstrap ? 300 : 12, Math.ceil(elapsed) + 10));
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15_000);
       const job = { controller };

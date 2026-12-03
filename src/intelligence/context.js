@@ -10,6 +10,7 @@ import { inspectPriceAction } from './price-action.js';
 
 export const VERSION = 'market-context/3.2';
 const RETAINED_BARS = 640;
+export const CONTEXT_WARMUP = 44;
 const METRIC_BARS = 300;
 
 export function createMarketIntelligence(instrument, timeframe, { sensitivity = profiles.standard, toleranceATR = 0.3 } = {}) {
@@ -86,17 +87,18 @@ export function marketContext(state, {
   const current = recent.at(-1);
   const quality = !current ? 'empty' : feed?.healthy === false ||
     inspectBars(state.instrument, state.timeframe, [current], asOf).stale ? 'degraded' :
-    recent.length < 44 ? 'incomplete' : 'good';
+    recent.length < CONTEXT_WARMUP ? 'incomplete' : 'good';
   const diagnostics = { status: quality, confirmedBars: state.history.length, gapCount: state.gapCount,
     lastCloseAt: current?.end ?? null, lastObservedAt: state.observedAt, feedStatus: feed?.message ?? null };
   if (quality !== 'good') reasons.push(quality === 'degraded' ?
     'Feed degradato: il contesto usa le ultime barre accettate' : 'Storico confermato insufficiente o assente');
   if (state.gapCount) reasons.push('Analisi riavviata sul segmento continuo dopo una lacuna');
   return {
+    lastBar: current ? { t: current.t, end: current.end, o: current.o, h: current.h, l: current.l, c: current.c } : null,
     version: VERSION, instrument: state.instrument.id, timeframe: state.timeframe, asOf, profile,
     direction, trend, regime, structure: structuredClone(structure),
     levels: measureLevels(state.history, structure, session, volatility.atr, state.toleranceATR), momentum,
-    volatility, patterns: structuredClone(state.latestPatterns), patternHistory: structuredClone(state.patterns),
+    volatility, previousVolatility: measureVolatility(recent.slice(0, -1)), patterns: structuredClone(state.latestPatterns), patternHistory: structuredClone(state.patterns),
     session, dataQuality: diagnostics, reasons
   };
 }

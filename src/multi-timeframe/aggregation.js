@@ -12,7 +12,7 @@ function bucket(bar, instrument, target, hours) {
   const anchor = instrument.market === 'etf' ? hours.start : 0;
   const t = anchor + Math.floor((bar.t - anchor) / size) * size;
   // A non-ETF UTC bucket crossing a session open is ambiguous.
-  if (t < hours.start) return null;
+  if (t < hours.start || instrument.market === 'metal' && target === 'H4' && t + size > hours.end) return null;
   return { t, end: Math.min(t + size, hours.end) };
 }
 

@@ -1,4 +1,4 @@
-# Trading Brain V3.3.1
+# Trading Brain V3.4
 
 Analisi tecnica e posizioni virtuali su un frontend statico in italiano. GitHub Pages può servire la radice del ramo con HTTPS, senza build o dipendenze runtime. Per una prova locale usare `python3 -m http.server 8000` e aprire http://localhost:8000. I moduli richiedono un’origine HTTP(S). I test si eseguono con Node.js 20+ e `npm test`.
 
@@ -100,3 +100,34 @@ La V3.3 rifiutava tutto il batch se una singola candela cadeva fuori dalla sedut
 - D1 usa la data del provider come etichetta. L’opzione `timezone` vale per gli intervalli intraday. Per XAU/USD una data fuori dal calendario supportato o una zona giornaliera dichiarata incompatibile resta consultabile sul grafico.
 - Le candele con OHLC validi e orari incompatibili sono etichettate **solo grafico**. Rimangono fuori da conferma, EMA operative, aggregazione e segnali. OHLC incoerenti, timestamp impossibili o futuri e duplicati discordanti vengono esclusi. La validazione blocca i nuovi segnali se l’ultima candela è solo grafico o se il batch contiene record strutturalmente invalidi. I controlli di continuità e freschezza restano attivi.
 - La diagnostica distingue HTTP, errori applicativi Twelve Data e validazione locale, contando le righe solo grafico e quelle scartate. Un errore durante il recupero storico conserva i prezzi già ricevuti dall’ultima richiesta.
+
+## Strategy & Decision Engine V3.4
+
+La modalità predefinita **Baseline V2** continua a usare le regole originali sul timeframe selezionato. **Multi-strategia sperimentale** serve per validazione e paper trading. Usa il trigger del profilo multi-timeframe (o il setup se il trigger è disattivato), anche quando il grafico mostra un altro timeframe. Le impostazioni consentono di abilitare singole strategie, cambiare margine ATR, R/R e score minimi e attivare il trailing. Il cambio di modalità conserva le posizioni e le loro regole di uscita. I nuovi setup richiedono una chiusura successiva al cambio di configurazione. Il registro comune continua a gestire una sola posizione virtuale per strumento, anche tra modalità diverse.
+
+| Strategia | Condizioni e trigger principali |
+|---|---|
+| Trend Following | Trend e struttura guida concordi, difesa strutturale e BOS corrente sul trigger nella stessa direzione. |
+| Pullback | Difesa guida intatta, rifiuto recente o contromovimento inferiore, swing di difesa e BOS/CHoCH di ripartenza. |
+| Breakout | Close oltre il massimo o minimo delle 20 barre precedenti e rottura compatibile con la struttura guida. |
+| Reversal | CHoCH esterno recente sulla guida, tenuta del livello attraversato e BOS/CHoCH inferiore concorde con la nuova direzione. |
+| Range Trading | Range strutturale, prezzo vicino a un solo bordo, test del bordo con la wick e rifiuto al close. Target al bordo opposto. |
+| Compression Breakout | Barra precedente in compressione, espansione attuale e breakout confermato dallo stesso trigger. |
+
+`src/strategies/registry.js` dichiara regimi, ruoli, condizioni, conferme, stop, target, trigger, invalidazione, regole di score e versione per ciascuna strategia. Il registro riserva le estensioni Uno Due Trend e Starnuto, ancora senza regole. Il decisore restituisce **NO TRADE**, setup in formazione, confermato o invalidato. Con una posizione esistente restituisce stato in attesa di apertura o aperto. Il motore richiede dati confermati per tutti i ruoli configurati e una candela trigger diretta coerente con lo snapshot. In caso di conflitto strutturale oppure conferme in direzioni opposte, restituisce NO TRADE. In caso di conferme nello stesso verso seleziona lo score maggiore e, a parità, una precedenza fissa documentata nel codice. Ogni strategia assegna 70 punti alle condizioni obbligatorie e al trigger e può aggiungere 15 per momentum e 15 per volatilità. I punteggi non si sommano tra strategie o timeframe e una conferma già obbligatoria non viene riutilizzata come bonus di volatilità nella strategia Compression Breakout. Lo score è tecnico e non calibrato come probabilità.
+
+### Rischio e simulazione
+
+- Stop oltre il livello strutturale con margine predefinito pari a 0,25 ATR. Per Trend Following, Pullback, Breakout, Reversal e Compression Breakout il target è il primo livello opposto disponibile oltre il prezzo di riferimento. Se quel livello offre R/R inferiore a 1,5, il setup non apre una posizione. Il target del Range Trading è l’altro bordo.
+- Il prezzo di riferimento e lo stop e il target pianificati sono registrati sul segnale. All’apertura teorica ammissibile la posizione viene annullata se il gap attraversa la difesa, il target o lo stop, oppure riduce il rapporto sotto la soglia configurata.
+- Stop e target mantengono le regole della V3.1 per gap e ambiguità intrabar. La chiusura oltre il livello strutturale programma un’uscita alla prima apertura ammissibile dopo l’osservazione. Lo stesso vale per due chiusure consecutive del trigger con il medesimo scenario opposto di continuazione o pullback, con contesti pronti. Lo stop e il target già attivi conservano la precedenza nei gap.
+- Il trailing è spento per impostazione predefinita. Quando attivo, una chiusura tempestiva può proporre uno stop più protettivo calcolato dall’ATR del segnale. Si applica dalla prima candela con apertura pari o successiva all’osservazione del nuovo stop. Lo stop può muoversi solo a favore della posizione e resta prima del target. Una candela non può far scattare il trailing che ha appena proposto.
+- Il modello gestisce posizioni virtuali. Commissioni, spread e slippage restano da modellare nel backtester. Non sono state stimate redditività o probabilità di successo.
+
+### H4, D1 e contratto di replay
+
+Lo storico analitico pronto richiede almeno **44 barre continue**. I pannelli mostrano disponibilità e warm-up. Una serie nativa utilizzabile ha precedenza su una breve coda locale scollegata. Un prefisso nativo arrivato più tardi può ampliare il warm-up se è contiguo, senza ricalcolare gli eventi già prodotti. Se resta un buco, il contesto può ripartire su un nuovo segmento nativo già completo per il warm-up.
+
+Quando serve profondità, il feed può estendere la richiesta fino a 600 barre native H4/D1 o 480 H1. I tentativi di ampliamento per serie sono distanziati di sei ore. Si applicano budget, quote, backoff e policy di recupero esistenti. La valutazione della freschezza tiene conto del calendario e la conferma richiede chiusura e grace. XAU/USD conserva la separazione tra barre operative e «solo grafico». I bucket H4 a cavallo della pausa non vengono accorciati. D1 conserva l’etichetta del provider. In presenza di convenzioni incompatibili o copertura insufficiente Intraday può restare indisponibile.
+
+Per il futuro backtester, riprodurre le osservazioni con `ingestNative()`, calcolare `multiTimeframeContext()` e chiamare `evaluateDecision(snapshot, { at, settings, previous, enabledStrategies })`. Per simulare le posizioni usare `processBatch()` con `entryDecision`, `onDecision` e `contextForExit`, rispettando timestamp di richiesta e ricezione. Il motore richiede che timeframe, close, prezzo di riferimento e orario della decisione coincidano con la candela diretta su cui viene pubblicato un segnale.
