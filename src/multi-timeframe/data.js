@@ -33,9 +33,13 @@ function verify(series, candidates, source, asOf) {
     if (outcome === 'conflict') {
       proof.verifiedAt = null;
       proof.count = 0;
+      proof.conflictAt = native.t;
     } else {
       proof.count = Math.min(VERIFIED, proof.count + 1);
-      if (proof.count === VERIFIED && proof.verifiedAt === null) proof.verifiedAt = asOf;
+      if (proof.count === VERIFIED && proof.verifiedAt === null) {
+        proof.verifiedAt = asOf;
+        proof.conflictAt = null;
+      }
     }
   }
   return proof;
@@ -106,6 +110,8 @@ export function ingestNative(state, frame, { bars, requestedAt, observedAt }, { 
   }
   series.native = [...accepted.values()].sort((a, b) => a.t - b.t).slice(-LIMITS[frame]);
   series.requestedAt = requestedAt;
+  const latest = bars.at(-1);
+  series.lastResponse = { at: observedAt, bar: latest ? { t: latest.t, end: latest.end } : null };
   // Verification ages from the latest native confirmation actually returned.
   if (series.native.length && bars.some(bar => !bar.provisional && bar.t === series.native.at(-1).t &&
       bar.end + GRACE <= requestedAt)) series.receivedAt = observedAt;

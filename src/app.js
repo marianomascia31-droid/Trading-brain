@@ -12,8 +12,11 @@ import { multiTimeframeContext, resolveRoles } from './multi-timeframe/analysis.
 import { multiDataFor } from './multi-timeframe/integration.js';
 import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } from './multi-timeframe/budget.js';
 import { createRoleInputs, renderMultiPanel } from './multi-timeframe/panel.js';
+import { renderDiagnostics } from './diagnostics.js';
 
 const $ = id => document.getElementById(id);
+const isolatedPreview = document.querySelector('meta[name=trading-brain-storage]')?.content === 'preview';
+const keyStorage = isolatedPreview ? 'td_key_preview' : 'td_key';
 const chart = createChart($('cv'), $('wrap'));
 const intelligence = createIntelligencePanel($('intelligence'), render);
 const failures = new Map(), pending = new Set();
@@ -29,7 +32,7 @@ const reason = {
 let state = initialState(), store, id = instruments[0].id, frame = 'M15';
 let key = '', storageError = '', viewSince = Date.now(), expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
-try { key = localStorage.getItem('td_key') ?? ''; } catch {}
+try { key = localStorage.getItem(keyStorage) ?? ''; } catch {}
 const feed = createFeed(createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store));
 const selected = () => seriesKey(id, frame);
 
@@ -136,6 +139,11 @@ function render() {
   intelligence.render(context, formatPrice);
   chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers });
   if ($('ledger').open) drawLedger();
+  renderDiagnostics($('diagnostics'), {
+    monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
+    hasKey: Boolean(key), online: navigator.onLine, pending: pending.has(selected()),
+    failure: failures.get(selected()), isolated: isolatedPreview
+  });
   const panel = $('multi-timeframe');
   if (panel.open) {
     const multi = state.multiTimeframe?.[id], now = Math.max(Date.now(), multi?.asOf ?? 0);
@@ -306,8 +314,8 @@ $('tools').onclick = async event => {
       }
     });
     try {
-      if (key) localStorage.setItem('td_key', key);
-      else localStorage.removeItem('td_key');
+      if (key) localStorage.setItem(keyStorage, key);
+      else localStorage.removeItem(keyStorage);
     } catch {}
     viewSince = Date.now();
     render();
@@ -329,6 +337,7 @@ $('badge').onclick = () => { expanded = !expanded; render(); };
 $('multi-timeframe').addEventListener('toggle', () => {
   if ($('multi-timeframe').open) {
     $('intelligence').open = false;
+    $('diagnostics').open = false;
     showRoleInputs();
     const config = (state.apiBudget ?? createBudget()).config;
     for (const [key, value] of Object.entries(config)) $('mtf-budget').elements[key].value = value;
@@ -336,7 +345,17 @@ $('multi-timeframe').addEventListener('toggle', () => {
   render();
 });
 $('intelligence').addEventListener('toggle', () => {
-  if ($('intelligence').open) $('multi-timeframe').open = false;
+  if ($('intelligence').open) {
+    $('multi-timeframe').open = false;
+    $('diagnostics').open = false;
+  }
+});
+$('diagnostics').addEventListener('toggle', () => {
+  if ($('diagnostics').open) {
+    $('intelligence').open = false;
+    $('multi-timeframe').open = false;
+  }
+  render();
 });
 function showRoleInputs() {
   const profile = state.multiProfile ?? 'intraday';
@@ -391,7 +410,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { viewSince = Date.now(); void refresh(); });
 window.addEventListener('offline', () => render());
 try {
-  store = await openStore();
+  store = await openStore(undefined, isolatedPreview ? 'trading-brain-v33-preview' : undefined);
   state = await store.read();
   if (instrumentFor(state.view?.instrument) && frames[state.view.frame]) {
     id = state.view.instrument;

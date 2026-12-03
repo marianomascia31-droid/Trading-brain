@@ -1,8 +1,8 @@
 import { initialState } from './engine.js';
 
-export function openStore(indexedDB = globalThis.indexedDB) {
+export function openStore(indexedDB = globalThis.indexedDB, databaseName = 'trading-brain-v31') {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('trading-brain-v31', 1);
+    const request = indexedDB.open(databaseName, 1);
     request.onupgradeneeded = () => request.result.createObjectStore('state');
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error('Archivio in uso da una scheda da aggiornare'));
