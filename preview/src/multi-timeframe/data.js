@@ -1,5 +1,5 @@
 import { frames, GRACE, hasGap, inspectBars, MINUTE, sameBar } from '../market.js';
-import { createMarketIntelligence, marketContext, updateMarketIntelligence } from '../intelligence/context.js';
+import { CONTEXT_WARMUP, createMarketIntelligence, marketContext, updateMarketIntelligence } from '../intelligence/context.js';
 import { aggregateBars, compareBuckets, SOURCES } from './aggregation.js';
 
 export const FRAME_ORDER = ['D1', 'H4', 'H1', 'M15', 'M5'];
@@ -7,6 +7,17 @@ const ASCENDING = [...FRAME_ORDER].reverse();
 const LIMITS = { M5: 1600, M15: 1000, H1: 800, H4: 650, D1: 650 };
 const VERIFIED = 3;
 const RECHECK = 1440 * MINUTE;
+const WARMUP_RETRY = 360 * MINUTE;
+
+function segments(instrument, bars) {
+  const groups = [];
+  for (const bar of bars) {
+    const group = groups.at(-1);
+    if (!group || hasGap(instrument, group.at(-1).end, bar.t)) groups.push([bar]);
+    else group.push(bar);
+  }
+  return groups;
+}
 const newSeries = () => ({
   native: [], requestedAt: -1, verified: {}, gap: false, lastDisputeAt: null, revisions: false,
   error: null, intelligence: null, receivedAt: null
@@ -56,8 +67,11 @@ function advanceSeries(state, frame, asOf) {
     const proof = verify(series, candidates, source, asOf);
     if (proof.verifiedAt === null || series.receivedAt === null || asOf - series.receivedAt > RECHECK ||
         series.revisions || series.validation?.blocked) continue;
+    let nativeIndex = 0;
     for (const bar of candidates) {
-      if (!available.has(bar.t)) available.set(bar.t, { ...bar, availableAt: Math.max(bar.availableAt, proof.verifiedAt) });
+      while (series.native[nativeIndex]?.end <= bar.t) nativeIndex++;
+      if (series.native[nativeIndex]?.t < bar.end || available.has(bar.t)) continue;
+      available.set(bar.t, { ...bar, availableAt: Math.max(bar.availableAt, proof.verifiedAt) });
     }
   }
   const intelligence = series.intelligence ??= createMarketIntelligence(instrument, frame);
@@ -71,21 +85,46 @@ function advanceSeries(state, frame, asOf) {
     }
   }
   const ordered = [...available.values()].sort((a, b) => a.t - b.t);
+  const nativeSegments = segments(instrument, series.native);
+  const usableNative = nativeSegments.findLast(group => group.length >= CONTEXT_WARMUP);
+  if (!intelligence.cursor) {
+    const groups = segments(instrument, ordered);
+    const initial = usableNative ?
+      groups.find(group => group.some(bar => bar.t === usableNative.at(-1).t)) ?? usableNative :
+      groups.findLast(group => group.length >= CONTEXT_WARMUP) ?? groups.at(-1);
+    if (initial?.length) updateMarketIntelligence(intelligence, initial, asOf);
+    series.gap = Boolean(series.native.at(-1)?.t > (intelligence.cursor?.t ?? -Infinity));
+    return;
+  }
+
+  // Late native history can warm indicators without rerunning emitted swing/BOS or signal events.
+  if (intelligence.history.length < CONTEXT_WARMUP) {
+    const head = intelligence.history[0];
+    const prefix = nativeSegments.findLast(group => group[0].t < head.t && (group.at(-1).t >= head.t ||
+      !hasGap(instrument, group.at(-1).end, head.t)))?.filter(bar => bar.t < head.t) ?? [];
+    if (prefix.length && !hasGap(instrument, prefix.at(-1).end, head.t)) {
+      intelligence.history = [...prefix, ...intelligence.history].slice(-640);
+    }
+  }
+
   let previous = intelligence.history.at(-1), gap = false;
   const incoming = [];
   for (const bar of ordered) {
-    if (bar.t <= (intelligence.cursor?.t ?? -Infinity)) continue;
-    if (previous && hasGap(instrument, previous.end, bar.t)) {
-      if (intelligence.cursor) {
-        gap = true;
-        break;
-      }
-      incoming.length = 0;
+    if (bar.t <= intelligence.cursor.t) continue;
+    if (hasGap(instrument, previous.end, bar.t)) {
+      // A detached local suffix cannot displace a usable native segment.
+      gap = series.native.at(-1)?.t >= bar.t;
+      break;
     }
     incoming.push(bar);
     previous = bar;
   }
   if (incoming.length) updateMarketIntelligence(intelligence, incoming, asOf);
+  // A new native segment with full warm-up may recover an unresolved older gap.
+  if (gap && usableNative && usableNative[0].t > intelligence.cursor.t) {
+    updateMarketIntelligence(intelligence, usableNative, asOf);
+    gap = series.native.at(-1).t > intelligence.cursor.t;
+  }
   series.gap = gap;
 }
 
@@ -156,9 +195,11 @@ export function dataStatus(state, frame, asOf) {
   const message = disputed ? 'Divergenza tra aggregato e dato nativo' :
     series.validation?.blocked ? 'Validazione locale · segnali sospesi' : series.revisions ? 'Revisioni del dato nativo' : series.gap ? 'Lacuna nel feed' :
     error?.message ?? (stale ? 'Dati obsoleti' : last?.source === 'local' && !localFresh ? 'Verifica nativa scaduta' :
-      !last ? 'In attesa di dati' : series.intelligence.history.length < 44 ? 'Storico insufficiente' :
+      !last ? 'In attesa di dati' : series.intelligence.history.length < CONTEXT_WARMUP ? 'Storico insufficiente' :
       inspection.message);
-  return { status: unhealthy ? 'degraded' : !last ? 'missing' : series.intelligence.history.length < 44 ? 'warming' : 'ready',
+  return { status: unhealthy ? 'degraded' : !last ? 'missing' : series.intelligence.history.length < CONTEXT_WARMUP ? 'warming' : 'ready',
+    availableBars: series.intelligence?.history.length ?? 0, requiredBars: CONTEXT_WARMUP,
+    nativeBars: series.native.length,
     message, stale, source: last?.source ?? null, sourceFrame: last?.sourceFrame ?? null, lastPrice: last?.c ?? null,
     lastCloseAt: last?.end ?? null, lastConfirmedBars: series.intelligence?.history.slice(-3).map(bar => bar.end) ?? [], lastObservationAt: series.intelligence?.observedAt ?? null,
     ageMs: last ? asOf - last.end : null, retryAt: series.error?.retryAt ?? null };
@@ -177,6 +218,9 @@ export function synchronizedFrames(state, asOf) {
 export function refreshDue(state, frame, now) {
   const series = state.series[frame];
   if (series.error?.retryAt > now) return false;
+  if (warmupRequest(state, frame, now)) return true;
+  if (['H4', 'D1'].includes(frame) && (series.validation?.blocked || series.gap) &&
+      now - series.requestedAt < 30 * MINUTE) return false;
   if (series.receivedAt === null || now - series.receivedAt >= RECHECK) return true;
   return ['degraded', 'missing'].includes(dataStatus(state, frame, now).status);
 }
@@ -184,4 +228,15 @@ export function refreshDue(state, frame, now) {
 export function requestAnchor(state, frame) {
   // Before recovering a gap, retain the last contiguous candle as the paging anchor.
   return state.series[frame].intelligence?.history.at(-1);
+}
+
+export function warmupRequest(state, frame, now) {
+  const series = state.series[frame];
+  if (series.warmupAttemptAt != null && now - series.warmupAttemptAt < WARMUP_RETRY) return 0;
+  if (frame === 'H4' || frame === 'D1') {
+    return (series.intelligence?.history.length ?? 0) < CONTEXT_WARMUP ? 600 : 0;
+  }
+  if (frame === 'H1' && (state.series.H4.intelligence?.history.length ?? 0) < CONTEXT_WARMUP &&
+      series.native.length < 4 * CONTEXT_WARMUP) return 480;
+  return 0;
 }

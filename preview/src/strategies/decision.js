@@ -1,0 +1,83 @@
+import { riskSettings, structuralRisk } from './risk.js';
+import { strategies } from './registry.js';
+
+export const DECISION_VERSION = 'strategy-decision/3.4.0';
+const priority = ['compression-breakout', 'reversal', 'pullback', 'breakout', 'trend', 'range'];
+const sign = value => value === 'up' ? 1 : value === 'down' ? -1 : 0;
+
+export function evaluateDecision(snapshot, { at, settings: config, position, previous, enabledStrategies } = {}) {
+  const settings = riskSettings(config);
+  const noTrade = reason => ({ state: 'noTrade', reason, version: DECISION_VERSION });
+  if (position) return { state: position.entry ? 'open' : 'pending', reason: 'Una posizione virtuale per strumento',
+    setup: position.setup ?? null, version: DECISION_VERSION };
+  if (!snapshot || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at ||
+      snapshot.confluence.missing.length) return noTrade('Dati confermati insufficienti per i ruoli richiesti');
+  const frame = snapshot.roles.trigger ?? snapshot.roles.setup;
+  const { context: trigger, data } = snapshot.frames[frame] ?? {};
+  const guide = snapshot.frames[snapshot.roles.structure]?.context;
+  const available = Object.values(snapshot.roles).filter(Boolean).every(role => {
+    const row = snapshot.frames[role];
+    return row?.data.status === 'ready' && row.context && row.context.asOf <= at &&
+      Number.isFinite(row.data.lastCloseAt) && row.data.lastCloseAt <= at &&
+      (row.data.lastObservationAt == null || row.data.lastObservationAt <= at);
+  });
+  if (!available || !trigger || !guide) return noTrade('Trigger o struttura non disponibili all’ora della decisione');
+  if (snapshot.confluence.majorConflict) return noTrade('Conflitto tra i timeframe strutturali');
+  const reference = data.lastPrice, atr = trigger.volatility.atr;
+  if (!(reference > 0 && Number.isFinite(reference) && atr > 0 && Number.isFinite(atr))) return noTrade('Prezzo confermato o ATR non utilizzabile');
+
+  const { setup: past } = previous ?? {};
+  if (previous?.state === 'forming' && past?.frame === frame && past.candleCloseAt < data.lastCloseAt &&
+      Number.isFinite(past.anchor) && past.direction * (reference - past.anchor) < 0) {
+    return { ...noTrade('Setup invalidato dal close oltre il livello di difesa'), state: 'invalidated', setup: past };
+  }
+  const visible = event => Number.isFinite(event.confirmedAt) && event.confirmedAt <= data.lastCloseAt &&
+    (event.observedAt == null || event.observedAt <= at);
+  const latestBreak = (type, direction) => trigger.structure.internal.breaks.some(event =>
+    visible(event) && event.confirmedAt === data.lastCloseAt && event.type === type && sign(event.direction) === direction);
+  const patterns = (type, direction, current = true) => (current ? trigger.patterns : trigger.patternHistory).find(event =>
+    visible(event) && event.type === type && (!direction || sign(event.direction) === direction) &&
+    (current ? event.confirmedAt === data.lastCloseAt : event.confirmedAt < data.lastCloseAt &&
+      (data.lastConfirmedBars ?? []).includes(event.confirmedAt)));
+  const targetLevels = [...snapshot.levels.map(level => level.price), trigger.structure.external.high?.price,
+    trigger.structure.external.low?.price, ...trigger.levels.supports.map(level => level.price),
+    ...trigger.levels.resistances.map(level => level.price)];
+  const regimes = [guide.regime, trigger.regime];
+  const input = { snapshot, side: sign(snapshot.direction), trigger, guide, reference, atr, latestBreak, patterns };
+  const forming = [], confirmed = [];
+  for (const strategy of strategies) {
+    if (enabledStrategies && !enabledStrategies.includes(strategy.id) ||
+        !strategy.regimes.some(regime => regimes.includes(regime))) continue;
+    const idea = strategy.assess(input);
+    if (!idea) continue;
+    const setup = { strategyId: strategy.id, name: strategy.name, strategyVersion: strategy.version,
+      decisionVersion: DECISION_VERSION, frame, direction: idea.direction, reference, anchor: idea.anchor ?? null,
+      candleCloseAt: data.lastCloseAt, observedAt: at, profile: snapshot.profile, roles: { ...snapshot.roles },
+      reason: idea.reason, trigger: strategy.trigger, invalidation: strategy.invalidation };
+    if (!idea.trigger) {
+      forming.push({ ...setup, waiting: strategy.trigger });
+      continue;
+    }
+    const risk = structuralRisk({ ...idea, reference, atr, targets: idea.targets ?? targetLevels, settings });
+    // Mandatory information earns the base once. Optional families contribute only on the trigger frame.
+    const momentum = sign(trigger.momentum.direction) === idea.direction && !trigger.momentum.weakening;
+    const volatility = strategy.id !== 'compression-breakout' && !trigger.volatility.abnormal &&
+      (strategy.id === 'range' ? !trigger.volatility.expansion : Boolean(trigger.volatility.expansion));
+    const contributions = [{ label: 'Condizioni obbligatorie e trigger', points: 70, weight: 70 },
+      { label: 'Momentum', points: momentum ? 15 : 0, weight: 15 },
+      { label: 'Volatilità', points: volatility ? 15 : 0, weight: 15 }];
+    const score = contributions.reduce((sum, item) => sum + item.points, 0);
+    if (!risk || score < settings.minimumScore) {
+      forming.push({ ...setup, waiting: risk ? 'Score tecnico sotto la soglia sperimentale' : 'Stop, target o rapporto rischio/rendimento non idonei' });
+      continue;
+    }
+    confirmed.push({ ...setup, risk, score, contributions, atr });
+  }
+  if (new Set(confirmed.map(item => item.direction)).size > 1) return noTrade('Strategie confermate in direzioni opposte');
+  const order = (a, b) => b.score - a.score || priority.indexOf(a.strategyId) - priority.indexOf(b.strategyId);
+  const winner = confirmed.sort(order)[0];
+  if (winner) return { state: 'confirmed', setup: winner, reason: winner.reason, version: DECISION_VERSION };
+  const emerging = forming.sort((a, b) => priority.indexOf(a.strategyId) - priority.indexOf(b.strategyId))[0];
+  return emerging ? { state: 'forming', setup: emerging, reason: emerging.waiting, version: DECISION_VERSION } :
+    noTrade('Nessuna strategia compatibile ha un setup sufficiente');
+}

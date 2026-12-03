@@ -67,7 +67,7 @@ export function renderMultiPanel(panel, context, budget, profile, format, connec
     li.append(node('b', frame + (role ? ' · ' + ROLE_LABELS[role] : '')),
       node('div', data ? data.message + (data.source === 'local' ? ' · aggregato da ' + data.sourceFrame :
         data.source === 'native' ? ' · Twelve Data' : '') + ' · chiusura ' + time(data.lastCloseAt) +
-        ' · osservata ' + time(data.lastObservationAt) : 'In attesa di dati'));
+        ' · osservata ' + time(data.lastObservationAt) + ' · ' + data.availableBars + '/' + data.requiredBars + ' barre per il warm-up' : 'In attesa di dati'));
     if (analysis) {
       li.append(node('div', 'Direzione ' + directions[analysis.direction].toLowerCase() +
         ' · struttura ' + directions[analysis.structure.external.direction].toLowerCase() +

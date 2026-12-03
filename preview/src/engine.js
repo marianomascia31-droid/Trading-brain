@@ -1,6 +1,7 @@
 import { GRACE, MINUTE, hasGap, inspectBars, sameBar, seriesKey } from './market.js';
 import { baseline, strongest, WINDOW } from './strategy.js';
 import { fillEntry, protectiveExit } from './positions.js';
+import { updateRiskAtClose } from './strategies/risk.js';
 
 export const ENTRY_AGE = 5 * MINUTE;
 const HISTORY_LIMIT = 5000;
@@ -34,21 +35,25 @@ function event(position, bar, observedAt, type, details) {
   };
 }
 
-function openIntent(state, instrument, frame, bar, now, result, choice, strategy) {
+function openIntent(state, instrument, frame, bar, now, result, choice, strategy, setup) {
   const id = [instrument.id, frame, strategy.version, bar.t].join('|');
   const position = {
     id, instrument: instrument.id, frame, direction: choice.direction, status: 'pending',
-    strategyVersion: strategy.version, signalAt: now, reference: bar.c, atr: result.atr
+    strategyVersion: strategy.version, signalAt: now, reference: bar.c, atr: result.atr,
+    ...(setup ? { setup: structuredClone(setup), risk: { ...setup.risk } } : {})
   };
   state.positions[instrument.id] = position;
   state.signals.push(event(position, bar, now, choice.direction > 0 ? 'BUY' : 'SELL', {
     reference: bar.c, score: choice.score, contributions: choice.contributions,
-    reason: 'Soglia tecnica raggiunta', threshold: state.config.threshold
+    reason: setup?.reason ?? 'Soglia tecnica raggiunta',
+    ...(setup ? { strategyName: setup.name, risk: { ...setup.risk }, decisionVersion: setup.decisionVersion } :
+      { threshold: state.config.threshold })
   }));
 }
 
 function closePosition(state, position, bar, now, exit) {
-  const result = exit.reason === 'SCORE_OPPOSTO' ? position.exitIntent : null;
+  const result = ['SCORE_OPPOSTO', 'INVALIDAZIONE_STRUTTURALE', 'CAMBIO_SCENARIO'].includes(exit.reason) ?
+    position.exitIntent : null;
   position.status = 'closed';
   position.exit = { ...exit, candleAt: bar.t, observedAt: now };
   state.operations.push(position);
@@ -64,7 +69,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -117,6 +122,9 @@ export function processBatch(state, {
         const exit = protectiveExit(position, bar);
         if (exit) {
           closePosition(state, position, bar, observedAt, exit);
+        } else if (position.risk) {
+          updateRiskAtClose(position, bar, observedAt, timely ? contextForExit?.(position) : null,
+            { timely, reliable: !blocked && !revisions });
         } else if (timely && !position.exitIntent && bar.end > state.config.effectiveAt) {
           const result = window.length >= warmup ? strategy.evaluate(window) : null;
           const opposite = position.direction > 0 ? result?.sell : result?.buy;
@@ -132,8 +140,19 @@ export function processBatch(state, {
       if (cooldown.frame === frame && --cooldown.remaining === 0) delete state.cooldown[id];
       continue;
     }
-    if (position || !hadCursor || !timely || !allowEntries || !state.config.enabled ||
+    if (position || !hadCursor || !timely || !allowEntries ||
         bar.end <= Math.max(state.config.effectiveAt, entryAfter)) continue;
+    if (entryDecision) {
+      const decision = entryDecision(bar, observedAt);
+      if (decision) onDecision?.(decision);
+      const setup = decision?.setup;
+      if (state.config.enabled && decision?.state === 'confirmed' && setup?.frame === frame &&
+          setup.candleCloseAt === bar.end && setup.reference === bar.c && setup.observedAt === observedAt) {
+        openIntent(state, instrument, frame, bar, observedAt, setup, setup, { version: setup.strategyVersion }, setup);
+      }
+      continue;
+    }
+    if (!state.config.enabled) continue;
     const result = window.length >= warmup ? strategy.evaluate(window) : null;
     if (!result) continue;
     const choice = strongest(result);
