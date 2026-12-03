@@ -7,12 +7,18 @@ import { createChart } from './chart.js';
 import { marketContext, updateMarketIntelligence } from './intelligence/context.js';
 import { intelligenceSeries } from './intelligence/integration.js';
 import { createIntelligencePanel } from './intelligence/panel.js';
+import { FRAME_ORDER, ingestNative, recordFeedFailure, refreshDue, requestAnchor } from './multi-timeframe/data.js';
+import { multiTimeframeContext, resolveRoles } from './multi-timeframe/analysis.js';
+import { multiDataFor } from './multi-timeframe/integration.js';
+import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } from './multi-timeframe/budget.js';
+import { createRoleInputs, renderMultiPanel } from './multi-timeframe/panel.js';
 
 const $ = id => document.getElementById(id);
 const chart = createChart($('cv'), $('wrap'));
 const intelligence = createIntelligencePanel($('intelligence'), render);
 const failures = new Map(), pending = new Set();
 const frameList = Object.keys(frames);
+const roleInputs = createRoleInputs($('mtf-role-fields'));
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const reason = {
   STOP: 'Stop loss', STOP_GAP: 'Stop con gap al prezzo di apertura',
@@ -24,7 +30,7 @@ let state = initialState(), store, id = instruments[0].id, frame = 'M15';
 let key = '', storageError = '', viewSince = Date.now(), expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
 try { key = localStorage.getItem('td_key') ?? ''; } catch {}
-const feed = createFeed(createTwelveDataAdapter(() => key));
+const feed = createFeed(createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store));
 const selected = () => seriesKey(id, frame);
 
 function node(tag, value) {
@@ -130,6 +136,15 @@ function render() {
   intelligence.render(context, formatPrice);
   chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers });
   if ($('ledger').open) drawLedger();
+  const panel = $('multi-timeframe');
+  if (panel.open) {
+    const multi = state.multiTimeframe?.[id], now = Math.max(Date.now(), multi?.asOf ?? 0);
+    const profile = state.multiProfile ?? 'intraday';
+    const roles = state.multiRoles?.[profile];
+    renderMultiPanel(panel, multi ? multiTimeframeContext(multi, now, { profile, roles }) : null,
+      budgetStatus(state.apiBudget ?? createBudget(), now), profile, formatPrice,
+      !key ? 'Inserisci la chiave Twelve Data.' : !navigator.onLine ? 'Offline · contesto dalla cache.' : '');
+  }
 }
 
 async function change(mutator) {
@@ -143,26 +158,42 @@ async function change(mutator) {
   render();
 }
 
-async function refreshSeries(instrument, interval) {
+async function refreshSeries(instrument, interval, operational) {
   const series = seriesKey(instrument.id, interval);
-  const version = credentialVersion;
+  const version = credentialVersion, startedAt = Date.now();
   pending.add(series);
   render();
   try {
-    const batch = await feed.read(instrument, interval, state.series[series]?.history.at(-1));
+    const monitor = state.multiTimeframe?.[instrument.id];
+    const nativeAnchor = monitor && requestAnchor(monitor, interval);
+    const coreAnchor = operational && state.series[series]?.history.at(-1);
+    const anchor = [nativeAnchor, coreAnchor].filter(Boolean).sort((a, b) => a.t - b.t)[0];
+    const bootstrap = !nativeAnchor || operational && !coreAnchor;
+    const batch = await feed.read(instrument, interval, anchor, { priority: operational ? 'operational' : 'analysis', bootstrap });
     if (!batch || version !== credentialVersion) return;
     await change(current => {
       if (version !== credentialVersion) return;
-      const archive = intelligenceSeries(current, instrument, interval);
+      const archive = multiDataFor(current, instrument, batch.requestedAt - 1);
+      ingestNative(archive, interval, batch, { asOf: Math.max(archive.asOf, batch.observedAt) });
+      if (!operational && (selected() !== series || document.hidden)) return;
+      const core = intelligenceSeries(current, instrument, interval);
       processBatch(current, {
         instrument, frame: interval, ...batch, entryAfter: viewSince,
         allowEntries: selected() === series && !document.hidden,
-        onConfirmed: (bars, observedAt) => updateMarketIntelligence(archive, bars, observedAt)
+        onConfirmed: (bars, observedAt) => updateMarketIntelligence(core, bars, observedAt)
       });
     });
     failures.delete(series);
   } catch (error) {
-    if (version === credentialVersion) failures.set(series, error.message);
+    if (version !== credentialVersion) return;
+    if (operational || selected() === series) failures.set(series, error.message);
+    await change(current => {
+      if (version !== credentialVersion) return;
+      const monitor = multiDataFor(current, instrument, startedAt - 1);
+      if (monitor.series[interval].requestedAt <= startedAt) {
+        recordFeedFailure(monitor, interval, error, Date.now(), operational ? 'operational' : 'analysis');
+      }
+    });
   } finally {
     pending.delete(series);
     render();
@@ -179,15 +210,32 @@ async function refresh() {
       state = await store.read();
       render();
       if (!key || !navigator.onLine) break;
-      const targets = new Map();
-      if (!document.hidden) targets.set(selected(), [id, frame]);
-      for (const [instrument, position] of [...Object.entries(state.positions), ...Object.entries(state.cooldown)]) {
-        targets.set(seriesKey(instrument, position.frame), [instrument, position.frame]);
+      const targets = new Map(), analysisInstrument = id;
+      // The direct operational request is reused by context analysis if both need the same series.
+      for (const [instrument, position] of Object.entries(state.positions)) {
+        targets.set(seriesKey(instrument, position.frame), [instrument, position.frame, true]);
       }
-      for (const [instrument, interval] of targets.values()) {
+      if (!document.hidden) targets.set(selected(), [id, frame, true]);
+      for (const [instrument, cooldown] of Object.entries(state.cooldown)) {
+        targets.set(seriesKey(instrument, cooldown.frame), [instrument, cooldown.frame, true]);
+      }
+      if (!document.hidden) {
+        for (const interval of [...FRAME_ORDER].reverse()) {
+          const series = seriesKey(analysisInstrument, interval);
+          if (!targets.has(series)) targets.set(series, [analysisInstrument, interval, false]);
+        }
+      }
+      for (const [instrument, interval, operational] of targets.values()) {
         if (!navigator.onLine || !key) break;
         if (document.hidden && state.positions[instrument]?.frame !== interval) continue;
-        await refreshSeries(instrumentFor(instrument), interval);
+        const monitor = state.multiTimeframe?.[instrument];
+        const now = Math.max(Date.now(), monitor?.asOf ?? 0);
+        if (!operational && (analysisInstrument !== id || monitor && !refreshDue(monitor, interval, now))) continue;
+        const error = monitor?.series[interval].error;
+        const canUseReserve = operational && error?.kind === 'budget' && error.priority === 'analysis';
+        if (error?.retryAt > now && !canUseReserve) continue;
+        if ((state.apiBudget?.blockedUntil ?? 0) > now) break;
+        await refreshSeries(instrumentFor(instrument), interval, operational);
       }
     } while (rerun);
   } catch {
@@ -250,6 +298,13 @@ $('tools').onclick = async event => {
     credentialVersion++;
     feed.invalidate();
     failures.clear();
+    await change(current => {
+      for (const monitor of Object.values(current.multiTimeframe ?? {})) {
+        for (const entry of Object.values(monitor.series)) {
+          if (entry.error?.kind === 'access') entry.error = null;
+        }
+      }
+    });
     try {
       if (key) localStorage.setItem('td_key', key);
       else localStorage.removeItem('td_key');
@@ -271,6 +326,61 @@ $('tools').onclick = async event => {
   }
 };
 $('badge').onclick = () => { expanded = !expanded; render(); };
+$('multi-timeframe').addEventListener('toggle', () => {
+  if ($('multi-timeframe').open) {
+    $('intelligence').open = false;
+    showRoleInputs();
+    const config = (state.apiBudget ?? createBudget()).config;
+    for (const [key, value] of Object.entries(config)) $('mtf-budget').elements[key].value = value;
+  }
+  render();
+});
+$('intelligence').addEventListener('toggle', () => {
+  if ($('intelligence').open) $('multi-timeframe').open = false;
+});
+function showRoleInputs() {
+  const profile = state.multiProfile ?? 'intraday';
+  const roles = resolveRoles(profile, state.multiRoles?.[profile]);
+  for (const [role, input] of Object.entries(roleInputs)) input.value = roles[role] ?? '';
+  $('mtf-role-error').textContent = '';
+}
+$('mtf-profile').onchange = async event => {
+  const profile = event.target.value;
+  await change(current => { current.multiProfile = profile; });
+  showRoleInputs();
+};
+$('mtf-roles').onsubmit = async event => {
+  event.preventDefault();
+  const profile = state.multiProfile ?? 'intraday';
+  const overrides = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, value || null]));
+  const message = $('mtf-role-error');
+  if (!store) { message.textContent = 'Archivio locale non disponibile'; return; }
+  try {
+    const roles = resolveRoles(profile, overrides);
+    await change(current => { (current.multiRoles ??= {})[profile] = roles; });
+    message.textContent = storageError || 'Ruoli salvati';
+  } catch (error) {
+    message.textContent = error.message;
+  }
+};
+$('mtf-budget').onsubmit = async event => {
+  event.preventDefault();
+  const config = Object.fromEntries([...new FormData(event.currentTarget)].map(([key, value]) => [key, Number(value)]));
+  const error = $('mtf-budget-error');
+  if (!store) { error.textContent = 'Archivio locale non disponibile'; return; }
+  try {
+    configureBudget(createBudget(), config);
+    await change(current => {
+      configureBudget(current.apiBudget ??= createBudget(), config);
+      for (const monitor of Object.values(current.multiTimeframe ?? {})) {
+        for (const entry of Object.values(monitor.series)) if (entry.error?.kind === 'budget') entry.error = null;
+      }
+    });
+    error.textContent = storageError || 'Budget salvato';
+  } catch (failure) {
+    error.textContent = failure.message;
+  }
+};
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
@@ -289,6 +399,9 @@ try {
   }
   if (state.series[selected()] && !state.marketIntelligence?.[selected()]) {
     state = await store.update(current => intelligenceSeries(current, instrumentFor(id), frame));
+  }
+  if (!state.multiTimeframe?.[id] && frameList.some(frame => state.series[seriesKey(id, frame)])) {
+    state = await store.update(current => multiDataFor(current, instrumentFor(id), Date.now()));
   }
   viewSince = Date.now();
   setInterval(refresh, 180_000);

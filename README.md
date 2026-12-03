@@ -1,4 +1,4 @@
-# Trading Brain V3.2
+# Trading Brain V3.3
 
 Analisi tecnica e posizioni virtuali su un frontend statico in italiano. GitHub Pages può servire la radice del ramo con HTTPS, senza build o dipendenze runtime. Per una prova locale usare `python3 -m http.server 8000` e aprire http://localhost:8000. I moduli richiedono un’origine HTTP(S). I test si eseguono con Node.js 20+ e `npm test`.
 
@@ -55,4 +55,29 @@ Il pannello **Market Intelligence** è espandibile. Struttura, livelli, BOS e CH
 - **Price action.** Impulsi, rifiuti, engulfing e inside bar sono descrizioni OHLC. Breakout e sweep confrontano close e wick con gli estremi delle 20 barre precedenti. Un ritorno dal lato precedente del livello di breakout nella barra seguente è registrato come possibile falso breakout, con proprio ID e riferimento all’evento originario. Le etichette non attribuiscono valore predittivo certo ai pattern.
 - **Sessioni.** Le finestre sono 09–18 Tokyo, 08–17 Londra e 08–17 New York in ora locale, ritagliate sul calendario dello strumento. Orari e sovrapposizioni seguono il database IANA del browser. Un range completo richiede copertura senza buchi. Le barre che attraversano i confini sono escluse dagli estremi della finestra, perché OHLC non permette di attribuire i prezzi alle due parti. Su D1 si risolvono gli estremi del giorno di trading, mentre i sottointervalli geografici rimangono non risolti. Restano validi i limiti del calendario V3.1 per chiusure straordinarie e particolarità del provider.
 
-Per un replay creare uno stato per strumento e timeframe con `createMarketIntelligence(instrument, timeframe, options)` da `src/intelligence/context.js`, poi chiamare `updateMarketIntelligence(state, bars, observedAt)` in ordine di disponibilità e leggere `marketContext(state, { asOf, profile })`. Passare solo barre finali e usare l’ora di disponibilità del provider o un ritardo documentato. Uno stato già avanzato rifiuta snapshot retrodatati. Ogni snapshot è serializzabile e riporta versione, serie, qualità, dati e motivazioni. Per confrontare timeframe diversi, mantenere stati distinti e allineare gli snapshot allo stesso orario di osservazione. L’aggregazione multi-timeframe e il backtester completo rimangono evoluzioni successive.
+Per un replay creare uno stato per strumento e timeframe con `createMarketIntelligence(instrument, timeframe, options)` da `src/intelligence/context.js`, poi chiamare `updateMarketIntelligence(state, bars, observedAt)` in ordine di disponibilità e leggere `marketContext(state, { asOf, profile })`. Passare solo barre finali e usare l’ora di disponibilità del provider o un ritardo documentato. Uno stato già avanzato rifiuta snapshot retrodatati. Ogni snapshot è serializzabile e riporta versione, serie, qualità, dati e motivazioni. Per confrontare timeframe diversi, mantenere stati distinti e allineare gli snapshot allo stesso orario di osservazione. La V3.3 applica questo contratto alla lettura multi-timeframe. Il backtester completo rimane un’evoluzione successiva.
+
+## Multi-Timeframe Intelligence V3.3
+
+Il pannello **Analisi multi-timeframe** mostra tutte le serie M5, M15, H1, H4 e D1 dello strumento selezionato, anche quando il grafico mostra un solo intervallo. Visualizza scenario, direzione guida, conflitti, condizioni di conferma e invalidazione, struttura, regime, momentum e orari di chiusura e osservazione per ciascuna serie. La cache, il budget, il profilo e le personalizzazioni dei ruoli sono salvati in IndexedDB. Il nuovo motore produce contesto. I segnali della baseline V2 continuano a usare i dati diretti e il flusso della V3.1.
+
+| Ruolo | Intraday | Scalping |
+|---|---|---|
+| Contesto generale | D1 | — |
+| Direzione strutturale | H4 | H1 |
+| Contesto operativo | H1 | M15 |
+| Setup | M15 | M5 |
+| Trigger | M5 | — |
+
+I ruoli sono modificabili nel pannello e devono usare intervalli distinti, dal più ampio al più breve. Direzione strutturale e setup sono obbligatori. La struttura guida determina il verso. Una struttura generale o operativa contraria genera conflitto. Un contromovimento inferiore con difesa superiore intatta può descrivere un pullback. Breakout, CHoCH, momentum, volatilità e vicinanza ai livelli modulano interpretazione, qualità del contesto e qualità del setup. Non si sommano voti tra timeframe correlati e le etichette descrivono condizioni osservate.
+
+### Dati, verifica e quote
+
+- Ogni snapshot usa un unico orario di osservazione. Ogni batch diretto usa solo barre che risultavano già chiuse da almeno 60 secondi all’avvio della richiesta. L’ora effettiva di ricezione resta distinta. Il cursore avanza su una sequenza continua. Serie mancanti, degradate o con meno di 44 candele continue non sostengono uno scenario per i ruoli richiesti.
+- Un aggregato locale richiede copertura integrale senza buchi, allineamento al calendario e **tre confronti concordanti** di orari e OHLC con barre dirette distinte per coppia di timeframe. Le barre d’origine sono native. Gli ETF usano ancoraggio alla seduta, D1 usa l’intera seduta e i bucket intraday non ETF usano griglia UTC entro la sessione. Le barre a cavallo di un confine incompatibile restano escluse. Una divergenza azzera la verifica e può degradare il contesto, preservando gli eventi già prodotti. La verifica richiede un riscontro nativo almeno ogni 24 ore. Se una combinazione non è verificabile, si usano le serie dirette disponibili.
+- L’app prova il ciclo a intervalli di tre minuti e alla ripresa. Per la parte multi-timeframe richiede solo serie mancanti, degradate, in ritardo o da rivalidare. La richiesta operativa del grafico o di una posizione viene condivisa con il contesto quando coincide. Il budget è comune alle schede della stessa origine e include le pagine di recupero. Il valore iniziale è 6 richieste per minuto e 700 in 24 ore mobili, con 180 riservate al flusso operativo. Questi sono limiti **locali configurabili**. Il piano Twelve Data può avere altri limiti, crediti diversi o simboli e timeframe indisponibili. Il codice gestisce HTTP 429 con pausa condivisa e `Retry-After` quando leggibile, e applica un intervallo crescente agli errori di accesso.
+- La cache è locale all’origine e le richieste in corso sono deduplicate nella singola scheda. Un’altra applicazione o dispositivo può consumare la quota della stessa chiave. La riserva riduce la competizione locale e, se si esaurisce anche il tetto operativo, gli aggiornamenti devono attendere. Le convenzioni reali di aggregazione e i permessi del piano vanno verificati con un feed autenticato.
+
+### Contratto per Strategy Engine e backtester
+
+Creare uno stato per strumento con `createMultiData(instrument)` da `src/multi-timeframe/data.js`. Passare batch canonici diretti a `ingestNative(state, frame, { bars, requestedAt, observedAt })` in ordine di disponibilità. Leggere `multiTimeframeContext(state, asOf, { profile, roles })` da `src/multi-timeframe/analysis.js`. Il risultato serializzabile include `version`, `observedAt`, `roles`, `frames`, `scenario`, `confluence`, `conflicts`, `levels`, `dataQuality`, `reasons` e `invalidation`. Per riprodurre uno snapshot precedente occorre ripartire da uno stato anteriore e riprodurre i batch allora disponibili. Le barre migrate dall’archivio operativo diventano osservabili per il nuovo motore al momento della migrazione.
