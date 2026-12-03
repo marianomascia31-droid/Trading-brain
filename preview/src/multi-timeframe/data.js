@@ -1,0 +1,180 @@
+import { frames, GRACE, hasGap, inspectBars, MINUTE, sameBar } from '../market.js';
+import { createMarketIntelligence, marketContext, updateMarketIntelligence } from '../intelligence/context.js';
+import { aggregateBars, compareBuckets, SOURCES } from './aggregation.js';
+
+export const FRAME_ORDER = ['D1', 'H4', 'H1', 'M15', 'M5'];
+const ASCENDING = [...FRAME_ORDER].reverse();
+const LIMITS = { M5: 1600, M15: 1000, H1: 800, H4: 650, D1: 650 };
+const VERIFIED = 3;
+const RECHECK = 1440 * MINUTE;
+const newSeries = () => ({
+  native: [], requestedAt: -1, verified: {}, gap: false, lastDisputeAt: null, revisions: false,
+  error: null, intelligence: null, receivedAt: null
+});
+export const createMultiData = instrument => ({
+  instrument: { ...instrument }, asOf: 0,
+  series: Object.fromEntries(ASCENDING.map(frame => [frame, newSeries()]))
+});
+
+function advanceClock(state, asOf) {
+  if (!Number.isFinite(asOf) || asOf < state.asOf) throw new RangeError('Osservazioni multi-timeframe fuori sequenza');
+  state.asOf = asOf;
+}
+function verify(series, candidates, source, asOf) {
+  const proof = series.verified[source] ??= { count: 0, checkedThrough: -1, verifiedAt: null };
+  let index = 0;
+  for (const native of series.native) {
+    if (native.t <= proof.checkedThrough) continue;
+    while (candidates[index]?.end <= native.t) index++;
+    const overlapping = candidates[index];
+    if (!overlapping || overlapping.t >= native.end) continue;
+    const outcome = compareBuckets(overlapping, native);
+    proof.checkedThrough = native.t;
+    if (outcome === 'conflict') {
+      proof.verifiedAt = null;
+      proof.count = 0;
+      proof.conflictAt = native.t;
+    } else {
+      proof.count = Math.min(VERIFIED, proof.count + 1);
+      if (proof.count === VERIFIED && proof.verifiedAt === null) {
+        proof.verifiedAt = asOf;
+        proof.conflictAt = null;
+      }
+    }
+  }
+  return proof;
+}
+
+function advanceSeries(state, frame, asOf) {
+  const { instrument } = state, series = state.series[frame];
+  const available = new Map(series.native.map(bar => [bar.t, bar]));
+  for (const source of SOURCES[frame]) {
+    const sourceSeries = state.series[source];
+    if (sourceSeries.revisions) continue;
+    const candidates = aggregateBars(instrument, source, frame, sourceSeries.native, asOf);
+    if (!candidates.length) continue;
+    const proof = verify(series, candidates, source, asOf);
+    if (proof.verifiedAt === null || series.receivedAt === null || asOf - series.receivedAt > RECHECK ||
+        series.revisions) continue;
+    for (const bar of candidates) {
+      if (!available.has(bar.t)) available.set(bar.t, { ...bar, availableAt: Math.max(bar.availableAt, proof.verifiedAt) });
+    }
+  }
+  const intelligence = series.intelligence ??= createMarketIntelligence(instrument, frame);
+  const frozen = intelligence.history.filter(bar => bar.source === 'local');
+  let next = 0;
+  for (const native of series.native) {
+    while (frozen[next]?.end <= native.t) next++;
+    const before = frozen[next];
+    if (before && compareBuckets(before, native) === 'conflict') {
+      series.lastDisputeAt = Math.max(series.lastDisputeAt ?? -1, before.t);
+    }
+  }
+  const ordered = [...available.values()].sort((a, b) => a.t - b.t);
+  let previous = intelligence.history.at(-1), gap = false;
+  const incoming = [];
+  for (const bar of ordered) {
+    if (bar.t <= (intelligence.cursor?.t ?? -Infinity)) continue;
+    if (previous && hasGap(instrument, previous.end, bar.t)) {
+      if (intelligence.cursor) {
+        gap = true;
+        break;
+      }
+      incoming.length = 0;
+    }
+    incoming.push(bar);
+    previous = bar;
+  }
+  if (incoming.length) updateMarketIntelligence(intelligence, incoming, asOf);
+  series.gap = gap;
+}
+
+export function ingestNative(state, frame, { bars, requestedAt, observedAt }, { asOf = observedAt } = {}) {
+  const series = state.series[frame];
+  if (!series || !Number.isFinite(requestedAt) || !Number.isFinite(observedAt) ||
+      requestedAt > observedAt || asOf < observedAt) throw new RangeError('Batch multi-timeframe non valido');
+  if (series.requestedAt >= requestedAt) return false;
+  for (const [index, bar] of bars.entries()) {
+    if (!bar || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) ||
+        bar.t >= bar.end || bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c) ||
+        index > 0 && bars[index - 1].t >= bar.t) throw new RangeError('Barre native non canoniche');
+  }
+  advanceClock(state, asOf);
+  const accepted = new Map(series.native.map(bar => [bar.t, bar]));
+  let revisions = false;
+  for (const bar of bars) {
+    if (bar.provisional || bar.end + GRACE > requestedAt) continue;
+    const old = accepted.get(bar.t);
+    if (old) revisions ||= !sameBar(old, bar);
+    else accepted.set(bar.t, { ...bar, source: 'native', availableAt: observedAt });
+  }
+  series.native = [...accepted.values()].sort((a, b) => a.t - b.t).slice(-LIMITS[frame]);
+  series.requestedAt = requestedAt;
+  const latest = bars.at(-1);
+  series.lastResponse = { at: observedAt, bar: latest ? { t: latest.t, end: latest.end } : null };
+  // Verification ages from the latest native confirmation actually returned.
+  if (series.native.length && bars.some(bar => !bar.provisional && bar.t === series.native.at(-1).t &&
+      bar.end + GRACE <= requestedAt)) series.receivedAt = observedAt;
+  series.revisions = revisions;
+  series.error = null;
+  for (const target of ASCENDING) {
+    if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf);
+  }
+  return true;
+}
+
+export function recordFeedFailure(state, frame, error, now, priority = 'analysis') {
+  const series = state.series[frame];
+  const attempts = (series.error?.attempts ?? 0) + 1;
+  const access = [401, 403, 404].includes(error.status);
+  const delay = Math.min(60, (access ? 15 : 3) * 2 ** Math.min(5, attempts - 1)) * MINUTE;
+  series.error = {
+    status: error.status ?? null, kind: error.kind ?? (access ? 'access' : 'provider'),
+    message: error.message, attempts, priority, at: now, retryAt: error.retryAt ?? now + delay
+  };
+}
+
+export function dataStatus(state, frame, asOf) {
+  if (!Number.isFinite(asOf) || asOf < state.asOf) throw new RangeError('Riprodurre le osservazioni prima di leggere uno snapshot storico');
+  const series = state.series[frame], last = series.intelligence?.history.at(-1);
+  const inspection = last && inspectBars(state.instrument, frame, [last], asOf);
+  const stale = Boolean(inspection?.stale);
+  const disputed = series.lastDisputeAt !== null &&
+    series.intelligence.history.slice(-300)[0]?.t <= series.lastDisputeAt;
+  const localFresh = last?.source === 'local' && !stale && !disputed &&
+    series.verified[last.sourceFrame]?.verifiedAt != null && !state.series[last.sourceFrame].revisions && series.receivedAt !== null && asOf - series.receivedAt <= RECHECK;
+  const error = localFresh ? null : series.error;
+  const unhealthy = disputed || series.revisions || series.gap || stale || Boolean(error) ||
+    Boolean(last?.source === 'local' && !localFresh);
+  const message = disputed ? 'Divergenza tra aggregato e dato nativo' :
+    series.revisions ? 'Revisioni del dato nativo' : series.gap ? 'Lacuna nel feed' :
+    error?.message ?? (stale ? 'Dati obsoleti' : last?.source === 'local' && !localFresh ? 'Verifica nativa scaduta' :
+      !last ? 'In attesa di dati' : series.intelligence.history.length < 44 ? 'Storico insufficiente' :
+      inspection.message);
+  return { status: unhealthy ? 'degraded' : !last ? 'missing' : series.intelligence.history.length < 44 ? 'warming' : 'ready',
+    message, stale, source: last?.source ?? null, sourceFrame: last?.sourceFrame ?? null, lastPrice: last?.c ?? null,
+    lastCloseAt: last?.end ?? null, lastConfirmedBars: series.intelligence?.history.slice(-3).map(bar => bar.end) ?? [], lastObservationAt: series.intelligence?.observedAt ?? null,
+    ageMs: last ? asOf - last.end : null, retryAt: series.error?.retryAt ?? null };
+}
+
+export function synchronizedFrames(state, asOf) {
+  return Object.fromEntries(FRAME_ORDER.map(frame => {
+    const data = dataStatus(state, frame, asOf);
+    const intelligence = state.series[frame].intelligence;
+    return [frame, { data, context: intelligence?.cursor ? marketContext(intelligence, {
+      asOf, feed: { healthy: data.status !== 'degraded', message: data.message }
+    }) : null }];
+  }));
+}
+
+export function refreshDue(state, frame, now) {
+  const series = state.series[frame];
+  if (series.error?.retryAt > now) return false;
+  if (series.receivedAt === null || now - series.receivedAt >= RECHECK) return true;
+  return ['degraded', 'missing'].includes(dataStatus(state, frame, now).status);
+}
+
+export function requestAnchor(state, frame) {
+  // Before recovering a gap, retain the last contiguous candle as the paging anchor.
+  return state.series[frame].intelligence?.history.at(-1);
+}

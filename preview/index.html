@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta name="trading-brain-storage" content="preview">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Trading Brain V3.3</title>
+<style>
+:root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0f14;--sf:#121820;--tx:#e7edf3;--mu:#8793a1;--bd:#242d38;--gr:#1a222c;--up:#2ed47a;--dn:#ff5a65;--cl:#5da2ff;--ac:#e7edf3;--ac2:#0b0f14}}
+:root[data-theme="dark"]{--bg:#0b0f14;--sf:#121820;--tx:#e7edf3;--mu:#8793a1;--bd:#242d38;--gr:#1a222c;--up:#2ed47a;--dn:#ff5a65;--cl:#5da2ff;--ac:#e7edf3;--ac2:#0b0f14}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{min-height:100%;height:100dvh;margin:0;background:var(--bg);color:var(--tx);font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(--sf);border-bottom:1px solid var(--bd);position:relative}
+#menu{width:38px;height:38px;border-radius:10px;background:var(--gr);font-size:20px;line-height:1}
+#name{font-weight:700;font-size:16px}
+#sub{color:var(--mu);font-size:12px}
+#px{margin-left:auto;text-align:right;font-weight:700;font-variant-numeric:tabular-nums}
+#chg{font-size:12px;font-weight:600}
+.up{color:var(--up)}.dn{color:var(--dn)}
+#dd{position:absolute;left:10px;top:52px;z-index:20;background:var(--sf);border:1px solid var(--bd);border-radius:12px;min-width:220px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+#dd[hidden]{display:none}
+#dd button{display:flex;justify-content:space-between;width:100%;padding:12px 14px;text-align:left;border-bottom:1px solid var(--bd)}
+#dd button:last-child{border-bottom:0}
+#dd button.on{background:var(--gr)}
+#dd span{color:var(--mu);font-size:12px}
+.bar{display:flex;gap:6px;padding:6px 10px;background:var(--sf);border-bottom:1px solid var(--bd);overflow-x:auto}
+#tools{flex-wrap:wrap}
+.bar button{padding:6px 12px;border-radius:8px;background:var(--gr);font-weight:600;white-space:nowrap}
+.bar button.on{background:var(--ac);color:var(--ac2)}
+#onb{min-width:56px}
+#onb.on{background:var(--up);color:#fff}
+#wrap{flex:1;min-height:0;position:relative;background:var(--sf)}
+#cv{display:block;touch-action:pan-y}
+#badge{position:absolute;left:8px;top:8px;max-width:calc(100% - 70px);background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:7px 10px;font-size:13px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+#badge b{font-size:15px}
+#badge span{display:block;font-size:12px;line-height:1.5}
+#feed{padding:5px 10px;background:var(--sf);color:var(--mu);font-size:12px;border-bottom:1px solid var(--bd)}
+#menu,.bar button{min-height:44px}
+#badge{max-width:calc(100% - 38px);max-height:45%;overflow:auto}
+#badge:empty{display:none}
+#ledger{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;width:min(90vw,640px);max-height:80dvh;padding:14px}
+#ledger::backdrop{background:#0008}
+#ledger form{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#ledger h2{margin:0;font-size:18px}
+#ledger button{min-height:44px;background:var(--gr);border-radius:8px;padding:0 12px}
+#records{padding-left:22px}
+#records li{padding:8px 0;border-bottom:1px solid var(--bd);overflow-wrap:anywhere}
+#last,#chg{white-space:nowrap}
+#intelligence,#multi-timeframe,#diagnostics{background:var(--sf);border-bottom:1px solid var(--bd)}
+#intelligence summary,#multi-timeframe summary,#diagnostics summary{padding:9px 10px;cursor:pointer;font-weight:600;min-height:26px}
+#intelligence-body,#mtf-body,#diagnostics-content{max-height:min(34dvh,310px);overflow:auto;padding:0 10px 8px;overscroll-behavior:contain}
+#intelligence-controls{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center}
+#intelligence-controls label{display:flex;align-items:center;gap:4px;min-height:38px}
+#intelligence-controls select{font:inherit}
+#intelligence-content,#mtf-content,#diagnostics-content{font-size:13px;line-height:1.55}
+#mtf-content ul,#diagnostics-content ul{list-style:none;padding:0;margin:6px 0}
+#mtf-content li,#diagnostics-content li{padding:5px 0;border-top:1px solid var(--bd)}
+#mtf-body label{display:inline-flex;align-items:center;gap:6px;min-height:36px;margin-right:8px}
+#mtf-body input{max-width:5em;font:inherit}
+#mtf-body select{font:inherit}
+#mtf-body button{background:var(--gr);border-radius:8px;min-height:36px;padding:0 10px}
+#mtf-quota,#mtf-budget-error,#mtf-role-error{font-size:12px;color:var(--mu)}
+</style>
+</head>
+<body>
+<header>
+  <button id="menu" aria-label="Scegli strumento">☰</button>
+  <div><div id="name"></div><div id="sub"></div></div>
+  <div id="px"><div id="last"></div><div id="chg"></div></div>
+  <div id="dd" hidden></div>
+</header>
+<div class="bar" id="tfs"></div>
+<div class="bar" id="tools">
+  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
+</div>
+<div id="feed" role="status">Apertura archivio locale…</div>
+<details id="intelligence">
+  <summary>Market Intelligence</summary>
+  <div id="intelligence-body">
+    <div id="intelligence-controls">
+      <label>Sensibilità <select aria-label="Sensibilità swing">
+        <option value="reattiva">Reattiva</option><option value="standard" selected>Standard</option><option value="selettiva">Selettiva</option>
+      </select></label>
+      <label><input type="checkbox" value="structure"> Struttura</label>
+      <label><input type="checkbox" value="levels"> Livelli</label>
+      <label><input type="checkbox" value="BOS"> BOS</label>
+      <label><input type="checkbox" value="CHoCH"> CHoCH</label>
+    </div>
+    <div id="intelligence-content"></div>
+  </div>
+</details>
+<details id="multi-timeframe">
+  <summary>Analisi multi-timeframe</summary>
+  <div id="mtf-body">
+    <label>Profilo <select id="mtf-profile"><option value="intraday">Intraday</option><option value="scalping">Scalping</option></select></label>
+    <details>
+      <summary>Ruoli del profilo</summary>
+      <form id="mtf-roles"><div id="mtf-role-fields"></div><button>Salva ruoli</button></form>
+      <div id="mtf-role-error" role="status"></div>
+    </details>
+    <details>
+      <summary>Budget Twelve Data</summary>
+      <form id="mtf-budget">
+        <label>Al minuto <input name="perMinute" type="number" min="1" max="120" value="6" required></label>
+        <label>In 24 ore <input name="perDay" type="number" min="1" max="10000" value="700" required></label>
+        <label>Riserva operativa <input name="reserve" type="number" min="0" max="9999" value="180" required></label>
+        <button>Salva</button>
+      </form>
+      <div id="mtf-budget-error" role="status"></div>
+    </details>
+    <div id="mtf-quota"></div>
+    <div id="mtf-content"></div>
+  </div>
+</details>
+<details id="diagnostics">
+  <summary>Diagnostica feed</summary>
+  <div id="diagnostics-content"></div>
+</details>
+<div id="wrap"><canvas id="cv" aria-label="Grafico delle candele e dei segnali"></canvas><button id="badge" aria-expanded="false"></button></div>
+<dialog id="ledger" aria-labelledby="ledger-title">
+  <form method="dialog"><h2 id="ledger-title">Registro virtuale</h2><button>Chiudi</button></form>
+  <p>Segnali, esecuzioni teoriche e chiusure per tutti gli strumenti. Orari locali.</p>
+  <ol id="records"></ol>
+</dialog>
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>
