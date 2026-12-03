@@ -1,4 +1,18 @@
 import { ema } from './indicators.js';
+import { GRACE } from './market.js';
+
+export function chartBars(history, provisional, display = [], requestedAt = 0) {
+  const identity = bar => bar.sourceAt ?? bar.t;
+  const bars = new Map(history.slice(-300).map(bar => [identity(bar), bar]));
+  if (provisional) bars.set(identity(provisional), { ...provisional, provisional: true });
+  for (const bar of display) {
+    const key = identity(bar);
+    if (!bars.has(key) || bar.displayOnly) {
+      bars.set(key, { ...bar, displayOnly: true, provisional: bar.end + GRACE > requestedAt });
+    }
+  }
+  return [...bars.values()].sort((a, b) => a.t - b.t).slice(-300);
+}
 
 export function createChart(canvas, wrap) {
   const cx = canvas.getContext('2d');
@@ -57,7 +71,7 @@ export function createChart(canvas, wrap) {
     }), 5, bottom + 12);
     visible.forEach((bar, i) => {
       const x = X(start + i), fill = bar.c >= bar.o ? up : down;
-      cx.globalAlpha = bar.provisional ? 0.55 : 1;
+      cx.globalAlpha = bar.provisional || bar.displayOnly ? 0.55 : 1;
       line(x, Y(bar.h), x, Y(bar.l), fill);
       cx.fillStyle = fill;
       cx.fillRect(x - step * 0.32, Y(Math.max(bar.o, bar.c)), step * 0.64,
@@ -65,11 +79,15 @@ export function createChart(canvas, wrap) {
       cx.globalAlpha = 1;
     });
     for (const [period, fill] of [[20, '#f0a020'], [50, '#9a7cf0']]) {
-      const values = ema(bars.filter(bar => !bar.provisional).map(bar => bar.c), period);
+      const eligible = bars.map((bar, i) => ({ bar, i })).filter(({ bar }) => !bar.provisional && !bar.displayOnly);
+      const values = ema(eligible.map(({ bar }) => bar.c), period);
       cx.beginPath();
-      for (let i = start; i < values.length; i++) {
-        if (i === start) cx.moveTo(X(i), Y(values[i]));
-        else cx.lineTo(X(i), Y(values[i]));
+      let previousIndex = -2;
+      for (const [j, { i }] of eligible.entries()) {
+        if (i < start) continue;
+        if (i !== previousIndex + 1) cx.moveTo(X(i), Y(values[j]));
+        else cx.lineTo(X(i), Y(values[j]));
+        previousIndex = i;
       }
       cx.strokeStyle = fill;
       cx.stroke();

@@ -50,12 +50,12 @@ function advanceSeries(state, frame, asOf) {
   const available = new Map(series.native.map(bar => [bar.t, bar]));
   for (const source of SOURCES[frame]) {
     const sourceSeries = state.series[source];
-    if (sourceSeries.revisions) continue;
+    if (sourceSeries.revisions || sourceSeries.validation?.blocked) continue;
     const candidates = aggregateBars(instrument, source, frame, sourceSeries.native, asOf);
     if (!candidates.length) continue;
     const proof = verify(series, candidates, source, asOf);
     if (proof.verifiedAt === null || series.receivedAt === null || asOf - series.receivedAt > RECHECK ||
-        series.revisions) continue;
+        series.revisions || series.validation?.blocked) continue;
     for (const bar of candidates) {
       if (!available.has(bar.t)) available.set(bar.t, { ...bar, availableAt: Math.max(bar.availableAt, proof.verifiedAt) });
     }
@@ -89,7 +89,7 @@ function advanceSeries(state, frame, asOf) {
   series.gap = gap;
 }
 
-export function ingestNative(state, frame, { bars, requestedAt, observedAt }, { asOf = observedAt } = {}) {
+export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt } = {}) {
   const series = state.series[frame];
   if (!series || !Number.isFinite(requestedAt) || !Number.isFinite(observedAt) ||
       requestedAt > observedAt || asOf < observedAt) throw new RangeError('Batch multi-timeframe non valido');
@@ -103,17 +103,24 @@ export function ingestNative(state, frame, { bars, requestedAt, observedAt }, { 
   const accepted = new Map(series.native.map(bar => [bar.t, bar]));
   let revisions = false;
   for (const bar of bars) {
-    if (bar.provisional || bar.end + GRACE > requestedAt) continue;
+    if (bar.provisional || bar.displayOnly || bar.end + GRACE > requestedAt) continue;
     const old = accepted.get(bar.t);
     if (old) revisions ||= !sameBar(old, bar);
     else accepted.set(bar.t, { ...bar, source: 'native', availableAt: observedAt });
   }
   series.native = [...accepted.values()].sort((a, b) => a.t - b.t).slice(-LIMITS[frame]);
   series.requestedAt = requestedAt;
-  const latest = bars.at(-1);
-  series.lastResponse = { at: observedAt, bar: latest ? { t: latest.t, end: latest.end } : null };
+  const latest = (displayBars ?? bars).at(-1);
+  series.lastResponse = { at: observedAt, requestedAt,
+    bar: latest ? { t: latest.t, end: latest.end, displayOnly: Boolean(latest.displayOnly), dateLabel: latest.dateLabel } : null };
+  if (displayBars?.length) {
+    const cached = new Map((series.display ?? []).map(bar => [bar.sourceAt ?? bar.t, bar]));
+    for (const bar of displayBars) cached.set(bar.sourceAt ?? bar.t, bar);
+    series.display = [...cached.values()].sort((a, b) => a.t - b.t).slice(-300);
+  }
+  series.validation = validation ?? null;
   // Verification ages from the latest native confirmation actually returned.
-  if (series.native.length && bars.some(bar => !bar.provisional && bar.t === series.native.at(-1).t &&
+  if (series.native.length && bars.some(bar => !bar.provisional && !bar.displayOnly && bar.t === series.native.at(-1).t &&
       bar.end + GRACE <= requestedAt)) series.receivedAt = observedAt;
   series.revisions = revisions;
   series.error = null;
@@ -129,7 +136,7 @@ export function recordFeedFailure(state, frame, error, now, priority = 'analysis
   const access = [401, 403, 404].includes(error.status);
   const delay = Math.min(60, (access ? 15 : 3) * 2 ** Math.min(5, attempts - 1)) * MINUTE;
   series.error = {
-    status: error.status ?? null, kind: error.kind ?? (access ? 'access' : 'provider'),
+    status: error.status ?? null, kind: access ? 'access' : error.kind ?? 'provider',
     message: error.message, attempts, priority, at: now, retryAt: error.retryAt ?? now + delay
   };
 }
@@ -144,10 +151,10 @@ export function dataStatus(state, frame, asOf) {
   const localFresh = last?.source === 'local' && !stale && !disputed &&
     series.verified[last.sourceFrame]?.verifiedAt != null && !state.series[last.sourceFrame].revisions && series.receivedAt !== null && asOf - series.receivedAt <= RECHECK;
   const error = localFresh ? null : series.error;
-  const unhealthy = disputed || series.revisions || series.gap || stale || Boolean(error) ||
+  const unhealthy = disputed || series.revisions || series.gap || stale || series.validation?.blocked || Boolean(error) ||
     Boolean(last?.source === 'local' && !localFresh);
   const message = disputed ? 'Divergenza tra aggregato e dato nativo' :
-    series.revisions ? 'Revisioni del dato nativo' : series.gap ? 'Lacuna nel feed' :
+    series.validation?.blocked ? 'Validazione locale · segnali sospesi' : series.revisions ? 'Revisioni del dato nativo' : series.gap ? 'Lacuna nel feed' :
     error?.message ?? (stale ? 'Dati obsoleti' : last?.source === 'local' && !localFresh ? 'Verifica nativa scaduta' :
       !last ? 'In attesa di dati' : series.intelligence.history.length < 44 ? 'Storico insufficiente' :
       inspection.message);

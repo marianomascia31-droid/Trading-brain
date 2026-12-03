@@ -1,4 +1,4 @@
-# Trading Brain V3.3
+# Trading Brain V3.3.1
 
 Analisi tecnica e posizioni virtuali su un frontend statico in italiano. GitHub Pages può servire la radice del ramo con HTTPS, senza build o dipendenze runtime. Per una prova locale usare `python3 -m http.server 8000` e aprire http://localhost:8000. I moduli richiedono un’origine HTTP(S). I test si eseguono con Node.js 20+ e `npm test`.
 
@@ -91,3 +91,12 @@ Il sito esistente usa GitHub Pages da `main:/`. Per affiancare V3.3 a V2, prepar
 La build di anteprima usa un nome distinto per la chiave e un database IndexedDB separato, quindi inserire o rimuovere una chiave nell’anteprima non modifica la chiave o l’archivio della V2. Entrambe le pagine di GitHub Pages appartengono alla stessa origine: i nomi separati evitano sovrascritture, ma non costituiscono un confine di sicurezza tra script della stessa origine.
 
 Per verificare Twelve Data dal telefono, aprire l’anteprima in Chrome Android, toccare **Chiave**, incollare la propria chiave e confermare. Aprire **Diagnostica feed** e scegliere uno strumento consentito dal proprio piano. Verificare che compaiano la risposta del provider, gli intervalli dell’ultima candela ricevuta e confermata e la freschezza dei cinque timeframe. Confrontare i singoli errori se una serie è indisponibile. Il budget mostrato è quello locale e conta anche le richieste fallite. Si può lasciare **OFF**: l’acquisizione e la diagnostica funzionano con gli ingressi sospesi. Per rimuovere la chiave, toccare nuovamente **Chiave** e confermare a campo vuoto.
+
+## Hotfix XAU/USD V3.3.1
+
+La V3.3 rifiutava tutto il batch se una singola candela cadeva fuori dalla seduta New York usata per l’operatività. La scheda pubblica di Twelve Data presenta XAU/USD come strumento aggregato con copertura indicata 24/7 e mostra date del fine settimana nello storico. La V2 disegnava direttamente gli OHLC usando le etichette del provider. L’hotfix mantiene il modello New York come filtro operativo prudenziale, separato dalla ricezione e dal grafico.
+
+- M5, M15, H1 e H4 usano l’apertura in UTC richiesta a Twelve Data oppure rispettano un offset esplicito. Un bucket XAU/USD a cavallo della pausa non viene accorciato per farlo risultare confermato prima.
+- D1 usa la data del provider come etichetta. L’opzione `timezone` vale per gli intervalli intraday. Per XAU/USD una data fuori dal calendario supportato o una zona giornaliera dichiarata incompatibile resta consultabile sul grafico.
+- Le candele con OHLC validi e orari incompatibili sono etichettate **solo grafico**. Rimangono fuori da conferma, EMA operative, aggregazione e segnali. OHLC incoerenti, timestamp impossibili o futuri e duplicati discordanti vengono esclusi. La validazione blocca i nuovi segnali se l’ultima candela è solo grafico o se il batch contiene record strutturalmente invalidi. I controlli di continuità e freschezza restano attivi.
+- La diagnostica distingue HTTP, errori applicativi Twelve Data e validazione locale, contando le righe solo grafico e quelle scartate. Un errore durante il recupero storico conserva i prezzi già ricevuti dall’ultima richiesta.

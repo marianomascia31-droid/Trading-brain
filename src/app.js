@@ -3,7 +3,7 @@ import { createFeed, createTwelveDataAdapter } from './feed.js';
 import { configure, initialState, processBatch } from './engine.js';
 import { baseline, strongest } from './strategy.js';
 import { openStore } from './storage.js';
-import { createChart } from './chart.js';
+import { createChart, chartBars } from './chart.js';
 import { marketContext, updateMarketIntelligence } from './intelligence/context.js';
 import { intelligenceSeries } from './intelligence/integration.js';
 import { createIntelligencePanel } from './intelligence/panel.js';
@@ -80,8 +80,8 @@ function render() {
   const formatPrice = value => format(id, value);
   const history = series?.history ?? [];
   const provisional = series?.provisional;
-  const bars = history.slice(-300);
-  if (provisional) bars.push({ ...provisional, provisional: true });
+  const display = state.multiTimeframe?.[id]?.series[frame];
+  const bars = chartBars(history, provisional, display?.display, display?.lastResponse?.requestedAt);
   const last = bars.at(-1), previous = bars.at(-2);
   const marks = state.signals.filter(item => item.instrument === id);
   $('name').textContent = instrument.name;
@@ -104,7 +104,7 @@ function render() {
     !navigator.onLine ? 'Offline · dati salvati' : document.hidden ? 'Pagina sospesa' : failures.get(selected()) ?? (pending.has(selected()) ? 'Aggiornamento…' :
       info?.message ?? 'In attesa del feed'));
   $('feed').textContent = status + ' · ultimo dato ricevuto ' + date(info?.updatedAt) +
-    ' · ultima chiusura ' + date(info?.lastConfirmed) + (last?.provisional ? ' · prezzo provvisorio' : '');
+    ' · ultima chiusura ' + date(info?.lastConfirmed) + (last?.displayOnly ? ' · prezzo solo grafico' : last?.provisional ? ' · prezzo provvisorio' : '');
 
   const badge = $('badge');
   badge.setAttribute('aria-expanded', String(expanded));
@@ -183,6 +183,9 @@ async function refreshSeries(instrument, interval, operational) {
       if (version !== credentialVersion) return;
       const archive = multiDataFor(current, instrument, batch.requestedAt - 1);
       ingestNative(archive, interval, batch, { asOf: Math.max(archive.asOf, batch.observedAt) });
+      if (batch.recoveryError && archive.series[interval].requestedAt === batch.requestedAt) {
+        recordFeedFailure(archive, interval, batch.recoveryError, batch.observedAt, operational ? 'operational' : 'analysis');
+      }
       if (!operational && (selected() !== series || document.hidden)) return;
       const core = intelligenceSeries(current, instrument, interval);
       processBatch(current, {
@@ -412,6 +415,13 @@ window.addEventListener('offline', () => render());
 try {
   store = await openStore(undefined, isolatedPreview ? 'trading-brain-v33-preview' : undefined);
   state = await store.read();
+  const previousSessionError = entry => entry.error?.message === 'Candela fuori dalla sessione supportata';
+  const cachedSeries = current => Object.values(current.multiTimeframe ?? {}).flatMap(item => Object.values(item.series));
+  if (cachedSeries(state).some(previousSessionError)) {
+    state = await store.update(current => {
+      for (const entry of cachedSeries(current).filter(previousSessionError)) entry.error = null;
+    });
+  }
   if (instrumentFor(state.view?.instrument) && frames[state.view.frame]) {
     id = state.view.instrument;
     frame = state.view.frame;

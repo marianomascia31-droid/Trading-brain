@@ -72,45 +72,107 @@ export function session(market, day) {
 }
 
 export function parseTimestamp(value, daily = false) {
-  const match = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(?:Z)?)?$/.exec(value);
+  const match = typeof value === 'string' &&
+    /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})?)?$/.exec(value);
   if (!match || (daily ? match[2] && match[2] !== '00:00:00' : !match[2])) {
     throw new Error('Timestamp Twelve Data non valido');
   }
-  const iso = match[1] + 'T' + (match[2] || '00:00:00') + '.000Z';
-  const time = Date.parse(iso);
-  if (!Number.isFinite(time) || new Date(time).toISOString() !== iso) {
+  const clock = match[1] + 'T' + (match[2] || '00:00:00');
+  const iso = clock + '.000Z';
+  const wallTime = Date.parse(iso);
+  if (!Number.isFinite(wallTime) || new Date(wallTime).toISOString() !== iso) {
     throw new Error('Data di mercato non valida');
   }
-  return time;
+  // With the Twelve Data intraday request in UTC, timestamps without an offset are UTC.
+  const instant = match[3] && match[3] !== 'Z' ? Date.parse(clock + match[3]) : wallTime;
+  if (!Number.isFinite(instant)) throw new Error('Offset Twelve Data non valido');
+  return daily ? wallTime : instant;
 }
 export function tradingSession(instrument, time) {
   const day = nyDate(time);
   return [session(instrument.market, day), session(instrument.market, day + DAY)]
     .find(item => item && time >= item.start && time < item.end);
 }
+const OUTSIDE_SESSION = 'Candela fuori dalla sessione supportata';
+const CONFLICT = 'Candele duplicate in conflitto';
+
+function readBar(raw, instrument, frame, now, exchangeTimezone) {
+  if (!raw || typeof raw !== 'object') throw new Error('Candela non valida');
+  const daily = frame === 'D1';
+  const stamp = parseTimestamp(raw.datetime, daily);
+  const hours = daily ? session(instrument.market, stamp) : tradingSession(instrument, stamp);
+  const nominalEnd = stamp + frames[frame].ms;
+  const uncertainDaily = daily && instrument.market === 'metal' && exchangeTimezone &&
+    !['America/New_York', 'US/Eastern'].includes(exchangeTimezone);
+  const t = daily && hours && !uncertainDaily ? hours.start : stamp;
+  const grid = frame === 'M5' || frame === 'M15' ? frames[frame].ms : MINUTE;
+  if (t > now) throw new Error('Orario della candela nel futuro');
+  const reason = !daily && t % grid !== 0 ? 'Orario della candela fuori griglia' : !hours ? OUTSIDE_SESSION :
+    uncertainDaily ? 'Data D1 del provider su un calendario diverso da New York' :
+    !daily && instrument.market === 'metal' && nominalEnd > hours.end ?
+      'Candela XAU/USD a cavallo della pausa o della chiusura' : null;
+  const end = reason ? nominalEnd : daily ? hours.end : Math.min(nominalEnd, hours.end);
+  const [o, h, l, c] = ['open', 'high', 'low', 'close'].map(key => {
+    const value = raw[key];
+    if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value))) return NaN;
+    return Number(value);
+  });
+  if (![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
+      h < Math.max(o, c) || l > Math.min(o, c)) throw new Error('Valori OHLC incoerenti');
+  return { bar: { t, end, o, h, l, c, sourceAt: stamp }, reason };
+}
+
+// Strict normalizer for callers that require the entire input to be operationally compatible.
 export function normalizeBars(values, instrument, frame, now) {
-  const unique = new Map(), daily = frame === 'D1';
+  const unique = new Map();
   for (const raw of values) {
-    if (!raw || typeof raw !== 'object') throw new Error('Candela non valida');
-    const stamp = parseTimestamp(raw.datetime, daily);
-    const hours = daily ? session(instrument.market, stamp) : tradingSession(instrument, stamp);
-    if (!hours) throw new Error('Candela fuori dalla sessione supportata');
-    const t = daily ? hours.start : stamp;
-    const end = daily ? hours.end : Math.min(t + frames[frame].ms, hours.end);
-    const grid = frame === 'M5' || frame === 'M15' ? frames[frame].ms : MINUTE;
-    if (t > now || (!daily && t % grid !== 0)) throw new Error('Orario della candela fuori griglia');
-    const [o, h, l, c] = ['open', 'high', 'low', 'close'].map(key => {
-      const value = raw[key];
-      if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value))) return NaN;
-      return Number(value);
-    });
-    if (![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
-        h < Math.max(o, c) || l > Math.min(o, c)) throw new Error('Valori OHLC incoerenti');
-    const bar = { t, end, o, h, l, c, sourceAt: stamp };
-    if (unique.has(t) && !sameBar(unique.get(t), bar)) throw new Error('Candele duplicate in conflitto');
-    unique.set(t, bar);
+    const { bar, reason } = readBar(raw, instrument, frame, now);
+    if (reason) throw new Error(reason);
+    if (unique.has(bar.t) && !sameBar(unique.get(bar.t), bar)) throw new Error(CONFLICT);
+    unique.set(bar.t, bar);
   }
   return [...unique.values()].sort((a, b) => a.t - b.t);
+}
+
+export function classifyFeedBars(values, instrument, frame, now, exchangeTimezone) {
+  const unique = new Map(), conflicts = new Set(), reasons = {};
+  let rejected = 0;
+  const count = reason => { reasons[reason] = (reasons[reason] ?? 0) + 1; };
+  for (const raw of values) {
+    try {
+      const row = readBar(raw, instrument, frame, now, exchangeTimezone);
+      const stamp = row.bar.sourceAt;
+      if (conflicts.has(stamp)) {
+        count(CONFLICT);
+        rejected++;
+        continue;
+      }
+      const previous = unique.get(stamp);
+      if (previous && !sameBar(previous.bar, row.bar)) {
+        conflicts.add(stamp);
+        unique.delete(stamp);
+        count(CONFLICT);
+        rejected += 2;
+      } else {
+        unique.set(stamp, row);
+      }
+    } catch (error) {
+      count(error.message);
+      rejected++;
+    }
+  }
+  const rows = [...unique.values()].sort((a, b) => a.bar.t - b.bar.t);
+  for (const row of rows) if (row.reason) count(row.reason);
+  const displayBars = rows.map(({ bar, reason }) => !reason ? bar : {
+    ...bar, displayOnly: true,
+    ...(frame === 'D1' ? { dateLabel: new Date(bar.sourceAt).toISOString().slice(0, 10) } : {})
+  });
+  return {
+    bars: rows.filter(row => !row.reason).map(row => row.bar),
+    displayBars,
+    validation: { displayOnly: rows.filter(row => row.reason).length, rejected, reasons,
+      blocked: Boolean(rejected || rows.at(-1)?.reason) }
+  };
 }
 export const sameBar = (a, b) => ['t', 'end', 'o', 'h', 'l', 'c'].every(key => a[key] === b[key]);
 
@@ -127,10 +189,10 @@ export function hasGap(instrument, left, right) {
 }
 
 export function inspectBars(instrument, frame, bars, now) {
-  const confirmed = bars.filter(bar => bar.end + GRACE <= now);
+  const confirmed = bars.filter(bar => !bar.displayOnly && bar.end + GRACE <= now);
   const latest = confirmed.at(-1);
   if (!latest) return { confirmed, message: 'In attesa di una candela confermata' };
-  const next = bars.find(bar => bar.t > latest.t);
+  const next = bars.find(bar => !bar.displayOnly && bar.t > latest.t);
   const day = nyDate(latest.end);
   let expectedEnd = next?.end;
   if (!expectedEnd) {
