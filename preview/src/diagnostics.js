@@ -2,9 +2,9 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.3.0';
+export const APP_VERSION = '3.3.1';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
-const range = bar => bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
+const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
   const element = document.createElement(tag);
   element.textContent = value;
@@ -17,8 +17,7 @@ function connection({ hasKey, online, pending, selected, monitor, budget, now, f
   if (pending) return 'Richiesta in corso';
   if (budget.blockedUntil > now) return 'Quota Twelve Data in pausa fino a ' + date(budget.blockedUntil);
   const entry = monitor?.series[selected];
-  if (entry?.error) return entry.error.message;
-  if (failure) return failure;
+  if (failure || entry?.error && !entry.lastResponse) return failure ?? entry.error.message;
   return entry?.lastResponse ? 'Risposta Twelve Data ricevuta alle ' + date(entry.lastResponse.at) : 'In attesa di risposta';
 }
 
@@ -36,7 +35,7 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
   const now = Math.max(Date.now(), monitor?.asOf ?? 0);
   const budget = budgetStatus(apiBudget ?? createBudget(), now);
   const entry = monitor?.series[selected];
-  const lastReceived = entry?.lastResponse?.bar ?? operational?.provisional ?? entry?.native.at(-1);
+  const lastReceived = entry?.lastResponse ? entry.lastResponse.bar : operational?.provisional ?? entry?.native.at(-1);
   const lastConfirmed = entry?.intelligence?.history.at(-1) ?? operational?.history.at(-1);
   const content = panel.querySelector('#diagnostics-content');
   const items = [];
@@ -47,7 +46,7 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
   };
   add('Versione', 'Trading Brain ' + APP_VERSION + (isolated ? ' · anteprima isolata' : ''));
   add('Connessione Twelve Data', connection({ monitor, selected, hasKey, online, pending, budget, now, failure }));
-  add('Ultima candela ricevuta ' + selected, range(lastReceived));
+  add('Ultima candela ricevuta ' + selected, range(lastReceived) + (lastReceived?.displayOnly ? ' · solo grafico' : ''));
   add('Ultima candela confermata ' + selected, range(lastConfirmed));
   add('Richieste conteggiate', budget.usedMinute + '/' + budget.perMinute + ' nell’ultimo minuto · ' +
     budget.usedDay + '/' + budget.perDay + ' nelle ultime 24 ore');
@@ -63,6 +62,10 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
       date(info?.lastCloseAt) + (info?.ageMs == null ? '' : ' · ' + Math.floor(info.ageMs / MINUTE) + ' min fa')),
       text('div', 'Aggregazione · ' + aggregation(series, info)));
     if (series?.error) row.append(text('div', 'Errore feed · ' + series.error.message));
+    const validation = series?.validation;
+    if (validation?.displayOnly || validation?.rejected) row.append(text('div', 'Validazione locale · ' +
+      validation.displayOnly + ' solo grafico · ' + validation.rejected + ' scartate. ' +
+      Object.entries(validation.reasons).map(([reason, count]) => reason + ' (' + count + ')').join(' / ')));
     list.append(row);
   }
   content.replaceChildren(...items, list);

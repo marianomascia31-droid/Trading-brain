@@ -21,7 +21,7 @@ export function aggregateBars(instrument, source, target, bars, asOf) {
   const step = frames[source].ms, groups = new Map();
   let hours;
   for (const bar of bars) {
-    if (bar.provisional || !Number.isFinite(bar.availableAt) || bar.availableAt > asOf || bar.end > asOf) continue;
+    if (bar.provisional || bar.displayOnly || !Number.isFinite(bar.availableAt) || bar.availableAt > asOf || bar.end > asOf) continue;
     if (!hours || bar.t < hours.start || bar.t >= hours.end) {
       hours = tradingSession(instrument, bar.t);
     }

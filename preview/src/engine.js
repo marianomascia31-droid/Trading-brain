@@ -64,7 +64,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed
+  strategy = baseline, onConfirmed, validation
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -92,8 +92,9 @@ export function processBatch(state, {
   }
   const last = info.confirmed.at(-1);
   const provisional = bars.at(-1);
+  const blocked = validation?.blocked || provisional?.displayOnly;
   const provisionalGap = Boolean(last && provisional?.t > last.t && hasGap(instrument, last.end, provisional.t));
-  const fresh = Boolean(last && !info.stale && !gap && !provisionalGap && !revisions &&
+  const fresh = Boolean(last && !blocked && !info.stale && !gap && !provisionalGap && !revisions &&
     observedAt - last.end <= ENTRY_AGE);
   const hadCursor = series.cursor !== null;
   const warmup = strategy.warmup ?? 1;
@@ -141,11 +142,11 @@ export function processBatch(state, {
   onConfirmed?.(incoming, observedAt);
   series.history = series.history.slice(-HISTORY_LIMIT);
   series.requestAt = requestedAt;
-  series.provisional = !gap && !provisionalGap && provisional?.t > (series.cursor ?? -1) ? provisional : null;
+  series.provisional = !provisional?.displayOnly && !gap && !provisionalGap && provisional?.t > (series.cursor ?? -1) ? provisional : null;
   series.info = {
     updatedAt: observedAt, lastConfirmed: series.history.at(-1)?.end ?? null,
-    healthy: Boolean(last && !info.stale && !gap && !provisionalGap && !revisions && series.history.length >= warmup),
-    message: gap || provisionalGap ? 'Lacuna nel feed: recupero in attesa' : info.stale || !last ? info.message :
+    healthy: Boolean(last && !blocked && !info.stale && !gap && !provisionalGap && !revisions && series.history.length >= warmup),
+    message: blocked ? 'Validazione locale · segnali sospesi' : gap || provisionalGap ? 'Lacuna nel feed: recupero in attesa' : info.stale || !last ? info.message :
       revisions ? 'Revisioni storiche rilevate · ingressi sospesi' :
       series.history.length < warmup ? 'Storico insufficiente per lo score' : info.message
   };
