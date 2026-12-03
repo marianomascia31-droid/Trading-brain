@@ -22,7 +22,7 @@ export const seriesKey = (id, frame) => id + '|' + frame;
 const ny = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
 });
-function nyDate(time) {
+export function nyDate(time) {
   const part = Object.fromEntries(ny.formatToParts(time).map(({ type, value }) => [type, value]));
   return Date.UTC(+part.year, +part.month - 1, +part.day);
 }
@@ -51,7 +51,7 @@ function goodFriday(year) {
   const m = h + l - 7 * Math.floor((a + 11 * h + 22 * l) / 451) + 114;
   return Date.UTC(year, Math.floor(m / 31) - 1, m % 31 - 1);
 }
-function session(market, day) {
+export function session(market, day) {
   const dow = weekday(day);
   if (!dow || dow === 6) return null;
   if (market !== 'etf') {
@@ -83,7 +83,7 @@ export function parseTimestamp(value, daily = false) {
   }
   return time;
 }
-function tradingSession(instrument, time) {
+export function tradingSession(instrument, time) {
   const day = nyDate(time);
   return [session(instrument.market, day), session(instrument.market, day + DAY)]
     .find(item => item && time >= item.start && time < item.end);

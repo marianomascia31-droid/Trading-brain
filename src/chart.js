@@ -85,6 +85,32 @@ export function createChart(canvas, wrap) {
         label(34, y, text, fill);
       }
     }
+    const { context, layers } = view;
+    if (context) {
+      if (layers.levels) {
+        for (const level of [...context.levels.supports.slice(0, 2), ...context.levels.resistances.slice(0, 2)]) {
+          if (level.price < lo || level.price > hi) continue;
+          const y = Y(level.price), fill = level.type === 'support' ? up : down;
+          cx.setLineDash([2, 4]);
+          line(plot * 0.6, y, plot, y, fill);
+          cx.setLineDash([]);
+          label(plot - 8, y, level.type === 'support' ? 'S' : 'R', fill);
+        }
+      }
+      for (const scale of [context.structure.internal, context.structure.external]) {
+        const events = [
+          ...(layers.structure ? scale.swings : []), ...scale.breaks.filter(event => layers[event.type])
+        ];
+        for (const event of events) {
+          const index = atIndex(event.candleAt);
+          if (index < start) continue;
+          const x = Math.max(20, Math.min(plot - 20, X(index)));
+          const y = Math.max(top, Math.min(bottom, Y(event.price)));
+          const fill = event.scope === 'external' ? '#7250b5' : '#596373';
+          label(x, y, (event.classification ?? event.type) + (event.scope === 'external' ? '·E' : '·I'), fill);
+        }
+      }
+    }
     for (const mark of marks) {
       const i = bars.findIndex(bar => mark.frame === view.frame ? bar.t === mark.candleAt :
         bar.t < mark.candleCloseAt && mark.candleCloseAt <= bar.end);

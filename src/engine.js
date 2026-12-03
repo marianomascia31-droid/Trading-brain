@@ -64,7 +64,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline
+  strategy = baseline, onConfirmed
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -138,6 +138,7 @@ export function processBatch(state, {
     const choice = strongest(result);
     if (choice.score >= state.config.threshold) openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy);
   }
+  onConfirmed?.(incoming, observedAt);
   series.history = series.history.slice(-HISTORY_LIMIT);
   series.requestAt = requestedAt;
   series.provisional = !gap && !provisionalGap && provisional?.t > (series.cursor ?? -1) ? provisional : null;

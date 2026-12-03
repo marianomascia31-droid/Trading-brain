@@ -4,9 +4,13 @@ import { configure, initialState, processBatch } from './engine.js';
 import { baseline, strongest } from './strategy.js';
 import { openStore } from './storage.js';
 import { createChart } from './chart.js';
+import { marketContext, updateMarketIntelligence } from './intelligence/context.js';
+import { intelligenceSeries } from './intelligence/integration.js';
+import { createIntelligencePanel } from './intelligence/panel.js';
 
 const $ = id => document.getElementById(id);
 const chart = createChart($('cv'), $('wrap'));
+const intelligence = createIntelligencePanel($('intelligence'), render);
 const failures = new Map(), pending = new Set();
 const frameList = Object.keys(frames);
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
@@ -117,7 +121,14 @@ function render() {
   }
   if (position?.exitIntent) badge.append(node('span', 'Uscita su score opposto in attesa di apertura'));
   if (expanded) details(badge, score);
-  chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice });
+  const { open, profile, layers } = intelligence.selection();
+  const archive = state.marketIntelligence?.[selected()];
+  const context = archive && (open || Object.values(layers).some(Boolean)) ? marketContext(archive, {
+    asOf: Math.max(Date.now(), archive.observedAt ?? 0, archive.cursor?.end ?? 0), profile,
+    feed: { healthy: Boolean(info?.healthy && key && navigator.onLine && !failures.has(selected())), message: status }
+  }) : null;
+  intelligence.render(context, formatPrice);
+  chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers });
   if ($('ledger').open) drawLedger();
 }
 
@@ -142,9 +153,11 @@ async function refreshSeries(instrument, interval) {
     if (!batch || version !== credentialVersion) return;
     await change(current => {
       if (version !== credentialVersion) return;
+      const archive = intelligenceSeries(current, instrument, interval);
       processBatch(current, {
         instrument, frame: interval, ...batch, entryAfter: viewSince,
-        allowEntries: selected() === series && !document.hidden
+        allowEntries: selected() === series && !document.hidden,
+        onConfirmed: (bars, observedAt) => updateMarketIntelligence(archive, bars, observedAt)
       });
     });
     failures.delete(series);
@@ -203,7 +216,10 @@ function select(instrument, interval) {
   frame = interval;
   viewSince = Date.now();
   render();
-  void change(current => { current.view = { instrument, frame: interval }; });
+  void change(current => {
+    current.view = { instrument, frame: interval };
+    if (current.series[seriesKey(instrument, interval)]) intelligenceSeries(current, instrumentFor(instrument), interval);
+  });
   void refresh();
 }
 
@@ -270,6 +286,9 @@ try {
   if (instrumentFor(state.view?.instrument) && frames[state.view.frame]) {
     id = state.view.instrument;
     frame = state.view.frame;
+  }
+  if (state.series[selected()] && !state.marketIntelligence?.[selected()]) {
+    state = await store.update(current => intelligenceSeries(current, instrumentFor(id), frame));
   }
   viewSince = Date.now();
   setInterval(refresh, 180_000);

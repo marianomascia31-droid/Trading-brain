@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.1</title>
+<title>Trading Brain V3.2</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -49,6 +49,13 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #records{padding-left:22px}
 #records li{padding:8px 0;border-bottom:1px solid var(--bd);overflow-wrap:anywhere}
 #last,#chg{white-space:nowrap}
+#intelligence{background:var(--sf);border-bottom:1px solid var(--bd)}
+#intelligence summary{padding:9px 10px;cursor:pointer;font-weight:600;min-height:26px}
+#intelligence-body{max-height:min(34dvh,310px);overflow:auto;padding:0 10px 8px;overscroll-behavior:contain}
+#intelligence-controls{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center}
+#intelligence-controls label{display:flex;align-items:center;gap:4px;min-height:38px}
+#intelligence-controls select{font:inherit}
+#intelligence-content{font-size:13px;line-height:1.55}
 </style>
 </head>
 <body>
@@ -63,6 +70,21 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
 </div>
 <div id="feed" role="status">Apertura archivio locale…</div>
+<details id="intelligence">
+  <summary>Market Intelligence</summary>
+  <div id="intelligence-body">
+    <div id="intelligence-controls">
+      <label>Sensibilità <select aria-label="Sensibilità swing">
+        <option value="reattiva">Reattiva</option><option value="standard" selected>Standard</option><option value="selettiva">Selettiva</option>
+      </select></label>
+      <label><input type="checkbox" value="structure"> Struttura</label>
+      <label><input type="checkbox" value="levels"> Livelli</label>
+      <label><input type="checkbox" value="BOS"> BOS</label>
+      <label><input type="checkbox" value="CHoCH"> CHoCH</label>
+    </div>
+    <div id="intelligence-content"></div>
+  </div>
+</details>
 <div id="wrap"><canvas id="cv" aria-label="Grafico delle candele e dei segnali"></canvas><button id="badge" aria-expanded="false"></button></div>
 <dialog id="ledger" aria-labelledby="ledger-title">
   <form method="dialog"><h2 id="ledger-title">Registro virtuale</h2><button>Chiudi</button></form>
