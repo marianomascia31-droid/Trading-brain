@@ -7,11 +7,25 @@ const sign = value => value === 'up' ? 1 : value === 'down' ? -1 : 0;
 
 export function evaluateDecision(snapshot, { at, settings: config, position, previous, enabledStrategies } = {}) {
   const settings = riskSettings(config);
-  const noTrade = reason => ({ state: 'noTrade', reason, version: DECISION_VERSION });
-  if (position) return { state: position.entry ? 'open' : 'pending', reason: 'Una posizione virtuale per strumento',
-    setup: position.setup ?? null, version: DECISION_VERSION };
-  if (!snapshot || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at ||
-      snapshot.confluence.missing.length) return noTrade('Dati confermati insufficienti per i ruoli richiesti');
+  const trace = [];
+  const report = (strategy, status, reason, score = null) =>
+    trace.push({ id: strategy.id, name: strategy.name, status, reason, score });
+  const result = decision => ({ ...decision, threshold: settings.minimumScore, strategies: trace, version: DECISION_VERSION });
+  const noTrade = reason => {
+    if (!trace.length) for (const strategy of strategies) report(strategy, 'excluded',
+      enabledStrategies && !enabledStrategies.includes(strategy.id) ? 'Disattivata nelle impostazioni' : reason);
+    return result({ state: 'noTrade', reason });
+  };
+  if (position) return { ...noTrade('Una posizione virtuale per strumento'), state: position.entry ? 'open' : 'pending',
+    setup: position.setup ?? null };
+  if (!snapshot || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at) {
+    return noTrade('Snapshot multi-timeframe non disponibile all’ora della decisione');
+  }
+  if (snapshot.confluence.missing.length) return noTrade('Dati confermati insufficienti: ' +
+    snapshot.confluence.missing.map(frame => {
+      const row = snapshot.frames[frame]?.data;
+      return frame + (row ? ' (' + row.availableBars + '/' + row.requiredBars + ', ' + row.message + ')' : '');
+    }).join(', '));
   const frame = snapshot.roles.trigger ?? snapshot.roles.setup;
   const { context: trigger, data } = snapshot.frames[frame] ?? {};
   const guide = snapshot.frames[snapshot.roles.structure]?.context;
@@ -46,15 +60,25 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
   const input = { snapshot, side: sign(snapshot.direction), trigger, guide, reference, atr, latestBreak, patterns };
   const forming = [], confirmed = [];
   for (const strategy of strategies) {
-    if (enabledStrategies && !enabledStrategies.includes(strategy.id) ||
-        !strategy.regimes.some(regime => regimes.includes(regime))) continue;
+    if (enabledStrategies && !enabledStrategies.includes(strategy.id)) {
+      report(strategy, 'excluded', 'Disattivata nelle impostazioni');
+      continue;
+    }
+    if (!strategy.regimes.some(regime => regimes.includes(regime))) {
+      report(strategy, 'excluded', 'Regime guida/trigger incompatibile: ' + regimes.join(' / '));
+      continue;
+    }
     const idea = strategy.assess(input);
-    if (!idea) continue;
+    if (idea.excluded) {
+      report(strategy, 'excluded', idea.excluded);
+      continue;
+    }
     const setup = { strategyId: strategy.id, name: strategy.name, strategyVersion: strategy.version,
       decisionVersion: DECISION_VERSION, frame, direction: idea.direction, reference, anchor: idea.anchor ?? null,
       candleCloseAt: data.lastCloseAt, observedAt: at, profile: snapshot.profile, roles: { ...snapshot.roles },
       reason: idea.reason, trigger: strategy.trigger, invalidation: strategy.invalidation };
     if (!idea.trigger) {
+      report(strategy, 'forming', strategy.trigger);
       forming.push({ ...setup, waiting: strategy.trigger });
       continue;
     }
@@ -68,16 +92,32 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
       { label: 'Volatilità', points: volatility ? 15 : 0, weight: 15 }];
     const score = contributions.reduce((sum, item) => sum + item.points, 0);
     if (!risk || score < settings.minimumScore) {
-      forming.push({ ...setup, waiting: risk ? 'Score tecnico sotto la soglia sperimentale' : 'Stop, target o rapporto rischio/rendimento non idonei' });
+      const waiting = risk ? 'Score tecnico sotto la soglia sperimentale (' + settings.minimumScore + ')' :
+        'Stop, target o rapporto rischio/rendimento non idonei';
+      report(strategy, 'excluded', waiting, score);
+      forming.push({ ...setup, waiting });
       continue;
     }
+    setup.regime = guide.regime;
+    report(strategy, 'confirmed', setup.reason, score);
     confirmed.push({ ...setup, risk, score, contributions, atr });
   }
-  if (new Set(confirmed.map(item => item.direction)).size > 1) return noTrade('Strategie confermate in direzioni opposte');
+  if (new Set(confirmed.map(item => item.direction)).size > 1) {
+    for (const row of trace.filter(row => row.status === 'confirmed')) {
+      Object.assign(row, { status: 'excluded', reason: 'Conflitto tra direzioni confermate' });
+    }
+    return noTrade('Strategie confermate in direzioni opposte');
+  }
   const order = (a, b) => b.score - a.score || priority.indexOf(a.strategyId) - priority.indexOf(b.strategyId);
   const winner = confirmed.sort(order)[0];
-  if (winner) return { state: 'confirmed', setup: winner, reason: winner.reason, version: DECISION_VERSION };
+  if (winner) {
+    for (const row of trace.filter(row => row.status === 'confirmed')) {
+      if (row.id === winner.strategyId) row.status = 'selected';
+      else Object.assign(row, { status: 'excluded', reason: 'Precedenza al setup ' + winner.name });
+    }
+    return result({ state: 'confirmed', setup: winner, reason: winner.reason });
+  }
   const emerging = forming.sort((a, b) => priority.indexOf(a.strategyId) - priority.indexOf(b.strategyId))[0];
-  return emerging ? { state: 'forming', setup: emerging, reason: emerging.waiting, version: DECISION_VERSION } :
+  return emerging ? result({ state: 'forming', setup: emerging, reason: emerging.waiting }) :
     noTrade('Nessuna strategia compatibile ha un setup sufficiente');
 }

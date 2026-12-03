@@ -1,0 +1,135 @@
+import { classifyFeedBars, frames, GRACE, MINUTE, parseTimestamp, sameBar } from '../market.js';
+import { resolveRoles } from '../multi-timeframe/analysis.js';
+
+const DAY = 1440 * MINUTE;
+export const VARIANTS = [
+  ['baseline', 'Baseline V2'], ['trend', 'Trend Following'], ['pullback', 'Pullback'],
+  ['breakout', 'Breakout'], ['reversal', 'Reversal'], ['range', 'Range Trading'],
+  ['compression-breakout', 'Compression Breakout'], ['multi', 'Multi-strategia']
+];
+
+export function simulationRoles(frame, profile) {
+  if (frame === 'D1') return null;
+  if (frame === 'M5') return resolveRoles(profile);
+  if (frame === 'M15') return resolveRoles(profile, profile === 'intraday' ?
+    { setup: 'M15', trigger: null } : { structure: 'H4', operating: 'H1', setup: 'M15', trigger: null });
+  if (frame === 'H1') return resolveRoles(profile, { general: profile === 'intraday' ? 'D1' : null,
+    structure: 'H4', operating: null, setup: 'H1', trigger: null });
+  if (frame === 'H4') return resolveRoles(profile, { general: null, structure: 'D1', operating: null, setup: 'H4', trigger: null });
+  throw new RangeError('Timeframe non supportato');
+}
+
+export function simulationFrames({ frame, profile, variants }) {
+  const roles = variants.some(variant => variant !== 'baseline') ? simulationRoles(frame, profile) : null;
+  return [...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean)])];
+}
+
+function csvRow(line, separator) {
+  const cell = separator === ',' ? /("(?:[^"]|"")*"|[^",]*)(,|$)/y : /("(?:[^"]|"")*"|[^";]*)(;|$)/y;
+  const values = [];
+  let pos = 0;
+  do {
+    cell.lastIndex = pos;
+    const match = cell.exec(line);
+    if (!match) throw new Error('Campo CSV malformato');
+    const raw = match[1];
+    values.push((raw.startsWith('"') ? raw.slice(1, -1).replaceAll('""', '"') : raw).trim());
+    pos = cell.lastIndex;
+    if (!match[2]) break;
+  } while (pos <= line.length);
+  return values;
+}
+
+export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim());
+  if (lines.length < 2) throw new Error('CSV vuoto o senza dati');
+  const separator = lines[0].includes(';') ? ';' : ',';
+  const header = csvRow(lines[0], separator).map(item => item.toLowerCase());
+  const timestamp = header.includes('timestamp') ? 'timestamp' : 'datetime';
+  if (new Set(header).size !== header.length || ![timestamp, 'open', 'high', 'low', 'close'].every(name => header.includes(name))) {
+    throw new Error('Colonne richieste: timestamp, open, high, low, close');
+  }
+  const input = new Map(), availability = new Map();
+  for (const [i, line] of lines.slice(1).entries()) {
+    const values = csvRow(line, separator);
+    if (values.length !== header.length) throw new Error('Numero di campi errato alla riga ' + (i + 2));
+    const row = Object.fromEntries(header.map((name, k) => [name, values[k]]));
+    const frame = (row.timeframe || defaultFrame).toUpperCase();
+    if (!Object.hasOwn(frames, frame)) throw new Error('Timeframe non valido alla riga ' + (i + 2));
+    if (row.symbol && row.symbol !== instrument.id) throw new Error('Strumento diverso alla riga ' + (i + 2));
+    const stamp = parseTimestamp(row[timestamp], frame === 'D1');
+    const key = frame + '|' + stamp;
+    const arrival = row.available_at ? parseTimestamp(row.available_at) : null;
+    if (availability.has(key) && arrival !== availability.get(key)) throw new Error('Disponibilità discordante per la stessa candela');
+    availability.set(key, arrival);
+    if (!input.has(frame)) input.set(frame, []);
+    input.get(frame).push({ ...row, datetime: row[timestamp] });
+  }
+  const series = {}, warnings = [];
+  for (const [frame, rows] of input) {
+    const { bars, validation } = classifyFeedBars(rows, instrument, frame, now);
+    if (validation.rejected) throw new Error(frame + ': ' + Object.keys(validation.reasons).join(', '));
+    if (validation.displayOnly) warnings.push(frame + ': ' + validation.displayOnly + ' barre incompatibili escluse');
+    series[frame] = bars.map(bar => {
+      const availableAt = availability.get(frame + '|' + bar.sourceAt) ?? bar.end + GRACE;
+      if (availableAt < bar.end + GRACE || availableAt > now) {
+        if (availableAt > now && !availability.get(frame + '|' + bar.sourceAt)) return null;
+        throw new Error(frame + ': available_at fuori dall’intervallo consentito');
+      }
+      return { ...bar, availableAt };
+    }).filter(Boolean);
+  }
+  return { instrument, series, warnings, source: 'CSV' };
+}
+
+export async function fetchHistory(adapter, instrument, framesNeeded, { start, end, now = Date.now, signal, onProgress }) {
+  const series = {}, warnings = [];
+  let stopped = false;
+  for (const frame of framesNeeded) {
+    if (signal?.aborted) throw new Error('Acquisizione annullata');
+    if (stopped) break;
+    const bars = new Map();
+    const warmup = Math.ceil(300 * frames[frame].ms / DAY * 1.6) * DAY + 4 * DAY;
+    const from = start - warmup;
+    let before = Math.min(end, now() + 1000);
+    let reached = false;
+    for (let page = 0; page < 4; page++) {
+      if (signal?.aborted) throw new Error('Acquisizione annullata');
+      onProgress?.(frame, page + 1);
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      signal?.addEventListener('abort', cancel, { once: true });
+      const timeout = setTimeout(cancel, 15_000);
+      try {
+        const batch = await adapter.read({ instrument, frame, before, now, limit: 5000,
+          signal: controller.signal, priority: 'analysis' });
+        if (batch.validation?.rejected) throw new Error('Righe storiche native non valide');
+        if (batch.validation?.displayOnly) warnings.push(frame + ': barre fuori sessione escluse (pagina ' + (page + 1) + ')');
+        const additions = [];
+        for (const bar of batch.bars) {
+          const prior = bars.get(bar.t);
+          if (prior && !sameBar(prior, bar)) throw new Error('Revisioni discordanti tra pagine storiche');
+          if (bar.end + GRACE <= Math.min(end, now()) && bar.end >= from) {
+            additions.push({ ...bar, availableAt: bar.end + GRACE });
+          }
+        }
+        for (const bar of additions) bars.set(bar.t, bar);
+        const oldest = (batch.displayBars ?? batch.bars)[0]?.sourceAt;
+        if (oldest == null || oldest >= before) break;
+        if (oldest <= from) { reached = true; break; }
+        before = oldest;
+      } catch (error) {
+        if (signal?.aborted) throw new Error('Acquisizione annullata');
+        warnings.push(frame + ': ' + error.message);
+        stopped = error.kind === 'budget' || error.status === 429;
+        break;
+      } finally {
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', cancel);
+      }
+    }
+    series[frame] = [...bars.values()].sort((a, b) => a.t - b.t);
+    if (!reached) warnings.push(frame + ': la finestra richiesta può essere incompleta');
+  }
+  return { instrument, series, warnings, source: 'Twelve Data storico · disponibilità modellata' };
+}

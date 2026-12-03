@@ -69,7 +69,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -103,6 +103,7 @@ export function processBatch(state, {
     observedAt - last.end <= ENTRY_AGE);
   const hadCursor = series.cursor !== null;
   const warmup = strategy.warmup ?? 1;
+  let evaluation = null;
   for (const bar of incoming) {
     series.history.push(bar);
     series.cursor = bar.t;
@@ -112,6 +113,11 @@ export function processBatch(state, {
     if (position?.frame === frame) {
       if (position.status === 'pending' && bar.t >= position.signalAt) {
         fillEntry(position, bar);
+        if (position.status === 'open' && onFill?.(position, bar) === false) {
+          position.status = 'cancelled';
+          position.cancelReason = 'Capitale o rischio disponibile insufficiente';
+          position.entry = null;
+        }
         if (position.status === 'cancelled') {
           state.operations.push(position);
           delete state.positions[id];
@@ -144,7 +150,10 @@ export function processBatch(state, {
         bar.end <= Math.max(state.config.effectiveAt, entryAfter)) continue;
     if (entryDecision) {
       const decision = entryDecision(bar, observedAt);
-      if (decision) onDecision?.(decision);
+      if (decision) {
+        evaluation = { at: observedAt, candleCloseAt: bar.end, reason: decision.reason };
+        onDecision?.(decision);
+      }
       const setup = decision?.setup;
       if (state.config.enabled && decision?.state === 'confirmed' && setup?.frame === frame &&
           setup.candleCloseAt === bar.end && setup.reference === bar.c && setup.observedAt === observedAt) {
@@ -164,6 +173,15 @@ export function processBatch(state, {
   series.provisional = !provisional?.displayOnly && !gap && !provisionalGap && provisional?.t > (series.cursor ?? -1) ? provisional : null;
   series.info = {
     updatedAt: observedAt, lastConfirmed: series.history.at(-1)?.end ?? null,
+    ...(entryDecision ? { cycle: { at: observedAt, candleCloseAt: last?.end ?? null,
+      receivedNew: incoming.length > 0, evaluation,
+      reason: evaluation?.reason ?? (blocked ? 'Validazione locale del feed' : gap || provisionalGap ? 'Lacuna nel feed' :
+        revisions ? 'Revisione del dato già confermato' : !last ? 'Nessuna candela confermata' :
+        !incoming.length ? 'Nessuna nuova candela confermata' : !fresh ? 'Trigger troppo vecchio o feed obsoleto' :
+        !hadCursor ? 'Inizializzazione dello storico' : state.positions[id] ? 'Posizione virtuale già presente' :
+        state.cooldown[id] ? 'Pausa tra operazioni' : !allowEntries ? 'Trigger inattivo per questa vista o configurazione' :
+        last.end <= Math.max(state.config.effectiveAt, entryAfter) ? 'Candela precedente all’attivazione' :
+        'Attesa del prossimo trigger') } } : {}),
     healthy: Boolean(last && !blocked && !info.stale && !gap && !provisionalGap && !revisions && series.history.length >= warmup),
     message: blocked ? 'Validazione locale · segnali sospesi' : gap || provisionalGap ? 'Lacuna nel feed: recupero in attesa' : info.stale || !last ? info.message :
       revisions ? 'Revisioni storiche rilevate · ingressi sospesi' :

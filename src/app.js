@@ -16,6 +16,8 @@ import { renderDiagnostics } from './diagnostics.js';
 import { evaluateDecision } from './strategies/decision.js';
 import { strategies } from './strategies/registry.js';
 import { riskSettings } from './strategies/risk.js';
+import { expectedTrigger, renderDecisionDiagnostics } from './decision-diagnostics.js';
+import { createSimulationPanel } from './simulation/panel.js';
 
 const $ = id => document.getElementById(id);
 const isolatedPreview = document.querySelector('meta[name=trading-brain-storage]')?.content === 'preview';
@@ -38,9 +40,13 @@ let state = initialState(), store, id = instruments[0].id, frame = 'M15';
 let key = '', storageError = '', viewSince = Date.now(), instrumentSince = viewSince, expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
 try { key = localStorage.getItem(keyStorage) ?? ''; } catch {}
-const feed = createFeed(createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store));
+const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store);
+const feed = createFeed(budgetedAdapter);
+const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store) });
+let appMode = 'live';
 const selected = () => seriesKey(id, frame);
 const isExperimental = root => root.decisionMode === 'experimental';
+const effectiveRisk = root => riskSettings({ minimumScore: root.config.threshold, ...(root.experimentalRisk ?? {}) });
 const profileFor = root => ({ profile: root.multiProfile ?? 'intraday', roles: root.multiRoles?.[root.multiProfile ?? 'intraday'] });
 const triggerFor = root => {
   const { profile, roles } = profileFor(root);
@@ -95,6 +101,7 @@ function drawLedger() {
 }
 
 function render() {
+  if (appMode !== 'live') return;
   const instrument = instrumentFor(id), series = state.series[selected()], position = state.positions[id];
   const formatPrice = value => format(id, value);
   const history = series?.history ?? [];
@@ -116,7 +123,8 @@ function render() {
   $('decision-mode').disabled = !store;
   $('decision-mode').value = isExperimental(state) ? 'experimental' : 'baseline';
   $('risk-button').hidden = !isExperimental(state);
-  $('tools').querySelector('[data-t="thr"]').textContent = 'Soglia ' + state.config.threshold;
+  $('tools').querySelector('[data-t="thr"]').textContent = isExperimental(state) ?
+    'Soglia exp. ' + effectiveRisk(state).minimumScore : 'Soglia ' + state.config.threshold;
   $('tools').querySelector('[data-t="thr"]').disabled = !store;
   for (const button of $('dd').children) button.classList.toggle('on', button.dataset.id === id);
   for (const button of $('tfs').children) button.classList.toggle('on', button.dataset.frame === frame);
@@ -165,7 +173,7 @@ function render() {
     if (!position || expanded) badge.append(node('span', position ?
       position.exitIntent ? reason[position.exitIntent.reason] ?? reason.SCORE_OPPOSTO : setup?.reason ?? '' :
       usableDecision?.reason ?? (missingRoles.length ? 'Dati insufficienti: ' + missingRoles.join(', ') :
-        'In attesa della prossima chiusura del trigger')));
+        state.series[seriesKey(id, triggerFor(state))]?.info?.cycle?.reason ?? 'In attesa della prossima chiusura del trigger')));
     if (!state.config.enabled && !position) badge.append(node('span', 'Paper trading · ingressi OFF'));
   }
   if (position && position.frame !== frame) {
@@ -190,6 +198,18 @@ function render() {
     hasKey: Boolean(key), online: navigator.onLine, pending: pending.has(selected()),
     failure: failures.get(selected()), isolated: isolatedPreview
   });
+  if ($('decision-diagnostics').open) {
+    const trigger = experimental ? triggerFor(state) : frame;
+    const series = state.series[seriesKey(id, trigger)];
+    const now = Math.max(Date.now(), activeSeries?.asOf ?? 0);
+    renderDecisionDiagnostics($('decision-diagnostics-content'), {
+      frame: trigger, active: experimental, selected: frame,
+      threshold: experimental ? effectiveRisk(state).minimumScore : state.config.threshold,
+      cycle: series?.info?.cycle, decision,
+      next: expectedTrigger(instrument, trigger, series?.history.at(-1)?.end, now),
+      error: storageError || failures.get(seriesKey(id, trigger)) || activeSeries?.series[trigger]?.error?.message
+    });
+  }
   const panel = $('multi-timeframe');
   if (panel.open) {
     const multi = state.multiTimeframe?.[id], now = Math.max(Date.now(), multi?.asOf ?? 0);
@@ -226,9 +246,9 @@ async function refreshSeries(instrument, interval, operational) {
     const anchor = [nativeAnchor, coreAnchor].filter(Boolean).sort((a, b) => a.t - b.t)[0];
     const bootstrap = !nativeAnchor || operational && !coreAnchor;
     const batch = await feed.read(instrument, interval, anchor, { priority: operational ? 'operational' : 'analysis', bootstrap, minBars: minimumBars });
-    if (!batch || version !== credentialVersion) return;
+    if (!batch || version !== credentialVersion || appMode !== 'live') return;
     await change(current => {
-      if (version !== credentialVersion) return;
+      if (version !== credentialVersion || appMode !== 'live') return;
       const archive = multiDataFor(current, instrument, batch.requestedAt - 1);
       ingestNative(archive, interval, batch, { asOf: Math.max(archive.asOf, batch.observedAt) });
       if (batch.recoveryError && archive.series[interval].requestedAt === batch.requestedAt) {
@@ -247,12 +267,22 @@ async function refreshSeries(instrument, interval, operational) {
         instrument, frame: interval, ...batch,
         entryAfter: experimental ? Math.max(instrumentSince, current.decisionSince ?? 0) : viewSince,
         allowEntries: (experimental ? isTrigger : selected() === series) && !document.hidden,
-        entryDecision: experimental ? (bar, at) => ({
-          ...evaluateDecision(snapshot(profileFor(current)), {
-            at, settings: current.experimentalRisk, enabledStrategies: current.enabledStrategies,
-            previous: current.decisions?.[instrument.id]
-          }), candleCloseAt: bar.end
-        }) : undefined,
+        entryDecision: experimental ? (bar, at) => {
+          try {
+            const assessment = snapshot(profileFor(current));
+            const trigger = assessment.frames[interval]?.data;
+            if (trigger?.lastCloseAt !== bar.end || trigger.lastPrice !== bar.c) {
+              return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at,
+                reason: 'Candela trigger diretta non allineata al contesto confermato' };
+            }
+            return { ...evaluateDecision(assessment, {
+              at, settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies,
+              previous: current.decisions?.[instrument.id]
+            }), candleCloseAt: bar.end, observedAt: at };
+          } catch (error) {
+            return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at, reason: 'Errore del decisore: ' + error.message };
+          }
+        } : undefined,
         onDecision: decision => { (current.decisions ??= {})[instrument.id] = decision; },
         contextForExit,
         onConfirmed: (bars, observedAt) => updateMarketIntelligence(core, bars, observedAt)
@@ -260,7 +290,7 @@ async function refreshSeries(instrument, interval, operational) {
     });
     failures.delete(series);
   } catch (error) {
-    if (version !== credentialVersion) return;
+    if (version !== credentialVersion || appMode !== 'live') return;
     if (operational || selected() === series) failures.set(series, error.message);
     await change(current => {
       if (version !== credentialVersion) return;
@@ -279,7 +309,7 @@ async function refreshSeries(instrument, interval, operational) {
 }
 
 async function refresh() {
-  if (!store) return;
+  if (!store || appMode !== 'live') return;
   if (running) { rerun = true; return; }
   running = true;
   try {
@@ -287,7 +317,7 @@ async function refresh() {
       rerun = false;
       state = await store.read();
       render();
-      if (!key || !navigator.onLine) break;
+      if (!key || !navigator.onLine || appMode !== 'live') break;
       const targets = new Map(), analysisInstrument = id;
       // The direct operational request is reused by context analysis if both need the same series.
       for (const [instrument, position] of Object.entries(state.positions)) {
@@ -308,13 +338,23 @@ async function refresh() {
         }
         if (isExperimental(state)) {
           const trigger = triggerFor(state), series = seriesKey(analysisInstrument, trigger);
-          // Sample the trigger after refreshing its top-down inputs, except when monitoring an open position.
+          const { profile, roles } = profileFor(state);
+          const required = new Set(Object.values(resolveRoles(profile, roles)));
+          const deferred = [];
+          // Keep exits first. In Scalping, D1/H4 must not consume the trigger's slot before M5.
+          for (const [key, tuple] of targets) {
+            if (!tuple[2] && (tuple[0] !== analysisInstrument || !required.has(tuple[1]))) {
+              deferred.push([key, tuple]);
+              targets.delete(key);
+            }
+          }
           if (!state.positions[analysisInstrument]) targets.delete(series);
           targets.set(series, [analysisInstrument, trigger, true]);
+          for (const [key, tuple] of deferred) targets.set(key, tuple);
         }
       }
       for (const [instrument, interval, operational] of targets.values()) {
-        if (!navigator.onLine || !key) break;
+        if (!navigator.onLine || !key || appMode !== 'live') break;
         if (document.hidden && state.positions[instrument]?.frame !== interval) continue;
         const monitor = state.multiTimeframe?.[instrument];
         const now = Math.max(Date.now(), monitor?.asOf ?? 0);
@@ -378,8 +418,13 @@ $('tools').onclick = async event => {
   const tool = event.target.closest('button')?.dataset.t;
   if (tool === 'on' || tool === 'thr') {
     await change(current => {
-      const threshold = current.config.threshold === 70 ? 80 : current.config.threshold === 80 ? 90 : 70;
-      configure(current, tool === 'on' ? { enabled: !current.config.enabled } : { threshold }, Date.now());
+      if (tool === 'on') { configure(current, { enabled: !current.config.enabled }, Date.now()); return; }
+      const previous = isExperimental(current) ? effectiveRisk(current).minimumScore : current.config.threshold;
+      const threshold = previous === 80 ? 90 : previous === 90 ? 70 : 80;
+      if (isExperimental(current)) {
+        current.experimentalRisk = { ...effectiveRisk(current), minimumScore: threshold };
+        clearExperimentalSetups(current);
+      } else configure(current, { threshold }, Date.now());
     });
   } else if (tool === 'key') {
     const value = prompt('Chiave Twelve Data. Lascia vuoto per rimuoverla.');
@@ -416,29 +461,35 @@ $('tools').onclick = async event => {
   }
 };
 $('badge').onclick = () => { expanded = !expanded; render(); };
-$('multi-timeframe').addEventListener('toggle', () => {
-  if ($('multi-timeframe').open) {
-    $('intelligence').open = false;
-    $('diagnostics').open = false;
-    showRoleInputs();
-    const config = (state.apiBudget ?? createBudget()).config;
-    for (const [key, value] of Object.entries(config)) $('mtf-budget').elements[key].value = value;
+const panels = ['intelligence', 'multi-timeframe', 'diagnostics', 'decision-diagnostics'];
+for (const name of panels) $(name).addEventListener('toggle', () => {
+  if ($(name).open) {
+    for (const other of panels) if (other !== name) $(other).open = false;
+    if (name === 'multi-timeframe') {
+      showRoleInputs();
+      const config = (state.apiBudget ?? createBudget()).config;
+      for (const [key, value] of Object.entries(config)) $('mtf-budget').elements[key].value = value;
+    }
   }
   render();
 });
-$('intelligence').addEventListener('toggle', () => {
-  if ($('intelligence').open) {
-    $('multi-timeframe').open = false;
-    $('diagnostics').open = false;
+$('app-mode').onclick = event => {
+  const mode = event.target.closest('button')?.dataset.mode;
+  if (!mode || mode === appMode) return;
+  appMode = mode;
+  feed.invalidate();
+  for (const button of $('app-mode').children) {
+    button.classList.toggle('on', button.dataset.mode === mode);
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   }
-});
-$('diagnostics').addEventListener('toggle', () => {
-  if ($('diagnostics').open) {
-    $('intelligence').open = false;
-    $('multi-timeframe').open = false;
+  $('live-workspace').hidden = mode !== 'live';
+  simulator.select(mode);
+  if (mode === 'live') {
+    viewSince = instrumentSince = Date.now();
+    render();
+    void refresh();
   }
-  render();
-});
+};
 function showRoleInputs() {
   const profile = state.multiProfile ?? 'intraday';
   const roles = resolveRoles(profile, state.multiRoles?.[profile]);
@@ -500,7 +551,7 @@ for (const strategy of strategies) {
 }
 $('risk-button').onclick = () => {
   const form = $('risk-form');
-  for (const [name, value] of Object.entries(riskSettings(state.experimentalRisk))) form.elements[name].value = value;
+  for (const [name, value] of Object.entries(effectiveRisk(state))) form.elements[name].value = value;
   for (const input of form.querySelectorAll('[name=strategy]')) {
     input.checked = state.enabledStrategies?.includes(input.value) ?? true;
   }
