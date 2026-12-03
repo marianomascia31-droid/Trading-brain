@@ -128,7 +128,7 @@ function advanceSeries(state, frame, asOf) {
   series.gap = gap;
 }
 
-export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt } = {}) {
+export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt, targets = ASCENDING } = {}) {
   const series = state.series[frame];
   if (!series || !Number.isFinite(requestedAt) || !Number.isFinite(observedAt) ||
       requestedAt > observedAt || asOf < observedAt) throw new RangeError('Batch multi-timeframe non valido');
@@ -163,7 +163,7 @@ export function ingestNative(state, frame, { bars, displayBars, validation, requ
       bar.end + GRACE <= requestedAt)) series.receivedAt = observedAt;
   series.revisions = revisions;
   series.error = null;
-  for (const target of ASCENDING) {
+  for (const target of targets) {
     if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf);
   }
   return true;

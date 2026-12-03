@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.4</title>
+<title>Trading Brain V3.5</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -51,7 +51,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #records li{padding:8px 0;border-bottom:1px solid var(--bd);overflow-wrap:anywhere}
 #last,#chg{white-space:nowrap}
 #workspace-surface{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
-#panel-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--sf);border-bottom:1px solid var(--bd)}
+#panel-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--sf);border-bottom:1px solid var(--bd)}
 #panel-strip > details{min-width:0}
 #decision-bar{display:flex;align-items:center;gap:8px;padding:4px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
 #decision-bar select{font:inherit;min-width:0;max-width:100%;min-height:36px}
@@ -62,7 +62,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #risk-settings form{display:grid;gap:5px}
 #risk-settings fieldset{margin:0;padding:8px;border:1px solid var(--bd)}
 #panel-strip > details > summary{padding:7px 8px;cursor:pointer;font-weight:600;min-height:44px;font-size:12px;box-sizing:border-box}
-#intelligence-body,#mtf-body,#diagnostics-content{position:absolute;z-index:5;left:0;right:0;bottom:0;background:var(--sf);border-top:1px solid var(--bd);box-shadow:0 -4px 16px rgba(0,0,0,.12);max-height:min(42%,270px);overflow:auto;padding:6px 10px;overscroll-behavior:contain}
+#intelligence-body,#mtf-body,#diagnostics-content,#decision-diagnostics-content{position:absolute;z-index:5;left:0;right:0;bottom:0;background:var(--sf);border-top:1px solid var(--bd);box-shadow:0 -4px 16px rgba(0,0,0,.12);max-height:min(42%,270px);overflow:auto;padding:6px 10px;overscroll-behavior:contain}
 #intelligence-controls{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center}
 #intelligence-controls label{display:flex;align-items:center;gap:4px;min-height:38px}
 #intelligence-controls select{font:inherit}
@@ -74,9 +74,36 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #mtf-body select{font:inherit}
 #mtf-body button{background:var(--gr);border-radius:8px;min-height:36px;padding:0 10px}
 #mtf-quota,#mtf-budget-error,#mtf-role-error{font-size:12px;color:var(--mu)}
+#live-workspace{display:flex;flex-direction:column;flex:1;min-height:0}
+[hidden]{display:none!important}
+#simulation{flex:1;overflow:auto;min-height:0;padding:10px 12px;background:var(--sf)}
+#simulation form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:8px 0}
+#simulation label{display:grid;gap:3px;min-width:0}
+#simulation :is(input,select,button){font:inherit;min-height:38px;max-width:100%;box-sizing:border-box}
+#simulation button{background:var(--gr);border-radius:8px;padding:0 10px}
+#simulation-form details{grid-column:1/-1}
+.sim-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));gap:8px;padding-top:8px}
+#sim-source-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+#replay-chart{position:relative;min-height:240px;height:44dvh;border:1px solid var(--bd);margin:8px 0;overflow:hidden}
+#replay-canvas{display:block}
+#sim-equity{display:block;width:100%;height:130px;border:1px solid var(--bd)}
+#sim-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px;margin:8px 0}
+#sim-stats div{padding:5px;background:var(--gr);border-radius:6px}
+#sim-stats p{grid-column:1/-1;margin:0;color:var(--mu)}
+#sim-comparison{overflow-x:auto;margin:8px 0}
+#sim-comparison table{border-collapse:collapse;font-size:13px;width:100%}
+#sim-comparison td,#sim-comparison th{padding:6px;border-bottom:1px solid var(--bd);text-align:left}
+#sim-trades,#sim-groups,#decision-diagnostics-content ul{padding-left:22px}
+#simulation-status,#replay-counter,#decision-diagnostics-content{font-size:13px;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
+<nav class="bar" id="app-mode" aria-label="Modalità">
+  <button data-mode="live" class="on" aria-pressed="true">Mercato live</button>
+  <button data-mode="replay" aria-pressed="false">Market Replay</button>
+  <button data-mode="backtest" aria-pressed="false">Backtesting</button>
+</nav>
+<div id="live-workspace">
 <header>
   <button id="menu" aria-label="Scegli strumento">☰</button>
   <div><div id="name"></div><div id="sub"></div></div>
@@ -136,6 +163,10 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <summary>Diagnostica feed</summary>
   <div id="diagnostics-content"></div>
 </details>
+<details id="decision-diagnostics">
+  <summary>Decisione live</summary>
+  <div id="decision-diagnostics-content"></div>
+</details>
 </div>
 <div id="wrap"><canvas id="cv" aria-label="Grafico delle candele e dei segnali"></canvas><button id="badge" aria-expanded="false"></button></div>
 </div>
@@ -158,6 +189,61 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <div id="risk-error" role="status"></div>
   </form>
 </dialog>
+</div>
+<section id="simulation" hidden aria-label="Simulazione storica">
+  <p>Archivio e posizioni della simulazione separati. Monitoraggio live sospeso in questa vista.</p>
+  <form id="simulation-form">
+    <label>Strumento <select name="instrument"></select></label>
+    <label>Timeframe del trigger <select name="frame"></select></label>
+    <label>Profilo <select name="profile"><option value="scalping">Scalping</option><option value="intraday">Intraday</option></select></label>
+    <label>Strategia <select name="variant"></select></label>
+    <label>Dal giorno (UTC) <input name="start" type="date" required></label>
+    <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
+    <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option></select></label>
+    <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
+    <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta tutte le strategie</span></label>
+    <details>
+      <summary>Capitale, rischio e costi</summary>
+      <div class="sim-options">
+        <label>Capitale iniziale (USD) <input name="capital" type="number" min="0.01" step="any" required></label>
+        <label>Rischio % <input name="riskPercent" type="number" min="0.01" max="100" step="any" required></label>
+        <label>Spread totale (bps) <input name="spreadBps" type="number" min="0" max="1000" step="any" required></label>
+        <label>Commissione per lato (bps) <input name="commissionBps" type="number" min="0" max="1000" step="any" required></label>
+        <label>Commissione fissa per lato (USD) <input name="commissionFixed" type="number" min="0" step="any" required></label>
+        <label>Slippage per lato (bps) <input name="slippageBps" type="number" min="0" max="1000" step="any" required></label>
+        <label>Costo overnight (bps) <input name="overnightBps" type="number" min="0" max="1000" step="any" required></label>
+        <label>Soglia tecnica <select name="threshold"><option>70</option><option selected>80</option><option>90</option></select></label>
+        <label>Margine stop (ATR) <input name="atrMargin" type="number" value="0.25" min="0" max="3" step="any" required></label>
+        <label>Rapporto R/R minimo <input name="minimumRR" type="number" value="1.5" min="1" max="10" step="any" required></label>
+        <label>Trailing (ATR, 0 spento) <input name="trailingATR" type="number" value="0" min="0" max="10" step="any" required></label>
+      </div>
+    </details>
+    <button id="sim-start">Prepara replay</button>
+    <button id="sim-cancel" type="button" hidden>Annulla</button>
+  </form>
+  <div id="simulation-status" role="status"></div>
+  <div id="sim-output" hidden>
+    <div id="sim-replay">
+      <div id="sim-source-row">
+        <button id="sim-play" disabled>Play</button><button id="sim-pause" disabled>Pausa</button>
+        <button id="sim-next">Avanti</button><button id="sim-reset">Reset</button>
+        <select id="replay-speed" aria-label="Velocità replay"><option value="1">1x</option><option value="5">5x</option><option value="10">10x</option><option value="50">50x</option><option value="100">100x</option></select>
+      </div>
+      <div id="replay-counter"></div>
+      <div id="replay-chart"><canvas id="replay-canvas" aria-label="Grafico del replay"></canvas></div>
+    </div>
+    <div id="sim-comparison"></div>
+    <select id="sim-result-select" aria-label="Risultati della strategia"></select>
+    <h2>Curva del capitale</h2>
+    <canvas id="sim-equity" aria-label="Curva del capitale simulato"></canvas>
+    <div id="sim-stats"></div>
+    <ul id="sim-groups"></ul>
+    <button id="sim-export">CSV operazioni</button>
+    <button id="sim-export-summary">CSV riepilogo</button>
+    <h2>Ultime operazioni</h2>
+    <ol id="sim-trades"></ol>
+  </div>
+</section>
 <script type="module" src="./src/app.js"></script>
 </body>
 </html>
