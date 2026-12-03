@@ -12,6 +12,7 @@ const text = (tag, content) => Object.assign(document.createElement(tag), { text
 export function describeStudy(context, format) {
   if (!context) return [];
   const rows = [statuses[context.status] ?? context.status];
+  if (context.ruleConfiguration) rows.push('Configurazione regole · revisione ' + context.ruleConfiguration.revision + ' · in definizione');
   if (context.id === 'structure-flow') {
     const { levels, flow, frames } = context;
     const show = scale => [scale.high, scale.low].map(pivot =>

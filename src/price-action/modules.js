@@ -1,3 +1,4 @@
+import { studyRuleConfiguration } from './rule-config.js';
 import { hasGap } from '../market.js';
 import { dataStatus } from '../multi-timeframe/data.js';
 import { rewardRisk } from '../strategies/risk.js';
@@ -26,9 +27,9 @@ export function observeStructureStudy(store, archive, operating, guide, now) {
 }
 
 export function priceStudyContext(store, mode, instrument, at, { operating, guide, opening } = {}) {
-  if (mode === 'opening-pulse') return openingContext(store?.opening, instrument, at, opening);
-  if (mode === 'structure-flow') return structureContext(store?.structure[operating], store?.structure[guide], { operating, guide });
-  return null;
+  const context = mode === 'opening-pulse' ? openingContext(store?.opening, instrument, at, opening) :
+    mode === 'structure-flow' ? structureContext(store?.structure[operating], store?.structure[guide], { operating, guide }) : null;
+  return context ? { ...context, ruleConfiguration: studyRuleConfiguration(mode) } : null;
 }
 
 // A future approved rule adapter must supply the actual anchor, choice of target and reward/risk guard.

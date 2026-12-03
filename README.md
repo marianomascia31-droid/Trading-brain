@@ -1,4 +1,4 @@
-# Trading Brain V3.8
+# Trading Brain V3.9 RC
 
 Analisi tecnica e posizioni virtuali su un frontend statico in italiano. GitHub Pages può servire la radice del ramo con HTTPS, senza build o dipendenze runtime. Per una prova locale usare `python3 -m http.server 8000` e aprire http://localhost:8000. I moduli richiedono un’origine HTTP(S). I test si eseguono con Node.js 20+ e `npm test`.
 
@@ -232,3 +232,34 @@ Le finestre, il range di tre minuti e il limite iniziale sono requisiti prelimin
 | Structure Flow | Timeframe e sensibilità autorizzate per ogni strumento, criteri di allineamento tra struttura operativa e macro, tipo di rottura ammesso e margine minimo, regola che conferma il ritracciamento e relativo tempo massimo, criterio di ripartenza e trigger BUY/SELL, scadenza, invalidazione e riarmo, livello e margine dello stop, scelta di target a livello o in R, R/R minimo, uscite attive e gestione degli ingressi successivi, contributi e soglia dello score. |
 | Opening Pulse | Strumenti e aperture ufficiali di riferimento con festività e sedute ridotte, regola direzionale e di trigger (tocco, chiusura, retest o altro), soglie e buffer prezzo/spread, trattamento di spike o range troppo stretto/ampio, invalidazione e riarmo, criteri di stop e target, R/R, uscita temporale e gestione di posizioni ancora aperte allo scadere, eventuale ripartizione delle operazioni tra finestre, contributi e soglia dello score. |
 | Estensioni dati | Origine, granularità e regole di costruzione di Range Bar, Tick e Renko. Definizione del volume ammesso per asset e venue, sessione di reset, prezzo di riferimento e calcolo delle bande VWAP. |
+
+## V3.9 RC · Interfaccia operativa e Strategy Lab
+
+La scheda operativa sotto il selettore mostra stato, strategia, score, riferimento, stop e target. È espandibile per vedere lotto, rischio iniziale e netto teorico al target. La stima usa il modello paper esistente con spread, slippage, arrotondamento, commissioni e cambio. Il netto al target è una proiezione a condizioni costanti senza overnight. Un lotto ancora in attesa di fill è indicato come stima. Il feed mostra l’età dell’ultima chiusura e distingue ancora prezzi soltanto grafici o provvisori.
+
+Il grafico supporta pinch, rotella, trascinamento, frecce e pulsanti di zoom. Ultima torna alle candele più recenti. Il mirino legge OHLC e data della candela selezionata. Linea, punto e livello orizzontale condividono Annulla disegno. I disegni sono per strumento e timeframe nella sessione corrente. I pannelli tecnici mantengono lo spazio del grafico e la schermata può scorrere sui viewport più bassi.
+
+Scalping, Scalping aggressivo, Intraday e Personalizzato memorizzano una combinazione di ruoli multi-timeframe e profilo capitale. L’applicazione è esplicita, agisce sui cicli futuri e conserva soglie, modalità strategica, saldo e posizioni già aperte. Scalping aggressivo seleziona il preset capitale configurabile già disponibile. La percentuale ha effetto nelle modalità percentuale e automatica. Nei modi importo o lotto fisso gli importi già scelti mantengono il proprio significato.
+
+Strategy Lab riunisce i flussi di confronto delle strategie, dei profili di rischio, le soglie fisse 70/80/90 e la sensibilità a costi ×1, ×0,5 e ×1,5. I fattori si applicano ai costi inseriti, inclusi spread presenti nel CSV, slippage, commissioni e overnight. Con costi tutti a zero i fattori producono lo stesso scenario. I risultati mostrano gli esiti di ingresso e le esclusioni per strategia, le distribuzioni giornaliere e, con capitale avanzato, la frequenza di raggiungimento dell’obiettivo monetario e del limite di perdita. Il confronto non ordina né applica automaticamente scenari. Fuori campione e walk-forward usano configurazioni fissate. Il walk-forward applica alla finestra successiva una selezione fatta sui dati precedenti. Structure Flow e Opening Pulse espongono uno schema versionato delle regole mancanti con emissione disattivata.
+
+### Preparazione del pacchetto Android
+
+Il modulo browser separa archivio locale, accesso alla credenziale, stato della rete, ciclo di vita, notifiche e aggiornamenti. GitHub Pages continua a usare IndexedDB e Storage Web con gli stessi nomi. La chiave è oscurata nel modulo di configurazione. Il browser la conserva in localStorage e la invia a Twelve Data attraverso HTTPS. La Content Security Policy limita gli script all’origine dell’app e le connessioni a quella stessa origine e a Twelve Data. Una PWA non offre una cassaforte hardware. Né il codice né la cache del servizio contengono una chiave condivisa.
+
+| Aspetto | Capacitor | WebView nativa |
+| --- | --- | --- |
+| Riutilizzo | Impacchetta gli asset web e offre plugin per ciclo di vita, notifiche e rete. Riduce il codice Android da mantenere. | Impacchetta gli stessi asset. Offre maggiore controllo su navigazione, storage e ponte nativo. Richiede più integrazione e più test. |
+| Storage | Preferenze per piccoli valori e database nativo per archivio grande, dopo verifica delle transazioni. Custodia della chiave con un adattatore basato su Android Keystore. | Stesse opzioni, con implementazione diretta del ponte. Vincolare origini e messaggi ammessi ed escludere contenuti remoti dal ponte. |
+| Aggiornamenti | Release APK/AAB firmate, asset in bundle e migrazione esplicita. La PWA usa cache versionata e applicazione dell’aggiornamento su richiesta. | Release firmate e migrazioni da gestire in proprio. Il controllo fine della WebView comporta anche responsabilità di aggiornamento e sicurezza. |
+
+Capacitor è il candidato per un prototipo che riutilizza l’interfaccia attuale. Prima di scegliere la shell, verificare notifiche con permesso negato e revocato, sospensione e ritorno in foreground, rete intermittente, crash durante una transazione, installazione e aggiornamento firmato, e migrazione esplicita senza la chiave nel file esportato. Le origini del browser e dell’APK possono differire, quindi il database non viene condiviso automaticamente. Il monitoraggio a schermo spento richiede un motore e una strategia Android separati, autorizzati e verificati. La release candidate resta web. [Capacitor Android](https://capacitorjs.com/docs/android) · [Capacitor App](https://capacitorjs.com/docs/apis/app) · [Sicurezza WebView Android](https://developer.android.com/privacy-and-security/risks/insecure-webview-native-bridges)
+
+### Riproduzione delle verifiche
+
+- npm test esegue le regressioni di strategia, storage, feed, budget, gap, conversioni, lotto, margine, stop-out, causalità e deduplicazione.
+- node scripts/benchmark-v39.mjs genera un dataset sintetico per misurare soltanto tempo e memoria di Core Momentum e Multi-strategia. Per impostazione iniziale usa 75 sedute, 20.700 candele M5, 6.900 M15 e 1.725 H1. I risultati non sono una misura di performance finanziaria.
+- La build si prepara con npm run preview:package -- seguito da una directory di staging vuota. Per simulare la migrazione, mantenere la stessa origine e lo stesso percorso di anteprima tra le due build. V3.5 e V3.9 condividono la stessa chiave di anteprima e lo stesso IndexedDB, separati dalla V2 alla radice.
+
+
+Nella prova della RC sul computer Cloud, il benchmark ha elaborato 20.700 timestamp M5 in circa 16 s con Core Momentum e 108 s con Multi-strategia, con picco RSS cumulativo di circa 370 MiB. Il test di migrazione ha usato gli asset della V3.5 effettivamente servita da GitHub Pages, verificati byte per byte sul commit 79a8c70. I test Chromium mobile hanno usato risposte provider controllate. I tempi e il consumo sul dispositivo Android fisico, l’accesso effettivo della chiave al piano Twelve Data e il funzionamento di una shell APK restano da verificare.

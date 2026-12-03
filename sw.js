@@ -40,3 +40,7 @@ self.addEventListener('notificationclick', event => {
     else await self.clients.openWindow(scope);
   })());
 });
+
+self.addEventListener('message', event => {
+  if (event.data?.type === 'activate-release' && event.source?.url?.startsWith(scope)) event.waitUntil(self.skipWaiting());
+});

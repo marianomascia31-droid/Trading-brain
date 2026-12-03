@@ -1,3 +1,5 @@
+import { ENTRY_CHECKS } from './lab.js';
+import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
 import { openingSettings } from '../price-action/opening-pulse.js';
 import { renderPriceStudy } from '../price-action/panel.js';
@@ -16,7 +18,7 @@ const DAY = frames.D1.ms;
 const title = Object.fromEntries(VARIANTS);
 const number = (value, digits = 2) => value == null ? '—' :
   value.toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-const resultLabel = result => title[result.variant] + (result.capitalProfile ? ' · ' + result.capitalProfile : '');
+const resultLabel = result => title[result.variant] + ([result.capitalProfile, result.labLabel].filter(Boolean).map(label => ' · ' + label).join(''));
 const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
 const percent = value => value == null ? '—' : number(value * 100) + '%';
 const when = time => new Date(time).toLocaleString('it-IT');
@@ -38,8 +40,8 @@ function download(name, body) {
 function summaryCsv(results) {
   const cols = ['initial', 'final', 'profit', 'returnPercent', 'winRate', 'profitFactor', 'maxDrawdown',
     'maxDrawdownPercent', 'expectancy', 'count', 'maxWins', 'maxLosses', 'meanR', 'openPositions', 'insufficient'];
-  return ['variant,analysisOnly,capitalProfile,currency,instrument,frame,processed,decisionChecks,gaps,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
-    ...results.map(result => [result.variant, Boolean(result.analysisOnly), result.capitalProfile, result.currency ?? 'USD', result.instrument, result.frame,
+  return ['variant,analysisOnly,capitalProfile,labScenario,currency,instrument,frame,processed,decisionChecks,gaps,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
+    ...results.map(result => [result.variant, Boolean(result.analysisOnly), result.capitalProfile, result.labLabel, result.currency ?? 'USD', result.instrument, result.frame,
       result.processed, result.decisionChecks, result.gaps, result.peakMargin, result.denied, result.daily?.targetRate,
       result.daily?.lossRate, result.research?.probability, result.research?.scenarios?.reduced.probability,
       result.research?.scenarios?.zero.probability, result.analysis?.withoutBest, result.analysis?.topFiveShare,
@@ -132,7 +134,29 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   function selectedReport() {
     return mode === 'backtest' ? reports[chosen] : replay?.report({ lightweight: true });
   }
+  function renderEntryAnalysis(report) {
+    const target = $('sim-entry-analysis');
+    target.replaceChildren();
+    if (!report || report.analysisOnly || !report.entryChecks) return;
+    const block = element('details', ''), tally = element('ul', '');
+    block.append(element('summary', 'Condizioni di ingresso nel campione'));
+    for (const [label, count] of Object.entries(report.entryChecks)) {
+      tally.append(element('li', (ENTRY_CHECKS[label] ?? label) + ' · ' + count));
+    }
+    block.append(tally);
+    for (const [id, reasons] of Object.entries(report.entryReasons ?? {})) {
+      const row = element('details', ''), list = element('ul', '');
+      row.append(element('summary', strategyLabel(id)));
+      for (const [reason, count] of Object.entries(reasons).sort((a, b) => b[1] - a[1])) {
+        list.append(element('li', strategyReason(reason) + ' · ' + count));
+      }
+      row.append(list);
+      block.append(row);
+    }
+    if (tally.childElementCount) target.append(block);
+  }
   function showReport(report) {
+    renderEntryAnalysis(report);
     const stats = $('sim-stats'), ledger = $('sim-trades');
     for (const id of ['sim-equity', 'sim-equity-title', 'sim-trades-title']) $(id).hidden = Boolean(report?.analysisOnly);
     if (!report) {
@@ -372,8 +396,9 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const instrument = instrumentFor(inputs.instrument.value);
     const historicalStudy = isPriceStudy(inputs.variant.value);
     const advanced = !historicalStudy && $('sim-capital-enabled').checked;
-    const capitalComparison = mode === 'backtest' && advanced && $('sim-capital-compare').checked;
-    const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy ?
+    const lab = mode === 'backtest' && !historicalStudy ? inputs.lab.value : '';
+    const capitalComparison = !lab && mode === 'backtest' && advanced && $('sim-capital-compare').checked;
+    const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
     let costs, risk, capital, research, filters, validation, opening;
     try {
@@ -390,7 +415,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       filters = baselineFilters({ minStopATR: Number(inputs.minStopATR.value), maxStopATR: Number(inputs.maxStopATR.value),
         maxSpreadStop: Number(inputs.maxSpreadPercent.value) / 100, latencyMinutes: Number(inputs.latencyMinutes.value) });
       if (mode === 'backtest' && inputs.validation.value) {
-        if (capitalComparison) throw new Error('Esegui il confronto dei profili e la validazione fuori campione in due sessioni distinte');
+        if (capitalComparison || lab) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
         validation = { evaluationStart: Date.parse(inputs.evaluationStart.value + 'T00:00Z'),
           testDays: Number(inputs.testDays.value), outOfSampleOnly: inputs.validation.value === 'holdout' };
         validationWindows({ start: from, end, ...validation });
@@ -400,7 +425,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     stopTask();
     const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
-      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening };
+      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab };
     config = { instrument, frame: options.frame };
     const source = inputs.source.value;
     running = true;
@@ -482,6 +507,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       $('sim-compare-label').hidden = mode !== 'backtest';
       $('sim-capital-compare-label').hidden = mode !== 'backtest';
       $('sim-validation').hidden = mode !== 'backtest';
+      $('sim-lab-selector').hidden = mode !== 'backtest';
       $('sim-start').textContent = mode === 'backtest' ? 'Calcola backtest' : 'Prepara replay';
       if (mode === 'replay' && replay) updateReplay(true);
     }

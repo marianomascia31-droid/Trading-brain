@@ -3,11 +3,12 @@
 <head>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.twelvedata.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="theme-color" content="#121820">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.8</title>
+<title>Trading Brain V3.9 RC</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -37,12 +38,12 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #onb.on{background:var(--up);color:#fff}
 #wrap{flex:1;min-height:0;position:relative;background:var(--sf)}
 #cv{display:block;touch-action:pan-y}
-#badge{position:absolute;left:8px;top:8px;max-width:calc(100% - 70px);background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:7px 10px;font-size:13px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+#badge{display:flex;align-items:center;gap:8px;text-align:left;width:100%;min-height:42px;padding:4px 8px;cursor:pointer;font-size:13px}
 #badge b{font-size:15px}
 #badge span{display:block;font-size:12px;line-height:1.5}
 #feed{padding:5px 10px;background:var(--sf);color:var(--mu);font-size:12px;border-bottom:1px solid var(--bd)}
 #menu,.bar button{min-height:44px}
-#badge{max-width:calc(100% - 38px);max-height:45%;overflow:auto}
+#badge{flex-wrap:wrap;gap:3px 8px}
 #badge:empty{display:none}
 #ledger,#risk-settings,#paper-capital{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;width:min(90vw,640px);max-height:80dvh;padding:14px}
 #ledger::backdrop,#risk-settings::backdrop,#paper-capital::backdrop{background:#0008}
@@ -52,7 +53,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #records{padding-left:22px}
 #records li{padding:8px 0;border-bottom:1px solid var(--bd);overflow-wrap:anywhere}
 #last,#chg{white-space:nowrap}
-#workspace-surface{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+#workspace-surface{flex:1;min-height:min(34dvh,230px);display:flex;flex-direction:column;position:relative}
 #panel-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--sf);border-bottom:1px solid var(--bd)}
 #panel-strip > details{min-width:0}
 #panel-strip:has(#price-study:not([hidden])){grid-template-columns:repeat(5,minmax(0,1fr))}
@@ -81,7 +82,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #mtf-body select{font:inherit}
 #mtf-body button{background:var(--gr);border-radius:8px;min-height:36px;padding:0 10px}
 #mtf-quota,#mtf-budget-error,#mtf-role-error{font-size:12px;color:var(--mu)}
-#live-workspace{display:flex;flex-direction:column;flex:1;min-height:0}
+#live-workspace{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto}
 [hidden]{display:none!important}
 #simulation{flex:1;overflow:auto;min-height:0;padding:10px 12px;background:var(--sf)}
 #simulation form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:8px 0}
@@ -130,6 +131,21 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #risk-groups fieldset input:not([type=checkbox]){display:block;width:100%;margin-bottom:5px}
 #app-mode{padding-inline:6px;gap:3px}
 #app-mode button{flex:0 0 auto;min-height:40px;padding-inline:8px}
+
+#trade-ticket{background:var(--sf);border-bottom:1px solid var(--bd);padding:0 8px}
+#ticket-reason{font-size:12px;margin:0 6px 5px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ticket-details{max-height:min(23dvh,155px);overflow:auto;padding:2px 4px 8px}
+#ticket-details p{margin:4px 0}
+#ticket-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:4px}
+#ticket-metrics span{padding:4px;background:var(--gr);border-radius:5px}
+.ticket-buy{color:var(--up)}.ticket-sell{color:var(--dn)}.ticket-close{color:var(--cl)}
+[data-chart-nav]{padding:2px 5px}
+[data-chart-nav] button{min-height:36px;flex-shrink:0}
+[data-chart-cursor]{color:var(--mu);display:block;padding:0 6px;font-size:12px;min-height:0}
+[data-chart-cursor]:not(:empty){min-height:18px}
+#profile-settings,#key-settings{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;max-width:90vw}
+#profile-settings label,#key-settings label{display:grid;margin:10px 0}
+#profile-settings :is(select,button),#key-settings :is(input,button){min-height:40px}
 </style>
 </head>
 <body>
@@ -139,7 +155,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <button data-mode="signals" aria-pressed="false">Segnali</button>
   <button data-mode="capital" aria-pressed="false">Capitale</button>
   <button data-mode="replay" aria-pressed="false">Replay</button>
-  <button data-mode="backtest" aria-pressed="false">Backtest</button>
+  <button data-mode="backtest" aria-pressed="false">Strategy Lab</button>
 </nav>
 <div id="live-workspace">
 <header>
@@ -150,14 +166,21 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </header>
 <div class="bar" id="tfs"></div>
 <div class="bar" id="tools">
-  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
+  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
 </div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="decision-bar">
   <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum</option><option value="experimental">Multi-strategia sperimentale</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
   <button id="risk-button" hidden>Strategie</button>
   <button id="paper-capital-button">Capitale paper</button>
+  <button id="profile-button">Profilo</button>
+  <button id="app-update" hidden>Aggiorna app</button>
 </div>
+<section id="trade-ticket" aria-label="Riepilogo operativo">
+  <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
+  <p id="ticket-reason"></p>
+  <div id="ticket-details" hidden></div>
+</section>
 <div id="workspace-surface">
 <div id="panel-strip">
 <details id="intelligence">
@@ -217,7 +240,13 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <div id="decision-diagnostics-content"></div>
 </details>
 </div>
-<div id="wrap"><canvas id="cv" aria-label="Grafico delle candele e dei segnali"></canvas><button id="badge" aria-expanded="false"></button></div>
+<div class="bar" data-chart-nav aria-label="Navigazione grafico">
+  <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
+  <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
+  <button data-chart="latest">Ultima</button><button data-chart="undo">Annulla disegno</button>
+</div>
+<output data-chart-cursor aria-label="Candela osservata"></output>
+<div id="wrap"><canvas id="cv" tabindex="0" aria-label="Grafico delle candele e dei segnali. Frecce per scorrere, più e meno per lo zoom."></canvas></div>
 </div>
 <dialog id="ledger" aria-labelledby="ledger-title">
   <form method="dialog"><h2 id="ledger-title">Registro virtuale</h2><button>Chiudi</button></form>
@@ -239,6 +268,24 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   </form>
 </dialog>
 </div>
+<dialog id="profile-settings" aria-labelledby="profile-title">
+  <form id="profile-form">
+    <h2 id="profile-title">Profilo operativo</h2>
+    <label>Profilo <select name="preset"></select></label>
+    <label>Profilo multi-timeframe <select name="timeframes"><option value="scalping">Scalping</option><option value="intraday">Intraday</option></select></label>
+    <label>Profilo capitale <select name="risk"></select></label>
+    <p id="profile-summary"></p>
+    <button>Applica</button> <button type="button" id="profile-close">Chiudi</button>
+  </form>
+</dialog>
+<dialog id="key-settings" aria-labelledby="key-title">
+  <form id="key-form" method="dialog">
+    <h2 id="key-title">Chiave Twelve Data</h2>
+    <label>Nuova chiave <input name="credential" type="password" autocomplete="off" spellcheck="false"></label>
+    <button value="save">Salva</button> <button value="remove">Rimuovi chiave</button> <button type="button" id="key-close">Chiudi</button>
+    <p id="key-feedback" role="status"></p>
+  </form>
+</dialog>
 <dialog id="paper-capital" aria-labelledby="paper-title">
   <h2 id="paper-title">Capitale paper · <span id="paper-instrument"></span></h2>
   <div id="paper-status"></div>
@@ -320,6 +367,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
+    <label id="sim-lab-selector" hidden>Confronto Strategy Lab
+      <select name="lab"><option value="">Strategie o profili</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option></select>
+    </label>
     <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta le strategie operative</span></label>
     <details>
       <summary>Capitale, rischio e costi</summary>
@@ -382,9 +432,16 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <select id="replay-speed" aria-label="Velocità replay"><option value="1">1x</option><option value="5">5x</option><option value="10">10x</option><option value="50">50x</option><option value="100">100x</option></select>
       </div>
       <div id="replay-counter"></div>
-      <div id="replay-chart"><canvas id="replay-canvas" aria-label="Grafico del replay"></canvas></div>
+      <div class="bar" data-chart-nav aria-label="Navigazione replay">
+  <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
+  <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
+  <button data-chart="latest">Ultima</button>
+</div>
+<output data-chart-cursor aria-label="Candela osservata"></output>
+<div id="replay-chart"><canvas id="replay-canvas" tabindex="0" aria-label="Grafico del replay"></canvas></div>
     </div>
     <div id="sim-comparison"></div>
+    <div id="sim-entry-analysis"></div>
     <div id="sim-validation-results"></div>
     <select id="sim-result-select" aria-label="Risultati della strategia"></select>
     <h2 id="sim-equity-title">Curva del capitale</h2>

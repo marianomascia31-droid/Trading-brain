@@ -1,3 +1,5 @@
+import { CHART_LIMIT } from '../chart-viewport.js';
+import { countEntryCheck, labScenarios, strategyExclusion } from './lab.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
 import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
@@ -18,12 +20,14 @@ import { performance, simulationCosts, sizePosition, valueTrade } from './perfor
 
 export function createSimulation(dataset, options) {
   const { instrument } = dataset;
-  const { frame, start, end, profile = 'scalping', variant = 'baseline', threshold = 80, risk = {} } = options;
+  const { frame, start, end, profile = 'scalping', variant = 'baseline', threshold = 80, risk = {}, costMultiplier = 1 } = options;
   if (!instrument || !Object.hasOwn(frames, frame) || !Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
       !ALL_VARIANTS.some(([id]) => id === variant) || ![70, 80, 90].includes(threshold)) throw new RangeError('Configurazione simulazione non valida');
   const costs = simulationCosts(options.costs);
   const studyMode = isPriceStudy(variant);
   const capital = !studyMode && options.capital ? capitalSettings(options.capital) : null;
+  const quote = candle => capital && costMultiplier !== 1 && candle.spreadTicks != null ?
+    { ...candle, spreadTicks: candle.spreadTicks * costMultiplier } : candle;
   const starting = capital?.initial ?? costs.capital;
   if (capital && !capital.brokers[instrument.id]) throw new RangeError('Specifiche broker richieste per ' + instrument.id);
   const experimental = !studyMode && !isBaseline(variant);
@@ -68,7 +72,7 @@ export function createSimulation(dataset, options) {
       if (event.at >= start) total++;
     }
   }
-  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings;
+  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons;
   function reset() {
     state = initialState();
     configure(state, { enabled: true, threshold }, start - 1);
@@ -90,6 +94,8 @@ export function createSimulation(dataset, options) {
     studies = studyMode ? createPriceStudy() : null;
     study = null;
     openings = new Map();
+    entryChecks = {};
+    entryReasons = {};
   }
   reset();
 
@@ -148,7 +154,9 @@ export function createSimulation(dataset, options) {
           return evaluateDecision(getSnapshot(), { at: time, previous, settings: { ...risk, minimumScore: threshold },
             enabledStrategies: variant === 'multi' ? undefined : [variant] });
         } : undefined,
+        onEntryCheck: visible ? code => countEntryCheck(entryChecks, code) : undefined,
         onDecision: decision => {
+          if (visible) for (const row of decision.strategies ?? []) strategyExclusion(entryReasons, row);
           previous = decision;
           // Count trigger observations with a usable snapshot, including legitimate NO TRADE.
           if (getSnapshot() && !getSnapshot().confluence.missing.length) decisionChecks++;
@@ -157,7 +165,7 @@ export function createSimulation(dataset, options) {
         decisionDelay: delay,
         entryFilter: variant === 'baseline' ? undefined : (candle, result) => {
           if (variant === 'baseline-weekend') return weekendEntryAllowed(instrument, frame, candle, at + delay);
-          const spread = broker ? (candle.spreadTicks ?? broker.spreadTicks) * broker.tickSize : candle.c * costs.spreadBps / 10_000;
+          const spread = broker ? (quote(candle).spreadTicks ?? broker.spreadTicks) * broker.tickSize : candle.c * costs.spreadBps / 10_000;
           const referenceATR = variant === 'baseline-stop-atr' ?
             stopReferenceATR(archive.series[frame].intelligence.history, candle) : null;
           return baselineQualityGate(variant, { result, context: variant === 'baseline-no-range' ? context() : null,
@@ -176,7 +184,7 @@ export function createSimulation(dataset, options) {
           if (variant === 'baseline-weekend' && !weekendEntryAllowed(instrument, frame, candle, candle.t) &&
               candle.t >= (weekendCutoff(instrument, frame, candle.t) ?? Infinity)) return false;
           if (book) {
-            const result = allocateCapital(book, position, candle.t, capital, candle);
+            const result = allocateCapital(book, position, candle.t, capital, quote(candle));
             if (result.trade) {
               result.trade.regime = snapshot.signal.signalRegime;
               position.capitalStatus = 'allocated';
@@ -192,7 +200,7 @@ export function createSimulation(dataset, options) {
         onPositionClosed: (position, candle, observedAt) => {
           const snapshot = snapshots.get(position.id);
           trackExcursion(snapshot, position, candle, true);
-          const closed = book ? settleCapital(book, position, candle, observedAt) :
+          const closed = book ? settleCapital(book, position, quote(candle), observedAt) :
             fill?.id === position.id ? { ...fill, ...valueTrade(fill, position.exit.price, position.exit.at ?? candle.end, costs),
               reason: position.exit.reason, observedAt } : null;
           if (closed) {
@@ -206,7 +214,7 @@ export function createSimulation(dataset, options) {
         },
         onPositionMark: (position, candle) => {
           trackExcursion(snapshots.get(position.id), position, candle);
-          if (book) markCapital(book, position.id, candle.c, candle.end, candle);
+          if (book) markCapital(book, position.id, candle.c, candle.end, quote(candle));
         }
       });
       if (!experimental) {
@@ -245,16 +253,17 @@ export function createSimulation(dataset, options) {
     const studyReport = studyMode ? { analysisOnly: true, study, openingCoverage: {
       sessions: openings.size, complete: [...openings.values()].filter(row => row.range).length
     } } : {};
-    return { variant, ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
+    return { variant, ...(options.labLabel ? { labLabel: options.labLabel } : {}),
+      ...(!lightweight ? { entryChecks: { ...entryChecks }, entryReasons: structuredClone(entryReasons) } : {}), ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
       equity: [...equity], trades: [...closed], stats, gaps, gapLocked, decisionChecks,
       cancellations: state.operations.filter(operation => operation.status === 'cancelled').length,
       warnings: [...warnings, ...(gaps ? ['Lacune di mercato sul trigger: ' + gaps] : []),
         ...(gapLocked ? ['Posizione sospesa: percorso dei prezzi mancante dopo l’ingresso'] : [])] };
   }
   function view() {
-    const from = seen[Math.max(0, seen.length - 300)]?.t ?? Infinity;
+    const from = seen[Math.max(0, seen.length - CHART_LIMIT)]?.t ?? Infinity;
     return {
-      bars: seen.slice(-300), marks: state.signals.filter(event => event.candleAt >= from),
+      bars: seen.slice(-CHART_LIMIT), marks: state.signals.filter(event => event.candleAt >= from),
       position: state.positions[instrument.id] ? structuredClone(state.positions[instrument.id]) : null,
       progress: seen.length, total, previous, warnings, gapLocked, ...(studyMode ? { study } : {})
     };
@@ -263,6 +272,7 @@ export function createSimulation(dataset, options) {
 }
 
 export function runValidation(dataset, options, onProgress) {
+  if (options.lab || options.capitalComparison) throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
   const windows = validationWindows({ ...options, ...options.validation });
   const variants = [...new Set(['baseline', ...options.variants])];
   const base = { ...options, capitalComparison: false, validation: null, researchEnabled: false };
@@ -280,10 +290,10 @@ export function runValidation(dataset, options, onProgress) {
 }
 
 export function runComparison(dataset, options, onProgress) {
-  const variants = options.capitalComparison && options.capital ?
+  const variants = labScenarios(options) ?? (options.capitalComparison && options.capital ?
     capitalScenarios(capitalSettings(options.capital)).map(item => ({
       variant: options.variant ?? options.variants[0], capital: item.settings, capitalLabel: item.label
-    })) : options.variants.map(variant => ({ variant }));
+    })) : options.variants.map(variant => ({ variant })));
   return variants.map(run => {
     const variant = run.variant;
     const replay = createSimulation(dataset, { ...options, ...run });

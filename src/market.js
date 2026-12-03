@@ -22,9 +22,17 @@ export const seriesKey = (id, frame) => id + '|' + frame;
 const ny = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit'
 });
+const dateCache = new Map(), sessionCache = new Map();
+function cacheValue(map, key, value, limit) {
+  if (map.size >= limit) map.delete(map.keys().next().value);
+  map.set(key, value);
+  return value;
+}
+
 export function nyDate(time) {
+  if (dateCache.has(time)) return dateCache.get(time);
   const part = Object.fromEntries(ny.formatToParts(time).map(({ type, value }) => [type, value]));
-  return Date.UTC(+part.year, +part.month - 1, +part.day);
+  return cacheValue(dateCache, time, Date.UTC(+part.year, +part.month - 1, +part.day), 8192);
 }
 const nyHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' });
 function wall(day, minutes) {
@@ -52,6 +60,12 @@ function goodFriday(year) {
   return Date.UTC(year, Math.floor(m / 31) - 1, m % 31 - 1);
 }
 export function session(market, day) {
+  const key = market + '|' + day;
+  const hours = sessionCache.has(key) ? sessionCache.get(key) :
+    cacheValue(sessionCache, key, calculateSession(market, day), 1024);
+  return hours && { ...hours };
+}
+function calculateSession(market, day) {
   const dow = weekday(day);
   if (!dow || dow === 6) return null;
   if (market !== 'etf') {
