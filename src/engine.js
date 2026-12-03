@@ -69,7 +69,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -111,9 +111,9 @@ export function processBatch(state, {
     const window = series.history.slice(-WINDOW);
     const position = state.positions[id];
     if (position?.frame === frame) {
-      if (position.status === 'pending' && bar.t >= position.signalAt) {
+      if (position.status === 'pending' && bar.t >= position.signalAt + decisionDelay) {
         fillEntry(position, bar);
-        if (position.status === 'open' && onFill?.(position, bar) === false) {
+        if (position.status === 'open' && onFill?.(position, bar, observedAt) === false) {
           position.status = 'cancelled';
           position.cancelReason = 'Capitale o rischio disponibile insufficiente';
           position.entry = null;
@@ -125,9 +125,10 @@ export function processBatch(state, {
         }
       }
       if (position.status === 'open') {
-        const exit = protectiveExit(position, bar);
+        const exit = protectiveExit(position, bar, scheduledExit?.(position, bar), decisionDelay);
         if (exit) {
           closePosition(state, position, bar, observedAt, exit);
+          onPositionClosed?.(position, bar, observedAt);
         } else if (position.risk) {
           updateRiskAtClose(position, bar, observedAt, timely ? contextForExit?.(position) : null,
             { timely, reliable: !blocked && !revisions });
@@ -138,6 +139,7 @@ export function processBatch(state, {
             position.exitIntent = { ...opposite, reference: bar.c, observedAt, strategyVersion: strategy.version };
           }
         }
+        if (!exit) onPositionMark?.(position, bar, observedAt);
       }
       continue;
     }
@@ -158,6 +160,7 @@ export function processBatch(state, {
       if (state.config.enabled && decision?.state === 'confirmed' && setup?.frame === frame &&
           setup.candleCloseAt === bar.end && setup.reference === bar.c && setup.observedAt === observedAt) {
         openIntent(state, instrument, frame, bar, observedAt, setup, setup, { version: setup.strategyVersion }, setup);
+        onSignal?.(state.signals.at(-1), state.positions[id], bar);
       }
       continue;
     }
@@ -165,7 +168,10 @@ export function processBatch(state, {
     const result = window.length >= warmup ? strategy.evaluate(window) : null;
     if (!result) continue;
     const choice = strongest(result);
-    if (choice.score >= state.config.threshold) openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy);
+    if (choice.score >= state.config.threshold && (!entryFilter || entryFilter(bar, result, choice))) {
+      openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy);
+      onSignal?.(state.signals.at(-1), state.positions[id], bar);
+    }
   }
   onConfirmed?.(incoming, observedAt);
   series.history = series.history.slice(-HISTORY_LIMIT);

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.5</title>
+<title>Trading Brain V3.6</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -41,8 +41,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #menu,.bar button{min-height:44px}
 #badge{max-width:calc(100% - 38px);max-height:45%;overflow:auto}
 #badge:empty{display:none}
-#ledger,#risk-settings{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;width:min(90vw,640px);max-height:80dvh;padding:14px}
-#ledger::backdrop,#risk-settings::backdrop{background:#0008}
+#ledger,#risk-settings,#paper-capital{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;width:min(90vw,640px);max-height:80dvh;padding:14px}
+#ledger::backdrop,#risk-settings::backdrop,#paper-capital::backdrop{background:#0008}
 #ledger form{display:flex;justify-content:space-between;align-items:center;gap:12px}
 #ledger h2{margin:0;font-size:18px}
 #ledger button{min-height:44px;background:var(--gr);border-radius:8px;padding:0 12px}
@@ -52,9 +52,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #workspace-surface{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
 #panel-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--sf);border-bottom:1px solid var(--bd)}
 #panel-strip > details{min-width:0}
-#decision-bar{display:flex;align-items:center;gap:8px;padding:4px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
+#decision-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
 #decision-bar select{font:inherit;min-width:0;max-width:100%;min-height:36px}
-#decision-bar button,#risk-settings button{min-height:40px;background:var(--gr);border-radius:8px;padding:0 10px}
+#decision-bar button,#risk-settings button,#paper-capital button{min-height:40px;background:var(--gr);border-radius:8px;padding:0 10px}
 #risk-settings label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 #risk-settings input[type=number]{font:inherit;width:5rem}
 #risk-settings label.strategy-option{justify-content:flex-start}
@@ -77,6 +77,12 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 [hidden]{display:none!important}
 #simulation{flex:1;overflow:auto;min-height:0;padding:10px 12px;background:var(--sf)}
 #simulation form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:8px 0}
+.capital-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px;margin:8px 0}
+.capital-fields fieldset{margin:0;min-width:0;border:1px solid var(--bd);border-radius:8px}
+.capital-fields label{display:grid;gap:3px;margin:6px 0;font-size:13px}
+.capital-fields input:not([type=checkbox]),.capital-fields select{box-sizing:border-box;width:100%;min-height:36px;font:inherit}
+#paper-capital summary{cursor:pointer}
+#paper-capital button{margin:6px 0}
 #simulation label{display:grid;gap:3px;min-width:0}
 #simulation :is(input,select,button){font:inherit;min-height:38px;max-width:100%;box-sizing:border-box}
 #simulation button{background:var(--gr);border-radius:8px;padding:0 10px}
@@ -116,7 +122,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="decision-bar">
   <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Baseline V2</option><option value="experimental">Multi-strategia sperimentale</option></select>
-  <button id="risk-button" hidden>Rischio</button>
+  <button id="risk-button" hidden>Strategie</button>
+  <button id="paper-capital-button">Capitale paper</button>
 </div>
 <div id="workspace-surface">
 <div id="panel-strip">
@@ -188,6 +195,17 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <div id="risk-error" role="status"></div>
   </form>
 </dialog>
+<dialog id="paper-capital" aria-labelledby="paper-title">
+  <h2 id="paper-title">Capitale paper · <span id="paper-instrument"></span></h2>
+  <div id="paper-status"></div>
+  <details><summary>Registro giornaliero</summary><ol id="paper-days"></ol></details>
+  <form id="paper-form">
+    <label><input id="paper-enabled" type="checkbox"> Attiva dimensionamento e limiti per nuovi ingressi</label>
+    <details><summary>Capitale, broker e limiti</summary><div id="paper-fields" class="capital-fields"></div></details>
+    <button>Salva</button> <button id="paper-close" type="button">Chiudi</button>
+    <div id="paper-error" role="status"></div>
+  </form>
+</dialog>
 </div>
 <section id="simulation" hidden aria-label="Simulazione storica">
   <p>Archivio e posizioni della simulazione separati. Monitoraggio live sospeso in questa vista.</p>
@@ -217,6 +235,39 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Trailing (ATR, 0 spento) <input name="trailingATR" type="number" value="0" min="0" max="10" step="any" required></label>
       </div>
     </details>
+    <details>
+      <summary>Capitale avanzato in euro</summary>
+      <label><span><input id="sim-capital-enabled" type="checkbox"> Usa specifiche broker, lotti e margine</span></label>
+      <label id="sim-capital-compare-label" hidden><span><input id="sim-capital-compare" type="checkbox"> Confronta i profili per la strategia selezionata</span></label>
+      <div id="sim-capital-fields" class="capital-fields"></div>
+      <details>
+        <summary>Stress e simulazioni Monte Carlo</summary>
+        <div class="sim-options">
+          <label>Percorsi <input name="paths" type="number" value="1000"></label>
+          <label>Operazioni per percorso <input name="horizon" type="number" value="100"></label>
+          <label>Soglia capitale residuo (%) <input name="ruinPercent" type="number" value="50" step="any"></label>
+          <label>Perdite consecutive <input name="losses" type="number" value="20"></label>
+          <label>Entità perdita (R) <input name="lossMultiple" type="number" value="1" step="any"></label>
+        </div>
+      </details>
+    </details>
+    <details>
+      <summary>Filtri Baseline ed esecuzione</summary>
+      <div class="sim-options">
+        <label>Stop/ATR minimo <input name="minStopATR" type="number" value="1" step="any"></label>
+        <label>Stop/ATR massimo <input name="maxStopATR" type="number" value="2" step="any"></label>
+        <label>Spread/stop massimo (%) <input name="maxSpreadPercent" type="number" value="10" step="any"></label>
+        <label>Latenza aggiuntiva (min) <input name="latencyMinutes" type="number" value="0" step="any"></label>
+      </div>
+    </details>
+    <details id="sim-validation" hidden>
+      <summary>Validazione fuori campione</summary>
+      <div class="sim-options">
+        <label>Metodo <select name="validation"><option value="">Disattivata</option><option value="holdout">Periodo separato</option><option value="walk">Walk-forward a regole fisse</option></select></label>
+        <label>Dal giorno fuori campione (UTC) <input name="evaluationStart" type="date"></label>
+        <label>Durata finestra walk-forward (giorni) <input name="testDays" type="number" value="30"></label>
+      </div>
+    </details>
     <button id="sim-start">Prepara replay</button>
     <button id="sim-cancel" type="button" hidden>Annulla</button>
   </form>
@@ -232,6 +283,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
       <div id="replay-chart"><canvas id="replay-canvas" aria-label="Grafico del replay"></canvas></div>
     </div>
     <div id="sim-comparison"></div>
+    <div id="sim-validation-results"></div>
     <select id="sim-result-select" aria-label="Risultati della strategia"></select>
     <h2>Curva del capitale</h2>
     <canvas id="sim-equity" aria-label="Curva del capitale simulato"></canvas>
@@ -239,6 +291,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <ul id="sim-groups"></ul>
     <button id="sim-export">CSV operazioni</button>
     <button id="sim-export-summary">CSV riepilogo</button>
+    <button id="sim-export-daily" type="button">CSV giornaliero</button>
     <h2>Ultime operazioni</h2>
     <ol id="sim-trades"></ol>
   </div>

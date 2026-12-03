@@ -1,4 +1,5 @@
 import { classifyFeedBars, frames, GRACE, MINUTE, parseTimestamp, sameBar } from '../market.js';
+import { BASELINE_VARIANTS, isBaseline } from './baseline-variants.js';
 import { resolveRoles } from '../multi-timeframe/analysis.js';
 
 const DAY = 1440 * MINUTE;
@@ -7,6 +8,8 @@ export const VARIANTS = [
   ['breakout', 'Breakout'], ['reversal', 'Reversal'], ['range', 'Range Trading'],
   ['compression-breakout', 'Compression Breakout'], ['multi', 'Multi-strategia']
 ];
+
+export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS];
 
 export function simulationRoles(frame, profile) {
   if (frame === 'D1') return null;
@@ -20,7 +23,7 @@ export function simulationRoles(frame, profile) {
 }
 
 export function simulationFrames({ frame, profile, variants }) {
-  const roles = variants.some(variant => variant !== 'baseline') ? simulationRoles(frame, profile) : null;
+  const roles = variants.some(variant => !isBaseline(variant)) ? simulationRoles(frame, profile) : null;
   return [...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean)])];
 }
 
@@ -49,7 +52,7 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   if (new Set(header).size !== header.length || ![timestamp, 'open', 'high', 'low', 'close'].every(name => header.includes(name))) {
     throw new Error('Colonne richieste: timestamp, open, high, low, close');
   }
-  const input = new Map(), availability = new Map();
+  const input = new Map(), availability = new Map(), quotes = new Map();
   for (const [i, line] of lines.slice(1).entries()) {
     const values = csvRow(line, separator);
     if (values.length !== header.length) throw new Error('Numero di campi errato alla riga ' + (i + 2));
@@ -62,6 +65,17 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
     const arrival = row.available_at ? parseTimestamp(row.available_at) : null;
     if (availability.has(key) && arrival !== availability.get(key)) throw new Error('Disponibilità discordante per la stessa candela');
     availability.set(key, arrival);
+    const quote = {};
+    for (const [source, field, minimum] of [['spread_ticks', 'spreadTicks', 0], ['quote_to_eur', 'quoteToEur', Number.MIN_VALUE]]) {
+      if (!row[source]) continue;
+      const value = Number(row[source]);
+      if (!Number.isFinite(value) || value < minimum) throw new Error(source + ' non valido alla riga ' + (i + 2));
+      quote[field] = value;
+    }
+    if (quotes.has(key) && JSON.stringify(quotes.get(key)) !== JSON.stringify(quote)) {
+      throw new Error('Dati di esecuzione discordanti per la stessa candela');
+    }
+    quotes.set(key, quote);
     if (!input.has(frame)) input.set(frame, []);
     input.get(frame).push({ ...row, datetime: row[timestamp] });
   }
@@ -76,7 +90,7 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
         if (availableAt > now && !availability.get(frame + '|' + bar.sourceAt)) return null;
         throw new Error(frame + ': available_at fuori dall’intervallo consentito');
       }
-      return { ...bar, availableAt };
+      return { ...bar, availableAt, ...quotes.get(frame + '|' + bar.sourceAt) };
     }).filter(Boolean);
   }
   return { instrument, series, warnings, source: 'CSV' };

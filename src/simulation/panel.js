@@ -1,14 +1,21 @@
 import { createChart } from '../chart.js';
 import { frames, instrumentFor, instruments } from '../market.js';
-import { VARIANTS, fetchHistory, importCsv, simulationFrames } from './data.js';
+import { ALL_VARIANTS as VARIANTS, fetchHistory, importCsv, simulationFrames } from './data.js';
 import { createSimulation } from './replay.js';
 import { DEFAULT_COSTS, resultsCsv, simulationCosts } from './performance.js';
 import { riskSettings } from '../strategies/risk.js';
+import { createCapitalFields } from '../capital/panel.js';
+import { researchSettings } from '../capital/research.js';
+import { baselineFilters } from './baseline-variants.js';
+import { validationWindows } from './validation.js';
 
 const DAY = frames.D1.ms;
 const title = Object.fromEntries(VARIANTS);
 const number = (value, digits = 2) => value == null ? '—' :
   value.toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const resultLabel = result => title[result.variant] + (result.capitalProfile ? ' · ' + result.capitalProfile : '');
+const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
+const percent = value => value == null ? '—' : number(value * 100) + '%';
 const when = time => new Date(time).toLocaleString('it-IT');
 const element = (tag, text) => {
   const item = document.createElement(tag);
@@ -28,9 +35,12 @@ function download(name, body) {
 function summaryCsv(results) {
   const cols = ['initial', 'final', 'profit', 'returnPercent', 'winRate', 'profitFactor', 'maxDrawdown',
     'maxDrawdownPercent', 'expectancy', 'count', 'maxWins', 'maxLosses', 'meanR', 'openPositions', 'insufficient'];
-  return ['variant,instrument,frame,processed,decisionChecks,gaps,' + cols.join(','), ...results.map(result =>
-    [result.variant, result.instrument, result.frame, result.processed, result.decisionChecks, result.gaps,
-      ...cols.map(key => result.stats[key] ?? '')].join(','))].join('\r\n') + '\r\n';
+  return ['variant,capitalProfile,currency,instrument,frame,processed,decisionChecks,gaps,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
+    ...results.map(result => [result.variant, result.capitalProfile, result.currency ?? 'USD', result.instrument, result.frame,
+      result.processed, result.decisionChecks, result.gaps, result.peakMargin, result.denied, result.daily?.targetRate,
+      result.daily?.lossRate, result.research?.probability, result.research?.scenarios?.reduced.probability,
+      result.research?.scenarios?.zero.probability, result.analysis?.withoutBest, result.analysis?.topFiveShare,
+      ...cols.map(key => result.stats[key])].map(quote).join(','))].join('\r\n') + '\r\n';
 }
 function drawEquity(canvas, points) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -70,7 +80,7 @@ function comparisonTable(results) {
     const s = report.stats;
     const availability = report.gapLocked ? 'Percorso incompleto' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
     const row = element('tr', '');
-    for (const value of [title[report.variant], String(s.count), number(s.profit), number(s.maxDrawdownPercent) + '%', availability]) {
+    for (const value of [resultLabel(report), String(s.count), number(s.profit), number(s.maxDrawdownPercent) + '%', availability]) {
       row.append(element('td', value));
     }
     table.append(row);
@@ -81,6 +91,7 @@ function comparisonTable(results) {
 export function createSimulationPanel(panel, { adapter, hasKey }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
+  const capitalFields = createCapitalFields($('sim-capital-fields'));
   function options(select, choices) {
     for (const [value, label] of choices) {
       const option = element('option', label);
@@ -97,7 +108,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   for (const [name, value] of Object.entries(DEFAULT_COSTS)) inputs[name].value = value;
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
-  let mode = 'replay', replay = null, reports = [], chosen = 0, running = null, timer = null, worker = null;
+  let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
   let controller = null, generation = 0, lastReportAt = 0, chartKey = '', config = null;
   const status = text => { $('simulation-status').textContent = text; };
   function pause() {
@@ -127,6 +138,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     }
     const s = report.stats;
     const values = [
+      ['Valuta del conto', report.currency ?? 'USD'],
       ['Capitale iniziale', number(s.initial)], ['Capitale finale', number(s.final)], ['Profitto netto', number(s.profit)],
       ['Rendimento', number(s.returnPercent) + '%'], ['Operazioni chiuse', s.count], ['Win rate', s.winRate == null ? '—' : number(s.winRate) + '%'],
       ['Profit factor', s.grossLoss ? number(s.profitFactor) : s.grossWin ? 'n.d. · nessuna perdita' : '—'],
@@ -135,8 +147,52 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       ['Serie max vincite / perdite', s.maxWins + ' / ' + s.maxLosses], ['Posizioni aperte a fine periodo', s.openPositions]
     ];
     stats.replaceChildren(...values.map(([label, value]) => element('div', label + ' · ' + value)));
+    if (report.capitalProfile) stats.append(element('div', 'Margine massimo € ' + number(report.peakMargin) +
+      ' · allocazioni escluse ' + report.denied + (report.lastCapitalReason ? ' · ' + report.lastCapitalReason : '')));
+    for (const [reason, count] of Object.entries(report.denials ?? {})) {
+      stats.append(element('div', count + ' · ' + reason));
+    }
+    if (report.daily) {
+      const d = report.daily;
+      stats.append(element('div', 'Giorni osservati ' + d.count + ' · obiettivo ' + percent(d.targetRate) +
+        ' · limite perdita ' + percent(d.lossRate) + ' · media € ' + number(d.average)),
+      element('div', 'Giorni positivi / piatti / negativi · ' + d.distribution.positive + ' / ' +
+        d.distribution.flat + ' / ' + d.distribution.negative));
+    }
+    if (report.research) {
+      const r = report.research;
+      const stress = r.stress.at(-1);
+      const chart = element('details', '');
+      const series = element('ol', '');
+      for (const point of r.stress.slice(1)) series.append(element('li', '€ ' + number(point.equity)));
+      chart.append(element('summary', 'Stress · ' + stress.step + ' perdite · € ' + number(stress.equity)),
+        element('p', r.stressCrossed ? 'Soglia di rovina simulata al passo ' + r.stressCrossed :
+          !stress.step ? 'Serve almeno un trade a lotto fisso.' : 'Soglia di rovina non raggiunta.'), series);
+      stats.append(chart, element('p', r.reason ?? ('Rovina stimata (capitale ≤ € ' + number(r.floor) + ') · edge osservato ' +
+        percent(r.probability) + ' · ridotto ' + percent(r.scenarios?.reduced.probability) + ' · nullo ' +
+        percent(r.scenarios?.zero.probability) + ' · ' + r.config.paths + ' percorsi di ' + r.config.horizon +
+        ' trade · bootstrap circolare di ' + r.block + ' operazioni, campione ' + r.sample)));
+    }
+    if (report.analysis) {
+      const a = report.analysis;
+      stats.append(element('div', 'Quota profitti lordi del migliore / primi cinque · ' + percent(a.bestShare) +
+        ' / ' + percent(a.topFiveShare) + ' · netto realizzato senza il migliore ' + number(a.withoutBest)),
+      element('div', 'BUY · ' + a.buy.count + ' trade · netto ' + number(a.buy.net) + ' · R medio ' + number(a.buy.meanR)),
+      element('div', 'SELL · ' + a.sell.count + ' trade · netto ' + number(a.sell.net) + ' · R medio ' + number(a.sell.meanR)));
+      const daily = element('details', ''), list = element('ol', '');
+      const limitByDay = new Map(report.daily?.days.map(day => [day.day, day]) ?? []);
+      daily.append(element('summary', 'Distribuzione giornaliera · ' + a.days.length + ' giorni'));
+      for (const d of a.days.slice(-120).reverse()) {
+        const flags = limitByDay.get(d.day);
+        list.append(element('li', d.day + ' · ' + number(d.net) + (flags?.targetHit ? ' · obiettivo' : '') +
+          (flags?.lossHit ? ' · limite di perdita' : '')));
+      }
+      daily.append(list);
+      stats.append(daily);
+    }
     if (!report.decisionChecks) stats.append(element('p', 'Dati insufficienti per una valutazione operativa.'));
     else if (s.insufficient) stats.append(element('p', 'Campione sotto 30 operazioni chiuse.'));
+    if (report.analysis && !report.coverageComplete) stats.append(element('p', 'Copertura incompleta ai confini del periodo richiesto.'));
     if (report.gaps) stats.append(element('div', 'Lacune trigger osservate · ' + report.gaps));
     if (report.cancellations) stats.append(element('div', 'Ingressi teorici annullati · ' + report.cancellations));
     if (report.gapLocked) stats.append(element('p', 'Valutazione sospesa all’ultimo prezzo noto prima della lacuna.'));
@@ -149,11 +205,25 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         metrics.count + ' trade · netto ' + number(metrics.net) + ' · R medio ' + number(metrics.meanR) +
         (metrics.insufficient ? ' · campione < 30' : '')));
     }
-    ledger.replaceChildren(...report.trades.slice(-100).reverse().map(trade =>
-      element('li', when(trade.entryAt) + ' → ' + when(trade.exitAt) + ' · ' +
+    ledger.replaceChildren(...report.trades.slice(-100).reverse().map(trade => {
+      const row = element('li', ''), more = element('details', '');
+      more.append(element('summary', when(trade.entryAt) + ' · ' +
         (trade.direction > 0 ? 'BUY' : 'SELL') + ' · ' + (title[trade.strategy] ?? trade.strategy) +
-        ' · ' + number(trade.entryPrice) + ' → ' + number(trade.exitPrice) + ' · ' + trade.reason +
-        ' · netto ' + number(trade.net) + ' · ' + number(trade.r) + ' R')));
+        ' · netto ' + number(trade.net) + ' · ' + number(trade.r) + ' R'),
+      element('div', 'Segnale ' + when(trade.signalAt) + ' · riferimento ' + number(trade.signalReference) +
+        ' · esecuzione ' + number(trade.entryPrice) + ' → ' + number(trade.exitPrice) + ' · ' + trade.reason),
+      element('div', 'Score tecnico ' + number(trade.score, 0) + '/100 · ATR ingresso ' + number(trade.entryATR, 5) +
+        ' · ' + number(trade.durationMinutes) + ' min · ' + (trade.entrySession ?? '—') + ' · ' + (trade.entryRegime ?? '—') +
+        ' · MFE ' + number(trade.mfeR) + ' R · MAE ' + number(trade.maeR) + ' R'));
+      if (trade.lots != null) more.append(element('div', 'Lotti ' + trade.lots + ' · margine € ' + number(trade.margin) +
+        ' · spread tick ' + trade.spec.spreadTicks + ' → ' + trade.exitSpreadTicks + ' · € per valuta quotata ' +
+        number(trade.spec.quoteToEur, 5) + ' → ' + number(trade.exitRate, 5)));
+      for (const item of trade.contributions ?? []) {
+        more.append(element('div', item.label + ' · ' + item.points + '/' + item.weight));
+      }
+      row.append(more);
+      return row;
+    }));
     drawEquity($('sim-equity'), report.equity);
   }
   new ResizeObserver(() => drawEquity($('sim-equity'), selectedReport()?.equity ?? [])).observe($('sim-equity'));
@@ -191,17 +261,81 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     if (!items.length) return;
     download('trading-brain-operazioni.csv', resultsCsv(items));
   };
+  $('sim-export-daily').onclick = () => {
+    const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
+    if (!items.length) return;
+    const rows = items.flatMap(item => {
+      const daily = new Map(item.daily?.days.map(day => [day.day, day]) ?? []);
+      return (item.analysis?.days ?? []).map(day => [item.variant, item.capitalProfile, item.currency ?? 'USD',
+        day.day, day.net, daily.get(day.day)?.targetHit, daily.get(day.day)?.lossHit].map(quote).join(','));
+    });
+    download('trading-brain-giornaliero.csv', ['variant,profile,currency,day,net,targetHit,lossHit', ...rows].join('\r\n') + '\r\n');
+  };
   $('sim-export-summary').onclick = () => {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
     if (items.length) download('trading-brain-riepilogo.csv', summaryCsv(items));
   };
   inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
 
+  function renderValidation(result) {
+    const box = $('sim-validation-results');
+    box.replaceChildren();
+    if (!result) return;
+    const test = result.comparison;
+    const section = element('details', '');
+    section.open = true;
+    section.append(element('summary', 'Fuori campione · ' + result.windows.length + ' finestre'),
+      element('p', 'Regole fisse e capitale azzerato al valore iniziale a ogni finestra. ' +
+        'Bootstrap circolare di ' + test.blockDays + ' giorni, confronto con Baseline, correzione di Holm.'));
+    for (const row of test.rows) {
+      const item = element('details', '');
+      item.append(element('summary', title[row.variant] + ' · ' + row.days + ' giorni / ' + row.trades + ' operazioni'),
+        element('p', row.estimate ? 'Differenza media al giorno ' + percent(row.estimate.mean) +
+          ' · IC nominale 95% ' + row.estimate.interval.map(percent).join(' → ') +
+          ' · p Holm ' + number(row.holmP, 4) : row.complete ? 'Campione insufficiente per inferenza.' :
+          'Confronto incompleto per copertura o lacune.'));
+      const candidate = result.runs.find(run => run.variant === row.variant);
+      const baseline = result.runs.find(run => run.variant === test.reference);
+      candidate.windows.forEach((value, i) => item.append(element('div', dateValue(result.windows[i].start) + ' → ' +
+        dateValue(result.windows[i].end - 1) + ' · rendimento ' + number(value.stats.returnPercent) +
+        '% · Baseline ' + number(baseline.windows[i].stats.returnPercent) + '%')));
+      section.append(item);
+    }
+    if (result.selection) {
+      const selection = element('details', '');
+      selection.append(element('summary', 'Selezione su finestre precedenti'),
+        element('p', 'Priorità al rendimento netto nei soli periodi precedenti con almeno 30 operazioni. ' +
+          'Verifica della selezione sulla finestra successiva.'));
+      result.selection.forEach(row => selection.append(element('div', dateValue(row.start) + ' · ' +
+        (row.variant ? title[row.variant] + ' · fuori campione ' + number(row.outOfSampleReturn) + '%' : 'campione precedente insufficiente'))));
+      section.append(selection);
+    }
+    const button = element('button', 'CSV fuori campione');
+    button.type = 'button';
+    button.onclick = () => {
+      const byVariant = new Map(test.rows.map(item => [item.variant, item]));
+      const rows = result.runs.flatMap(run => run.windows.map((item, i) => {
+        const estimate = byVariant.get(run.variant);
+        const window = result.windows[i];
+        return [run.variant, dateValue(window.start), dateValue(window.end - 1), item.stats.returnPercent,
+          item.stats.maxDrawdownPercent, item.stats.count, item.coverageComplete, item.gaps, item.gapLocked,
+          result.selection?.[i].variant === run.variant, estimate?.days, estimate?.estimate?.mean,
+          ...(estimate?.estimate?.interval ?? [null, null]), estimate?.holmP].map(quote).join(',');
+      }));
+      download('trading-brain-fuori-campione.csv',
+        ['variant,from,to,returnPercent,maxDrawdownPercent,trades,complete,gaps,gapLocked,walkSelected,pairedDays,meanDailyDifference,ciLow,ciHigh,holmP',
+          ...rows].join('\r\n') + '\r\n');
+    };
+    section.append(button);
+    box.append(section);
+  }
+
   function renderComparison() {
     $('sim-comparison').replaceChildren(comparisonTable(reports));
     const select = $('sim-result-select');
     select.replaceChildren();
-    options(select, reports.map((result, i) => [i, title[result.variant]]));
+    options(select, reports.map((result, i) => [i, resultLabel(result)]));
+    renderValidation(validationResult);
     select.value = String(chosen);
     showReport(selectedReport());
   }
@@ -212,22 +346,40 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const from = Date.parse(inputs.start.value + 'T00:00Z');
     const end = Date.parse(inputs.end.value + 'T00:00Z') + DAY;
     const instrument = instrumentFor(inputs.instrument.value);
-    const variants = mode === 'backtest' && inputs.compare.checked ? VARIANTS.map(([id]) => id) : [inputs.variant.value];
-    let costs, risk;
+    const advanced = $('sim-capital-enabled').checked;
+    const capitalComparison = mode === 'backtest' && advanced && $('sim-capital-compare').checked;
+    const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison ? VARIANTS.map(([id]) => id) : [inputs.variant.value];
+    let costs, risk, capital, research, filters, validation;
     try {
       costs = simulationCosts(Object.fromEntries(Object.keys(DEFAULT_COSTS).map(key => [key, Number(inputs[key].value)])));
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
       if (!instrument || !(from < end)) throw new Error('Intervallo date non valido');
+      if (advanced) {
+        capital = capitalFields.read(instrument.id);
+        research = researchSettings({ paths: Number(inputs.paths.value), horizon: Number(inputs.horizon.value),
+          ruinFraction: Number(inputs.ruinPercent.value) / 100, losses: Number(inputs.losses.value),
+          lossMultiple: Number(inputs.lossMultiple.value) });
+      }
+      filters = baselineFilters({ minStopATR: Number(inputs.minStopATR.value), maxStopATR: Number(inputs.maxStopATR.value),
+        maxSpreadStop: Number(inputs.maxSpreadPercent.value) / 100, latencyMinutes: Number(inputs.latencyMinutes.value) });
+      if (mode === 'backtest' && inputs.validation.value) {
+        if (capitalComparison) throw new Error('Esegui il confronto dei profili e la validazione fuori campione in due sessioni distinte');
+        validation = { evaluationStart: Date.parse(inputs.evaluationStart.value + 'T00:00Z'),
+          testDays: Number(inputs.testDays.value), outOfSampleOnly: inputs.validation.value === 'holdout' };
+        validationWindows({ start: from, end, ...validation });
+        if (variants.every(id => id === 'baseline')) throw new Error('Scegli una variante da confrontare con la Baseline');
+      }
     } catch (error) { status(error.message); return; }
     stopTask();
     const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
-      threshold: Number(inputs.threshold.value), variant: variants[0], variants };
+      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation };
     config = { instrument, frame: options.frame };
     const source = inputs.source.value;
     running = true;
     replay = null;
     reports = [];
+    validationResult = null;
     chosen = 0;
     pause();
     $('sim-start').disabled = true;
@@ -267,6 +419,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
             stopTask();
             if (data.error) { status(data.error); return; }
             reports = data.results;
+            validationResult = data.validation ?? null;
             $('sim-output').hidden = false;
             const warnings = [...new Set(reports.flatMap(report => report.warnings))];
             status(dataset.source + (warnings.length ? ' · ' + warnings.join(' · ') : ''));
@@ -300,6 +453,8 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       $('sim-comparison').hidden = mode !== 'backtest';
       $('sim-result-select').hidden = mode !== 'backtest';
       $('sim-compare-label').hidden = mode !== 'backtest';
+      $('sim-capital-compare-label').hidden = mode !== 'backtest';
+      $('sim-validation').hidden = mode !== 'backtest';
       $('sim-start').textContent = mode === 'backtest' ? 'Calcola backtest' : 'Prepara replay';
       if (mode === 'replay' && replay) updateReplay(true);
     }

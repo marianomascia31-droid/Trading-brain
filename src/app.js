@@ -18,6 +18,10 @@ import { strategies } from './strategies/registry.js';
 import { riskSettings } from './strategies/risk.js';
 import { expectedTrigger, renderDecisionDiagnostics } from './decision-diagnostics.js';
 import { createSimulationPanel } from './simulation/panel.js';
+import { createCapitalFields } from './capital/panel.js';
+import { configurePaperCapital, observePaperDay, paperCapitalHooks } from './capital/paper.js';
+import { capitalStatus } from './capital/engine.js';
+import { dailyBlock, dailySummary, dayKey } from './capital/daily.js';
 
 const $ = id => document.getElementById(id);
 const isolatedPreview = document.querySelector('meta[name=trading-brain-storage]')?.content === 'preview';
@@ -42,6 +46,8 @@ let running = false, rerun = false, credentialVersion = 0;
 try { key = localStorage.getItem(keyStorage) ?? ''; } catch {}
 const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store);
 const feed = createFeed(budgetedAdapter);
+const paperFields = createCapitalFields($('paper-fields'));
+const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
 const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store) });
 let appMode = 'live';
 const selected = () => seriesKey(id, frame);
@@ -93,6 +99,14 @@ function drawLedger() {
         ' · TP ' + format(mark.instrument, operation.target)));
     } else {
       item.append(node('div', operation?.cancelReason ?? 'In attesa dell’apertura teorica'));
+    }
+    if (operation?.capitalStatus === 'denied') item.append(node('div', 'Solo segnale tecnico · ' + operation.capitalReason));
+    if (operation?.capitalPlan) item.append(node('div', operation.capitalPlan.lots + ' lotti · margine ' +
+      eur.format(operation.capitalPlan.margin) + ' · rischio iniziale ' + eur.format(operation.capitalPlan.initialRisk)));
+    if (operation?.capitalResult) {
+      const { net, r, mfeR, maeR } = operation.capitalResult;
+      item.append(node('div', 'Risultato paper ' + eur.format(net) + ' · ' + r.toFixed(2) + ' R' +
+        (mfeR == null ? '' : ' · MFE ' + mfeR.toFixed(2) + ' R · MAE ' + maeR.toFixed(2) + ' R')));
     }
     details(item, mark);
     return item;
@@ -157,6 +171,9 @@ function render() {
     experimental ? decisionLabel[usableDecision?.state] ?? 'NO TRADE' :
       state.config.enabled ? 'Nessuna posizione' : 'Ingressi sospesi';
   badge.replaceChildren(node('b', title));
+  if (position?.capitalStatus === 'denied') badge.append(node('span', 'Solo segnale tecnico · ' + position.capitalReason));
+  if (position?.capitalPlan) badge.append(node('span', 'Paper · ' + position.capitalPlan.lots +
+    ' lotti · esecuzione ' + formatPrice(position.capitalPlan.entryPrice) + ' · margine ' + eur.format(position.capitalPlan.margin)));
   if (position?.entry) {
     badge.append(node('span', 'Entrata ' + formatPrice(position.entry.price) + ' · SL ' +
       formatPrice(position.stop) + ' · TP ' + formatPrice(position.target)));
@@ -193,6 +210,7 @@ function render() {
   intelligence.render(context, formatPrice);
   chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers });
   if ($('ledger').open) drawLedger();
+  if ($('paper-capital').open) drawPaperCapital();
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
     hasKey: Boolean(key), online: navigator.onLine, pending: pending.has(selected()),
@@ -284,8 +302,15 @@ async function refreshSeries(instrument, interval, operational) {
           }
         } : undefined,
         onDecision: decision => { (current.decisions ??= {})[instrument.id] = decision; },
-        contextForExit,
-        onConfirmed: (bars, observedAt) => updateMarketIntelligence(core, bars, observedAt)
+        contextForExit, ...paperCapitalHooks(current, instrument, interval, () => {
+          const intelligence = archive.series[interval]?.intelligence;
+          return intelligence?.cursor && intelligence.observedAt <= batch.observedAt ?
+            marketContext(intelligence, { asOf: batch.observedAt }) : null;
+        }),
+        onConfirmed: (bars, observedAt) => {
+          updateMarketIntelligence(core, bars, observedAt);
+          if (bars.length) observePaperDay(current, observedAt);
+        }
       });
     });
     failures.delete(series);
@@ -612,3 +637,51 @@ try {
   storageError = 'Archivio locale non disponibile: segnali sospesi';
 }
 render();
+
+function drawPaperCapital() {
+  const account = state.paperCapital;
+  const status = $('paper-status'), days = $('paper-days');
+  if (!account) {
+    status.textContent = 'Dimensionamento avanzato da configurare.';
+    days.replaceChildren(node('li', 'Nessun giorno registrato'));
+    return;
+  }
+  const { book, settings } = account;
+  const snapshot = capitalStatus(book, settings.brokers[id]);
+  const current = book.days[dayKey(Date.now())];
+  const restricted = account.enabled && dailyBlock(current, settings.daily);
+  status.textContent = (account.enabled ? 'Dimensionamento attivo' : 'Dimensionamento sospeso') +
+    ' · saldo ' + eur.format(snapshot.balance) + ' · equity ' + eur.format(snapshot.equity) +
+    ' · margine usato ' + eur.format(snapshot.used) + ' · disponibile ' + eur.format(snapshot.free) +
+    (current ? ' · netto oggi ' + eur.format(current.net) : '') + (restricted ? ' · ' + restricted : '');
+  const daily = dailySummary(book, settings.daily);
+  days.replaceChildren(...daily.days.slice(-31).reverse().map(day => node('li',
+    day.day + ' · ' + eur.format(day.net) + ' · ' + day.entries + ' ingressi / ' + day.exits + ' uscite' +
+    (day.targetHit ? ' · obiettivo raggiunto' : '') + (day.lossHit ? ' · limite di perdita raggiunto' : ''))));
+  if (!days.children.length) days.append(node('li', 'Nessun giorno registrato'));
+}
+
+$('paper-capital-button').onclick = () => {
+  const account = state.paperCapital;
+  $('paper-instrument').textContent = id;
+  $('paper-error').textContent = '';
+  $('paper-enabled').checked = Boolean(account?.enabled);
+  paperFields.load(account?.settings, id, Boolean(account?.book.trades.length || Object.keys(account?.book.open ?? {}).length));
+  drawPaperCapital();
+  $('paper-capital').showModal();
+};
+$('paper-close').onclick = () => $('paper-capital').close();
+$('paper-form').onsubmit = async event => {
+  event.preventDefault();
+  const enabled = $('paper-enabled').checked;
+  const instrument = id;
+  try {
+    if (!store) throw new Error('Archivio locale non disponibile');
+    const proposed = enabled ? paperFields.read(instrument) : null;
+    await change(current => configurePaperCapital(current, enabled, proposed && {
+      ...proposed, brokers: { ...current.paperCapital?.settings.brokers, ...proposed.brokers }
+    }));
+    if (storageError) $('paper-error').textContent = storageError;
+    else $('paper-capital').close();
+  } catch (error) { $('paper-error').textContent = error.message; }
+};

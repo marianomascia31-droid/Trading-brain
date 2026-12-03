@@ -23,9 +23,9 @@ export function fillEntry(position, bar) {
     position.entry = null;
   }
 }
-export function protectiveExit(position, bar) {
+export function protectiveExit(position, bar, scheduled, decisionDelay = 0) {
   const trail = position.risk?.pendingTrail;
-  if (trail && bar.t >= trail.observedAt) {
+  if (trail && bar.t >= trail.observedAt + decisionDelay) {
     position.stop = trail.price;
     delete position.risk.pendingTrail;
   }
@@ -33,9 +33,10 @@ export function protectiveExit(position, bar) {
   const long = direction > 0;
   if (long ? bar.o <= stop : bar.o >= stop) return { price: bar.o, reason: 'STOP_GAP', at: bar.t };
   if (long ? bar.o >= target : bar.o <= target) return { price: target, reason: 'TARGET_GAP', at: bar.t };
-  if (position.exitIntent && bar.t >= position.exitIntent.observedAt) {
+  if (position.exitIntent && bar.t >= position.exitIntent.observedAt + decisionDelay) {
     return { price: bar.o, reason: position.exitIntent.reason ?? 'SCORE_OPPOSTO', at: bar.t };
   }
+  if (scheduled) return { price: bar.o, reason: scheduled, at: bar.t };
   const stopped = long ? bar.l <= stop : bar.h >= stop;
   const reached = long ? bar.h >= target : bar.l <= target;
   if (stopped) return { price: stop, reason: reached ? 'STOP_AMBIGUO' : 'STOP', at: null };
