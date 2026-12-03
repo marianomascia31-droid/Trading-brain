@@ -1,0 +1,152 @@
+import { GRACE, MINUTE, hasGap, inspectBars, sameBar, seriesKey } from './market.js';
+import { baseline, strongest, WINDOW } from './strategy.js';
+import { fillEntry, protectiveExit } from './positions.js';
+
+export const ENTRY_AGE = 5 * MINUTE;
+const HISTORY_LIMIT = 5000;
+export const initialState = () => ({
+  config: { enabled: false, threshold: 80, effectiveAt: 0 },
+  series: {}, positions: {}, cooldown: {}, operations: [], signals: []
+});
+
+export function configure(state, patch, at) {
+  const enabled = patch.enabled ?? state.config.enabled;
+  const threshold = patch.threshold ?? state.config.threshold;
+  if (![70, 80, 90].includes(threshold)) throw new Error('Soglia non valida');
+  if (enabled === state.config.enabled && threshold === state.config.threshold) return;
+  state.config = { enabled, threshold, effectiveAt: at };
+  if (!enabled) {
+    for (const [id, position] of Object.entries(state.positions)) {
+      if (position.status !== 'pending') continue;
+      position.status = 'cancelled';
+      position.cancelReason = 'Ingresso sospeso con OFF';
+      state.operations.push(position);
+      delete state.positions[id];
+    }
+  }
+}
+
+function event(position, bar, observedAt, type, details) {
+  return {
+    id: position.id + ':' + type, positionId: position.id, type, instrument: position.instrument,
+    frame: position.frame, direction: position.direction, candleAt: bar.t, candleCloseAt: bar.end,
+    observedAt, strategyVersion: position.strategyVersion, ...details
+  };
+}
+
+function openIntent(state, instrument, frame, bar, now, result, choice, strategy) {
+  const id = [instrument.id, frame, strategy.version, bar.t].join('|');
+  const position = {
+    id, instrument: instrument.id, frame, direction: choice.direction, status: 'pending',
+    strategyVersion: strategy.version, signalAt: now, reference: bar.c, atr: result.atr
+  };
+  state.positions[instrument.id] = position;
+  state.signals.push(event(position, bar, now, choice.direction > 0 ? 'BUY' : 'SELL', {
+    reference: bar.c, score: choice.score, contributions: choice.contributions,
+    reason: 'Soglia tecnica raggiunta', threshold: state.config.threshold
+  }));
+}
+
+function closePosition(state, position, bar, now, exit) {
+  const result = exit.reason === 'SCORE_OPPOSTO' ? position.exitIntent : null;
+  position.status = 'closed';
+  position.exit = { ...exit, candleAt: bar.t, observedAt: now };
+  state.operations.push(position);
+  delete state.positions[position.instrument];
+  state.cooldown[position.instrument] = { frame: position.frame, remaining: 5 };
+  state.signals.push(event(position, bar, now, 'CLOSE', {
+    score: result?.score ?? null, contributions: result?.contributions ?? [],
+    reference: result?.reference ?? (exit.reason.startsWith('STOP') ? position.stop : position.target),
+    execution: exit.price, reason: exit.reason, decisionVersion: result?.strategyVersion ?? null
+  }));
+}
+
+// Shared live/replay entry point. Pass only bars observable by observedAt.
+export function processBatch(state, {
+  instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
+  strategy = baseline
+}) {
+  const id = instrument.id, key = seriesKey(id, frame);
+  const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
+  if (requestedAt <= series.requestAt) return series.info;
+  const info = inspectBars(instrument, frame, bars, requestedAt);
+  const accepted = new Map(series.history.map(bar => [bar.t, bar]));
+  let revisions = 0;
+  let gap = false;
+  let previous = series.history.at(-1);
+  const incoming = [];
+  for (const bar of info.confirmed) {
+    if (series.cursor !== null && bar.t <= series.cursor) {
+      if (accepted.has(bar.t) && !sameBar(accepted.get(bar.t), bar)) revisions++;
+      continue;
+    }
+    if (previous && hasGap(instrument, previous.end, bar.t)) {
+      if (series.cursor !== null) {
+        gap = true;
+        break;
+      }
+      incoming.length = 0;
+    }
+    incoming.push(bar);
+    previous = bar;
+  }
+  const last = info.confirmed.at(-1);
+  const provisional = bars.at(-1);
+  const provisionalGap = Boolean(last && provisional?.t > last.t && hasGap(instrument, last.end, provisional.t));
+  const fresh = Boolean(last && !info.stale && !gap && !provisionalGap && !revisions &&
+    observedAt - last.end <= ENTRY_AGE);
+  const hadCursor = series.cursor !== null;
+  const warmup = strategy.warmup ?? 1;
+  for (const bar of incoming) {
+    series.history.push(bar);
+    series.cursor = bar.t;
+    const timely = fresh && bar.t === last.t && bar.end + GRACE <= observedAt;
+    const window = series.history.slice(-WINDOW);
+    const position = state.positions[id];
+    if (position?.frame === frame) {
+      if (position.status === 'pending' && bar.t >= position.signalAt) {
+        fillEntry(position, bar);
+        if (position.status === 'cancelled') {
+          state.operations.push(position);
+          delete state.positions[id];
+          continue;
+        }
+      }
+      if (position.status === 'open') {
+        const exit = protectiveExit(position, bar);
+        if (exit) {
+          closePosition(state, position, bar, observedAt, exit);
+        } else if (timely && !position.exitIntent && bar.end > state.config.effectiveAt) {
+          const result = window.length >= warmup ? strategy.evaluate(window) : null;
+          const opposite = position.direction > 0 ? result?.sell : result?.buy;
+          if (opposite && opposite.score >= state.config.threshold) {
+            position.exitIntent = { ...opposite, reference: bar.c, observedAt, strategyVersion: strategy.version };
+          }
+        }
+      }
+      continue;
+    }
+    const cooldown = state.cooldown[id];
+    if (cooldown) {
+      if (cooldown.frame === frame && --cooldown.remaining === 0) delete state.cooldown[id];
+      continue;
+    }
+    if (position || !hadCursor || !timely || !allowEntries || !state.config.enabled ||
+        bar.end <= Math.max(state.config.effectiveAt, entryAfter)) continue;
+    const result = window.length >= warmup ? strategy.evaluate(window) : null;
+    if (!result) continue;
+    const choice = strongest(result);
+    if (choice.score >= state.config.threshold) openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy);
+  }
+  series.history = series.history.slice(-HISTORY_LIMIT);
+  series.requestAt = requestedAt;
+  series.provisional = !gap && !provisionalGap && provisional?.t > (series.cursor ?? -1) ? provisional : null;
+  series.info = {
+    updatedAt: observedAt, lastConfirmed: series.history.at(-1)?.end ?? null,
+    healthy: Boolean(last && !info.stale && !gap && !provisionalGap && !revisions && series.history.length >= warmup),
+    message: gap || provisionalGap ? 'Lacuna nel feed: recupero in attesa' : info.stale || !last ? info.message :
+      revisions ? 'Revisioni storiche rilevate · ingressi sospesi' :
+      series.history.length < warmup ? 'Storico insufficiente per lo score' : info.message
+  };
+  return series.info;
+}
