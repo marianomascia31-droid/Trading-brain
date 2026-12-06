@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.10.1';
+const BUILD_VERSION = '3.10.2';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
@@ -59,7 +59,10 @@ const ASSETS = [
   './src/simulation/baseline-variants.js',
   './src/simulation/data.js',
   './src/simulation/lab.js',
+  './src/simulation/exports.js',
   './src/simulation/history.js',
+  './src/simulation/presets.js',
+  './src/simulation/zip.js',
   './src/simulation/panel.js',
   './src/simulation/performance.js',
   './src/simulation/replay.js',
