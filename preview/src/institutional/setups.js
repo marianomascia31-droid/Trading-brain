@@ -24,7 +24,7 @@ export function pruneFusionSetups(book, enabled) {
 
 export const createSetupBook = () => ({ pending: {}, terminal: [], observedIndex: 0 });
 
-export function advanceSetups(book, features, history, settings = {}) {
+export function advanceSetups(book, features, history, settings = {}, onPattern) {
   if (!features || features.index <= book.observedIndex) return [];
   const enabled = enabledFusionSetups(settings.enabled);
   pruneFusionSetups(book, enabled);
@@ -53,29 +53,30 @@ export function advanceSetups(book, features, history, settings = {}) {
     }
   }
 
-  function put(key, setup) {
+  function put(key, setup, pattern) {
+    if (enabled.has(key)) onPattern?.(key, pattern);
     if (!enabled.has(key) || book.pending[key] || [setup.high, setup.low].some(value => !Number.isFinite(value)) || setup.high <= setup.low) return;
     const ttl = settings.ttl?.[key] ?? SETUPS[key].ttl;
     if (!Number.isInteger(ttl) || ttl < 1 || ttl > 200) throw new RangeError('Durata setup non valida');
     book.pending[key] = { ...setup, key, index, observedAt: features.observedAt, expires: index + ttl };
   }
   for (const event of emitted) {
-    if (event.type === 'liquidity-sweep') put('sweep', { side: event.side, anchor: event.extreme, high: bar.h, low: bar.l });
+    if (event.type === 'liquidity-sweep') put('sweep', { side: event.side, anchor: event.extreme, high: bar.h, low: bar.l }, 'Sweep di liquidità');
     if (event.type === 'mitigation') {
       const zone = event.zone, buy = zone.side > 0;
       put(zone.type === 'FVG' ? 'imbalance' : 'block', { side: zone.side, anchor: buy ? zone.low : zone.high,
-        high: zone.high, low: zone.low, zoneId: zone.id });
+        high: zone.high, low: zone.low, zoneId: zone.id }, 'Mitigazione ' + zone.type);
     }
   }
   if (equilibrium != null && dealingRange && (side > 0 && bar.c < equilibrium || side < 0 && bar.c > equilibrium)) {
-    put('premium', { side, anchor: side > 0 ? dealingRange.low : dealingRange.high, high: bar.h, low: bar.l });
+    put('premium', { side, anchor: side > 0 ? dealingRange.low : dealingRange.high, high: bar.h, low: bar.l }, 'Reazione nel semirange favorevole');
   }
   if (features.compression && history.length > 5) {
     const recent = history.slice(-6, -1);
-    put('accumulation', { side: null, high: Math.max(...recent.map(row => row.h)), low: Math.min(...recent.map(row => row.l)) });
+    put('accumulation', { side: null, high: Math.max(...recent.map(row => row.h)), low: Math.min(...recent.map(row => row.l)) }, 'Compressione di cinque barre');
   }
   if (features.displacement && emitted.some(row => ['BOS','MSS'].includes(row.type) && row.side === side)) {
-    put('displacement', { side, anchor: side > 0 ? bar.l : bar.h, high: bar.h, low: bar.l });
+    put('displacement', { side, anchor: side > 0 ? bar.l : bar.h, high: bar.h, low: bar.l }, 'BOS/MSS impulsivo');
   }
   return outcomes;
 }

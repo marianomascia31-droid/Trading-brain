@@ -69,7 +69,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, manageProfit
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -117,10 +117,11 @@ export function processBatch(state, {
         fillEntry(position, bar);
         if (position.status === 'open' && onFill?.(position, bar, observedAt) === false) {
           position.status = 'cancelled';
-          position.cancelReason = 'Capitale o rischio disponibile insufficiente';
+          position.cancelReason ??= 'Capitale o rischio disponibile insufficiente';
           position.entry = null;
         }
         if (position.status === 'cancelled') {
+          onCancel?.(position);
           state.operations.push(position);
           delete state.positions[id];
           continue;

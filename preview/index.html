@@ -9,7 +9,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.10</title>
+<title>Trading Brain V3.10.1</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -410,12 +410,15 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
     <label id="sim-lab-selector" hidden>Confronto Strategy Lab
-      <select name="lab"><option value="">Strategie o profili</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option></select>
+      <select name="lab"><option value="">Strategie o profili</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option></select>
     </label>
     <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta le strategie operative</span></label>
-    <details>
-      <summary>Capitale, rischio e costi</summary>
-      <div class="sim-options">
+    <label id="sim-account-model">Modello di capitale
+      <select name="capitalModel"><option value="advanced">Avanzato · EUR e specifiche broker</option><option value="standard">Standard · USD con unità teoriche</option></select>
+    </label>
+    <details id="sim-standard-config">
+      <summary>Capitale standard e costi in USD</summary>
+      <fieldset id="sim-standard-fields" class="sim-options">
         <label>Capitale iniziale (USD) <input name="capital" type="number" min="0.01" step="any" required></label>
         <label>Rischio % <input name="riskPercent" type="number" min="0.01" max="100" step="any" required></label>
         <label>Spread totale (bps) <input name="spreadBps" type="number" min="0" max="1000" step="any" required></label>
@@ -423,15 +426,19 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Commissione fissa per lato (USD) <input name="commissionFixed" type="number" min="0" step="any" required></label>
         <label>Slippage per lato (bps) <input name="slippageBps" type="number" min="0" max="1000" step="any" required></label>
         <label>Costo overnight (bps) <input name="overnightBps" type="number" min="0" max="1000" step="any" required></label>
+      </fieldset>
+    </details>
+    <details>
+      <summary>Soglia tecnica e rischio strutturale</summary>
+      <div class="sim-options">
         <label>Soglia tecnica <select name="threshold"><option>70</option><option selected>80</option><option>90</option></select></label>
         <label>Margine stop (ATR) <input name="atrMargin" type="number" value="0.25" min="0" max="3" step="any" required></label>
         <label>Rapporto R/R minimo <input name="minimumRR" type="number" value="1.5" min="1" max="10" step="any" required></label>
         <label>Trailing (ATR, 0 spento) <input name="trailingATR" type="number" value="0" min="0" max="10" step="any" required></label>
       </div>
     </details>
-    <details>
-      <summary>Capitale avanzato in euro</summary>
-      <label><span><input id="sim-capital-enabled" type="checkbox"> Usa specifiche broker, lotti e margine</span></label>
+    <details id="sim-advanced-config">
+      <summary>Conto EUR, specifiche broker e limiti</summary>
       <label id="sim-capital-compare-label" hidden><span><input id="sim-capital-compare" type="checkbox"> Confronta i profili per la strategia selezionata</span></label>
       <div id="sim-capital-fields" class="capital-fields"></div>
       <details>
@@ -482,6 +489,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Durata finestra walk-forward (giorni) <input name="testDays" type="number" value="30"></label>
       </div>
     </details>
+    <fieldset id="sim-preflight"><legend>Configurazione effettiva</legend><div id="sim-config-summary"></div></fieldset>
+    <label id="sim-reuse-label"><span><input name="reuseHistory" type="checkbox" checked> Riusa lo storico acquisito in questa pagina</span></label>
     <button id="sim-start">Prepara replay</button>
     <button id="sim-cancel" type="button" hidden>Annulla</button>
   </form>
@@ -513,6 +522,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <button id="sim-export">CSV operazioni</button>
     <button id="sim-export-summary">CSV riepilogo</button>
     <button id="sim-export-daily" type="button">CSV giornaliero</button>
+    <button id="sim-export-funnel" type="button">CSV funnel diagnostico</button>
+    <button id="sim-export-history" type="button" hidden>Esporta storico OHLC</button>
     <h2 id="sim-trades-title">Ultime operazioni</h2>
     <ol id="sim-trades"></ol>
   </div>
