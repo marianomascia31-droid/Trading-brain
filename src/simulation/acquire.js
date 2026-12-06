@@ -1,0 +1,64 @@
+import { MINUTE } from '../market.js';
+import { fetchHistory, simulationFrames } from './data.js';
+import { historicalWarmup, localHistoryPossible, prepareHistoricalContext } from './historical-context.js';
+
+function waitForQuota(delay, signal) {
+  return new Promise((resolve, reject) => {
+    function close(error) {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else resolve();
+    }
+    const abort = () => close(new Error('Acquisizione annullata'));
+    const timer = setTimeout(close, delay);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+export async function acquireSimulationHistory(adapter, instrument, options, { cached, signal, now = Date.now, onProgress } = {}) {
+  const { frame, start, end } = options;
+  const required = simulationFrames(options);
+  const localTargets = required.filter(target => localHistoryPossible(frame, target));
+  const warmup = Object.fromEntries(required.map(target => [target, historicalWarmup(instrument, target, start)]));
+  const baseFrom = Math.min(warmup[frame], ...localTargets.map(target => warmup[target]));
+  const source = 'Twelve Data storico · disponibilità modellata';
+  const dataset = { instrument, source, series: {}, warnings: [], exclusions: [], acquisition: {} };
+  let waited = false;
+  async function onQuota(error, target) {
+    const delay = error.retryAt - now();
+    if (waited || error.message !== 'Budget al minuto raggiunto' || !(delay > 0 && delay <= MINUTE)) return false;
+    waited = true;
+    onProgress?.(target, null, 'Attesa del budget al minuto');
+    await waitForQuota(delay, signal);
+    return true;
+  }
+
+  async function obtain(target, from) {
+    const prior = cached?.acquisition?.[target];
+    let fragment;
+    if (prior?.from <= from && !prior.issue && cached.series[target]?.length) {
+      fragment = cached;
+    } else {
+      fragment = await fetchHistory(adapter, instrument, [target], { start, end, signal, now, onProgress, onQuota,
+        warmupFrom: { [target]: from } });
+    }
+    dataset.series[target] = fragment.series[target] ?? [];
+    dataset.acquisition[target] = fragment.acquisition[target];
+    dataset.warnings.push(...fragment.warnings.filter(item => item.startsWith(target + ':')));
+    dataset.exclusions.push(...fragment.exclusions.filter(item => item.frame === target));
+  }
+
+  await obtain(frame, baseFrom);
+  const plan = prepareHistoricalContext(dataset, options);
+  for (const target of required.filter(target => target !== frame && !localTargets.includes(target))) {
+    await obtain(target, warmup[target]);
+  }
+  for (const target of localTargets) {
+    const info = plan.stats[target];
+    if (info.concurrentReady > 0) continue;
+    await obtain(target, warmup[target]);
+  }
+  return dataset;
+}

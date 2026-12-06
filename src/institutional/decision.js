@@ -1,3 +1,4 @@
+import { contextAvailability } from '../multi-timeframe/availability.js';
 import { capitalStatus, sizeCapitalPosition } from '../capital/engine.js';
 import { dailyBlock, dayKey } from '../capital/daily.js';
 import { assessAllocation, paperAllocationSettings } from '../live/risk-guard.js';
@@ -64,9 +65,11 @@ export function evaluateFusion(state, snapshot, { mode = 'structure', at, settin
   if (mode === 'macro') return deny(1, calendar.available ? calendar.reason + ' · modalità osservativa' : calendar.reason, 'noTrade', undefined, 'mode');
   const frame = snapshot?.roles.trigger ?? snapshot?.roles.setup, trigger = snapshot?.frames[frame];
   const guide = snapshot?.frames[snapshot?.roles.structure]?.context;
-  if (!trigger?.context || !guide || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at || snapshot.confluence.missing.length ||
-      trigger.data.status !== 'ready') return deny(1, 'Contesto multi-timeframe insufficiente o in conflitto');
-  if (snapshot.confluence.majorConflict) return deny(1, 'Contesto multi-timeframe insufficiente o in conflitto', 'noTrade', undefined, 'conflict');
+  const availability = contextAvailability(snapshot, at);
+  if (!['valid', 'neutral'].includes(availability.kind)) {
+    return deny(1, availability.reason, 'noTrade', undefined, availability.kind === 'conflict' ? 'conflict' : 'data');
+  }
+  if (!trigger?.context || !guide || trigger.data.status !== 'ready') return deny(1, 'Guida o trigger confermato assente');
   if (calendar.blocked) return deny(1, calendar.reason, 'noTrade', undefined, 'calendar');
   pass(1, 'Guida e trigger confermati · ' + guide.regime);
   if (!enabled.size) return deny(2, 'Tutti i setup Fusion sono disattivati');

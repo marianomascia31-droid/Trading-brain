@@ -1,10 +1,10 @@
-import { GRACE, hasGap } from '../market.js';
+import { GRACE, hasGap, sessionExclusionCategory } from '../market.js';
 
 const iso = time => Number.isFinite(time) ? new Date(time).toISOString() : '';
 const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
 const columns = ['record', 'symbol', 'timeframe', 'timestamp', 'end_utc', 'provider_timestamp', 'available_at', 'observed_at',
   'open', 'high', 'low', 'close', 'volume', 'spread_ticks', 'quote_to_eur', 'source', 'origin', 'source_timeframe', 'phase',
-  'status', 'reason', 'count'];
+  'status', 'reason', 'count', 'session_category'];
 
 export function historyCsv(dataset, { start, end, frames }, reports = []) {
   const lines = [columns.join(',')];
@@ -15,8 +15,8 @@ export function historyCsv(dataset, { start, end, frames }, reports = []) {
     const phase = !Number.isFinite(at) ? '' : at > end ? 'after_end' : at < start ? 'warmup' : 'sample';
     const row = [record, symbol, frame, iso(t), iso(to), iso(bar?.sourceAt), iso(at), iso(observedAt),
       bar?.o, bar?.h, bar?.l, bar?.c, bar?.volume, bar?.spreadTicks, bar?.quoteToEur,
-      dataset.source, bar?.source === 'local' ? 'aggregate' : bar ? 'native' : '', bar?.sourceFrame,
-      phase, status, reason, count].map(quote).join(',');
+      dataset.source, ['local', 'historical-aggregate'].includes(bar?.source) ? 'aggregate' : bar ? 'native' : '', bar?.sourceFrame,
+      phase, status, reason, count, record === 'exclusion' ? sessionExclusionCategory(dataset.instrument, t, reason) : ''].map(quote).join(',');
     if (!seen.has(row)) {
       seen.add(row);
       lines.push(row);
@@ -38,16 +38,32 @@ export function historyCsv(dataset, { start, end, frames }, reports = []) {
         reason: !used ? bar.exclusion ?? 'Non utilizzata nella finestra' : undefined
       });
     }
-    if (!prior) write('gap', frame, null, { t: start, to: end, status: 'missing_in_input', reason: 'Timeframe nativo assente' });
-    else if (prior.end < end - GRACE && hasGap(dataset.instrument, prior.end, end - GRACE)) {
+    if (!prior && !reports.some(report => report.timeframes?.[frame]?.aggregate > 0)) write('gap', frame, null, { t: start, to: end, status: 'missing_in_input', reason: 'Timeframe nativo assente' });
+    else if (prior && prior.end < end - GRACE && hasGap(dataset.instrument, prior.end, end - GRACE)) {
       write('gap', frame, null, { t: prior.end, to: end, status: 'coverage_boundary', reason: 'Copertura finale da verificare' });
     }
   }
   for (const item of dataset.exclusions ?? []) {
     if (frames.includes(item.frame)) write('exclusion', item.frame, item.bar, { ...item, t: item.bar?.t ?? item.at });
   }
+  const aggregates = new Map();
   for (const report of reports) {
-    for (const { frame, bar, observedAt } of report.history ?? []) write('used_aggregate', frame, bar, { status: 'confirmed', observedAt });
+    for (const { frame, bar, observedAt } of report.history ?? []) {
+      write('used_aggregate', frame, bar, { status: 'confirmed', observedAt });
+      if (bar.source !== 'historical-aggregate') continue;
+      if (!aggregates.has(frame)) aggregates.set(frame, new Map());
+      aggregates.get(frame).set(bar.t, bar);
+    }
+  }
+  for (const [frame, bars] of aggregates) {
+    let prior;
+    for (const bar of [...bars.values()].sort((a, b) => a.t - b.t)) {
+      if (prior && hasGap(dataset.instrument, prior.end, bar.t)) {
+        write('gap', frame, null, { t: prior.end, to: bar.t, status: 'missing_in_aggregate',
+          reason: 'Bucket incompleto o fonte non disponibile' });
+      }
+      prior = bar;
+    }
   }
   return lines.join('\r\n') + '\r\n';
 }

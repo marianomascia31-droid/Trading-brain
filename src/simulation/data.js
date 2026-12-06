@@ -112,17 +112,21 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   return { instrument, series, warnings, exclusions, source: 'CSV' };
 }
 
-export async function fetchHistory(adapter, instrument, framesNeeded, { start, end, now = Date.now, signal, onProgress }) {
-  const series = {}, warnings = [], exclusions = [];
-  let stopped = false;
+export async function fetchHistory(adapter, instrument, framesNeeded, { start, end, now = Date.now, signal, onProgress, warmupFrom = {}, onQuota }) {
+  const series = {}, warnings = [], exclusions = [], acquisition = {};
+  let stopped = null;
   for (const frame of framesNeeded) {
     if (signal?.aborted) throw new Error('Acquisizione annullata');
-    if (stopped) break;
+    if (stopped) {
+      acquisition[frame] = { issue: 'Non richiesto: ' + stopped, complete: false };
+      warnings.push(frame + ': ' + acquisition[frame].issue);
+      continue;
+    }
     const bars = new Map(), excluded = new Map();
     const warmup = Math.ceil(300 * simulationFrameSize(frame) / DAY * 1.6) * DAY + 4 * DAY;
-    const from = start - warmup;
+    const from = warmupFrom[frame] ?? start - warmup;
     let before = Math.min(end, now() + 1000);
-    let reached = false;
+    let reached = false, issue = null;
     for (let page = 0; page < 4; page++) {
       if (signal?.aborted) throw new Error('Acquisizione annullata');
       onProgress?.(frame, page + 1);
@@ -144,7 +148,7 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
           }
           throw new Error('Righe storiche native non valide');
         }
-        if (batch.validation?.displayOnly) warnings.push(frame + ': barre fuori sessione escluse (pagina ' + (page + 1) + ')');
+        if (batch.validation?.displayOnly) warnings.push(frame + ': barre incompatibili escluse (pagina ' + (page + 1) + ')');
         const additions = [];
         for (const bar of batch.bars) {
           const prior = bars.get(bar.t);
@@ -164,8 +168,13 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
         before = oldest;
       } catch (error) {
         if (signal?.aborted) throw new Error('Acquisizione annullata');
+        if (error.kind === 'budget' && await onQuota?.(error, frame)) {
+          page--;
+          continue;
+        }
         warnings.push(frame + ': ' + error.message);
-        stopped = error.kind === 'budget' || error.status === 429;
+        issue = error.message;
+        if (error.kind === 'budget' || error.status === 429) stopped = issue;
         break;
       } finally {
         clearTimeout(timeout);
@@ -174,7 +183,8 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
     }
     exclusions.push(...excluded.values());
     series[frame] = [...bars.values()].sort((a, b) => a.t - b.t);
+    acquisition[frame] = { from, complete: reached, issue };
     if (!reached) warnings.push(frame + ': la finestra richiesta può essere incompleta');
   }
-  return { instrument, series, warnings, exclusions, source: 'Twelve Data storico · disponibilità modellata' };
+  return { instrument, series, warnings, exclusions, acquisition, source: 'Twelve Data storico · disponibilità modellata' };
 }
