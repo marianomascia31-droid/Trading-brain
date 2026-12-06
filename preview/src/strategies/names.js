@@ -7,7 +7,8 @@ const names = {
   range: ['Range Edge', 'Range Trading'],
   'compression-breakout': ['Volatility Release', 'Compression Breakout'],
   'structure-flow': ['Structure Flow'],
-  'opening-pulse': ['Opening Pulse']
+  'opening-pulse': ['Opening Pulse'],
+  'institutional-fusion': ['Institutional Fusion']
 };
 const labels = new Map(Object.entries(names).flatMap(([id, [label, old]]) =>
   [[id, label], ...(old ? [[old, label]] : [])]));

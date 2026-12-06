@@ -9,7 +9,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.9 RC</title>
+<title>Trading Brain V3.10</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -144,9 +144,11 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 [data-chart-nav] button{min-height:36px;flex-shrink:0}
 [data-chart-cursor]{color:var(--mu);display:block;padding:0 6px;font-size:12px;min-height:0}
 [data-chart-cursor]:not(:empty){min-height:18px}
-#profile-settings,#key-settings{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;max-width:90vw}
-#profile-settings label,#key-settings label{display:grid;margin:10px 0}
+#profile-settings,#key-settings,#fusion-settings{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;max-width:90vw}
+#profile-settings label,#key-settings label,#fusion-settings label{display:grid;margin:10px 0}
 #profile-settings :is(select,button),#key-settings :is(input,button){min-height:40px}
+#fusion-settings{max-height:85dvh;overflow:auto}
+#fusion-details{max-height:22dvh;overflow:auto;padding:0 6px}
 </style>
 </head>
 <body>
@@ -171,8 +173,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="decision-bar">
-  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum</option><option value="experimental">Multi-strategia sperimentale</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
+  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum</option><option value="experimental">Multi-strategia sperimentale</option><option value="institutional-fusion">Institutional Fusion</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
   <button id="risk-button" hidden>Strategie</button>
+  <button id="fusion-button" hidden>Fusion</button>
   <button id="paper-capital-button">Capitale paper</button>
   <button id="profile-button">Profilo</button>
   <button id="app-update" hidden>Aggiorna app</button>
@@ -181,6 +184,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
   <p id="ticket-reason"></p>
   <div id="ticket-details" hidden></div>
+  <details id="fusion-info" hidden><summary>Institutional Fusion</summary><div id="fusion-details"></div></details>
 </section>
 <div id="workspace-surface">
 <div id="panel-strip">
@@ -269,6 +273,43 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   </form>
 </dialog>
 </div>
+<dialog id="fusion-settings" aria-labelledby="fusion-title">
+  <form id="fusion-form">
+    <h2 id="fusion-title">Institutional Fusion</h2>
+    <label>Modalità <select name="mode"><option value="structure">Structure</option><option value="macro">Macro · osservativa</option><option value="adaptive">Adaptive · sperimentale</option></select></label>
+    <label><input type="checkbox" name="multi"> Includi nel decisore multi-strategia</label>
+    <fieldset id="fusion-setups"><legend>Setup Fusion attivi</legend></fieldset>
+    <label><input type="checkbox" name="calendar"> Blocca gli ingressi se il calendario non è disponibile</label>
+    <label>Calendario documentato (JSON) <input name="calendarFile" type="file" accept=".json,application/json"></label>
+    <label><input type="checkbox" name="removeCalendar"> Rimuovi calendario memorizzato</label>
+    <label>Minuti di esclusione prima dell’evento <input name="macroBefore" type="number" min="0"></label>
+    <label>Minuti di esclusione dopo l’evento <input name="macroAfter" type="number" min="0"></label>
+    <label><input type="checkbox" name="adaptive"> Applica riduzione adattiva del rischio</label>
+    <label>Profilo simulazione <select name="preset"><option value="custom">Personalizzato</option><option value="challenge">Prop Firm Challenge</option><option value="funded">Funded</option></select></label>
+    <label>Spread massimo in tick (0 = disattivato) <input name="maxSpread" type="number" min="0" step="any"></label>
+    <details><summary>Parametri adattivi</summary>
+      <label>Soglia drawdown (frazione) <input name="drawdownAt" type="number" step="any"></label>
+      <label>Moltiplicatore personalizzato · volatilità <input name="abnormal" type="number" step="any"></label>
+      <label>Moltiplicatore personalizzato · drawdown <input name="drawdown" type="number" step="any"></label>
+      <label>Moltiplicatore personalizzato · controtrend <input name="countertrend" type="number" step="any"></label>
+    </details>
+    <label><input type="checkbox" name="partials"> Uscite parziali per nuovi fill paper</label>
+    <label>Distanze TP come frazioni del target <input name="targetFractions" placeholder="0.5,1"></label>
+    <label>Quote di lotto per TP <input name="lotFractions" placeholder="0.5,0.5"></label>
+    <label><input type="checkbox" name="breakEven"> Breakeven stimato dopo un parziale</label>
+    <label>Trailing ATR (0 = spento) <input name="trailingATR" type="number" min="0" max="10" step="any"></label>
+    <label><input type="checkbox" name="trailingStructure"> Trailing sugli swing confermati</label>
+    <label>Riduzione con volatilità anomala (frazione, 0 = spenta) <input name="reduceOnAbnormal" type="number" min="0" max="0.99" step="any"></label>
+    <details><summary>Parametri Price Action</summary>
+      <label>Tolleranza massimi/minimi uguali (ATR) <input name="equalATR" type="number" min="0.01" step="any"></label>
+      <label>Gap minimo (ATR) <input name="gapATR" type="number" min="0.01" step="any"></label>
+      <label>Corpo minimo di displacement (ATR) <input name="displacementATR" type="number" min="0.01" step="any"></label>
+      <label>Durata delle zone (candele) <input name="zoneLifetime" type="number" min="2" max="200"></label>
+    </details>
+    <button>Salva</button> <button type="button" id="fusion-close">Chiudi</button>
+    <p id="fusion-feedback" role="status"></p>
+  </form>
+</dialog>
 <dialog id="profile-settings" aria-labelledby="profile-title">
   <form id="profile-form">
     <h2 id="profile-title">Profilo operativo</h2>
@@ -411,6 +452,26 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Stop/ATR massimo <input name="maxStopATR" type="number" value="2" step="any"></label>
         <label>Spread/stop massimo (%) <input name="maxSpreadPercent" type="number" value="10" step="any"></label>
         <label>Latenza aggiuntiva (min) <input name="latencyMinutes" type="number" value="0" step="any"></label>
+      </div>
+    </details>
+    <details>
+      <summary>Institutional Fusion e uscite parziali</summary>
+      <fieldset id="sim-fusion-setups"><legend>Setup Fusion nella simulazione</legend></fieldset>
+      <div class="sim-options">
+        <label>Calendario per replay e backtest (JSON) <input name="simCalendar" type="file" accept=".json,application/json"></label>
+        <label><span><input type="checkbox" name="simRequireCalendar"> Blocca Fusion senza calendario</span></label>
+        <label>Minuti prima della pubblicazione <input name="simMacroBefore" value="15" type="number" min="0"></label>
+        <label>Minuti dopo la pubblicazione <input name="simMacroAfter" value="15" type="number" min="0"></label>
+        <label>Modalità Fusion <select name="fusionMode"><option value="structure">Structure</option><option value="macro">Macro</option><option value="adaptive">Adaptive</option></select></label>
+        <label><span><input type="checkbox" name="fusionMulti"> Includi Fusion nella multi-strategia</span></label>
+        <label><span><input type="checkbox" name="simPartials"> Abilita parziali con capitale avanzato</span></label>
+        <label>Distanze TP <input name="simTargets" value="0.5,1"></label>
+        <label>Quote di lotto <input name="simFractions" value="0.5,0.5"></label>
+        <label><span><input type="checkbox" name="simBreakeven" checked> Breakeven stimato</span></label>
+        <label>Trailing ATR (0 = spento) <input name="simProfitTrail" value="0" type="number" min="0" max="10" step="any"></label>
+        <label><span><input type="checkbox" name="simStructuralTrail"> Trailing swing</span></label>
+        <label>Riduzione in volatilità anomala <input name="simReduction" value="0" type="number" min="0" max="0.99" step="any"></label>
+        <label>Riduzione rischio <select name="simAdaptive"><option value="">Disattivata</option><option value="challenge">Prop Firm Challenge</option><option value="funded">Funded</option><option value="custom">Personalizzato</option></select></label>
       </div>
     </details>
     <details id="sim-validation" hidden>

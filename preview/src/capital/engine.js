@@ -78,6 +78,8 @@ export function sizeCapitalPosition(position, settings, free, balance, quote = {
   const broker = settings.brokers[position.instrument];
   if (!broker) return { reason: 'Specifiche broker assenti per ' + position.instrument };
   const spec = { ...broker, spreadTicks: quote.spreadTicks ?? broker.spreadTicks, quoteToEur: quote.quoteToEur ?? broker.quoteToEur };
+  const spreadLimit = position.setup?.maxSpreadTicks ?? 0;
+  if (spreadLimit > 0 && spec.spreadTicks > spreadLimit) return { reason: 'Spread al fill oltre il massimo configurato' };
   const entry = position.entry?.price, stop = position.stop, side = position.direction;
   if (![1, -1].includes(side) || !finite(entry, 1e-12) || !finite(stop, 1e-12) || side * (entry - stop) <= 0) {
     return { reason: 'Stop o prezzo d’ingresso non valido' };
@@ -89,11 +91,13 @@ export function sizeCapitalPosition(position, settings, free, balance, quote = {
   const marginPerLot = notional / spec.leverage;
   const lossPerLot = side * (entryPrice - stopPrice) * pointEur + spec.commissionPerLot * 2;
   const marginLots = free / (marginPerLot + spec.commissionPerLot);
-  const budget = settings.mode === 'lots' ? null : capitalBudget(balance, settings);
+  const factor = position.setup?.riskFactor ?? 1;
+  if (!finite(factor, Number.MIN_VALUE, 1)) return { reason: 'Riduzione del rischio non valida' };
+  const budget = settings.mode === 'lots' ? null : capitalBudget(balance, settings) * factor;
   if (!(entryPrice > 0 && stopPrice > 0 && lossPerLot > 0 && Number.isFinite(lossPerLot) && marginPerLot > 0)) {
     return { reason: 'Prezzi arrotondati o rischio per lotto non validi' };
   }
-  const cap = settings.mode === 'lots' ? settings.fixedLots : Math.min(marginLots, budget / lossPerLot);
+  const cap = settings.mode === 'lots' ? settings.fixedLots * factor : Math.min(marginLots, budget / lossPerLot);
   if (!(cap + 1e-12 >= spec.minLot)) return {
     reason: marginLots < spec.minLot ? 'Margine insufficiente per il lotto minimo' : 'Rischio disponibile sotto il lotto minimo'
   };
@@ -159,15 +163,46 @@ export function markCapital(book, id, price, at, quote, observedAt = at) {
   }
 }
 
+const splitTrade = (trade, lots) => {
+  const ratio = lots / trade.lots;
+  return { ...trade, lots, size: trade.size * ratio, margin: trade.margin * ratio,
+    notional: trade.notional * ratio, initialRisk: trade.initialRisk * ratio };
+};
+
+export function settleCapitalPartial(book, id, fill, quote = {}) {
+  const trade = book.open[id];
+  if (!trade || !(fill.lots > 0) || fill.lots >= trade.lots || trade.partials?.some(row => row.id === fill.id)) return null;
+  const { minLot, lotStep } = trade.spec;
+  const validLot = value => value >= minLot - 1e-8 &&
+    Math.abs((value - minLot) / lotStep - Math.round((value - minLot) / lotStep)) < 1e-7;
+  if (!validLot(fill.lots) || !validLot(trade.lots - fill.lots) || !finite(fill.price, Number.MIN_VALUE) ||
+      !Number.isFinite(fill.at) || fill.at < trade.entryAt || !Number.isFinite(fill.observedAt) || fill.observedAt < fill.at) return null;
+  trade.original ??= { lots: trade.lots, size: trade.size, margin: trade.margin, notional: trade.notional, initialRisk: trade.initialRisk };
+  const closed = { ...fill, ...valueCapitalTrade(splitTrade(trade, fill.lots), fill.price, fill.at, quote) };
+  const remaining = splitTrade(trade, Number((trade.lots - fill.lots).toFixed(12)));
+  remaining.partials = [...(trade.partials ?? []), closed];
+  remaining.markNet = valueCapitalTrade(remaining, fill.price, fill.at, quote).net;
+  book.open[id] = remaining;
+  book.balance += closed.net;
+  book.peakBalance = Math.max(book.peakBalance ?? book.initial, book.balance);
+  recordDailyClose(observeDay(book, fill.observedAt), closed.net);
+  return closed;
+}
+
 export function settleCapital(book, position, bar, observedAt) {
   const trade = book.open[position.id];
   if (!trade) return null;
   const { markNet: ignored, ...details } = trade;
-  const closed = { ...details, ...valueCapitalTrade(trade, position.exit.price, position.exit.at ?? bar.end, bar),
-    reason: position.exit.reason, observedAt };
+  const exit = valueCapitalTrade(trade, position.exit.price, position.exit.at ?? bar.end, bar);
+  const closed = { ...details, ...trade.original, ...exit, reason: position.exit.reason, observedAt };
+  for (const partial of trade.partials ?? []) {
+    for (const field of ['fees', 'overnight', 'friction', 'gross', 'net']) closed[field] += partial[field];
+  }
+  closed.r = closed.net / closed.initialRisk;
   delete book.open[position.id];
-  book.balance += closed.net;
+  book.balance += exit.net;
+  book.peakBalance = Math.max(book.peakBalance ?? book.initial, book.balance);
   book.trades.push(closed);
-  recordDailyClose(observeDay(book, observedAt), closed.net);
+  recordDailyClose(observeDay(book, observedAt), exit.net);
   return closed;
 }

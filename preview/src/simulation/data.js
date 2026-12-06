@@ -9,7 +9,7 @@ const DAY = 1440 * MINUTE;
 export const VARIANTS = ['baseline', 'trend', 'pullback', 'breakout', 'reversal', 'range', 'compression-breakout']
   .map(id => [id, strategyLabel(id)]).concat([['multi', 'Multi-strategia']]);
 
-export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
+export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS, ['institutional-fusion', 'Institutional Fusion'], ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
   .map(([id, label]) => [id, variantLabel(id, label)]);
 export const simulationFrameSize = frame => frame === 'M1' ? MINUTE : frames[frame].ms;
 

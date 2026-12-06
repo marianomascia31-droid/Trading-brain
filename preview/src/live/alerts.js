@@ -3,7 +3,7 @@ import { dayKey } from '../capital/daily.js';
 
 export const ALERT_TYPES = {
   buy: 'BUY confermato', sell: 'SELL confermato', close: 'CLOSE', stop: 'Stop loss',
-  target: 'Take profit', forming: 'Setup in formazione', invalidated: 'Invalidazione',
+  target: 'Take profit', macro: 'Evento macro imminente', forming: 'Setup in formazione', invalidated: 'Invalidazione',
   goal: 'Obiettivo giornaliero raggiunto', loss: 'Limite di perdita raggiunto', feed: 'Feed obsoleto o non disponibile'
 };
 

@@ -1,0 +1,137 @@
+import { capitalStatus, sizeCapitalPosition } from '../capital/engine.js';
+import { dailyBlock, dayKey } from '../capital/daily.js';
+import { assessAllocation, paperAllocationSettings } from '../live/risk-guard.js';
+import { hasGap } from '../market.js';
+import { structuralRisk, riskSettings } from '../strategies/risk.js';
+import { createInstitutionalContext, observeInstitutional } from './price-action.js';
+import { createSetupBook, advanceSetups, enabledFusionSetups, SETUPS, SETUP_VERSION } from './setups.js';
+import { adaptiveSettings, riskAdjustment } from './adaptive-risk.js';
+import { macroAssessment } from './inputs.js';
+
+export const FUSION = 'institutional-fusion';
+export const FUSION_VERSION = 'institutional-fusion/1.0-experimental';
+export const FUSION_MODES = Object.freeze({ structure: 'Structure', macro: 'Macro', adaptive: 'Adaptive' });
+export function createFusion() {
+  return { analysis: createInstitutionalContext(), setups: createSetupBook(), confirmed: [] };
+}
+export function observeFusion(state, instrument, known, at, seriesContext, setupSettings) {
+  const names = seriesContext?.session?.named ?? [];
+  const levels = names.flatMap(({ id, latestCompleted }) => latestCompleted ? [
+    { id: id + '|high|' + latestCompleted.end, side: 1, price: latestCompleted.high, observedAt: latestCompleted.end },
+    { id: id + '|low|' + latestCompleted.end, side: -1, price: latestCompleted.low, observedAt: latestCompleted.end }
+  ] : []);
+  for (const row of known) {
+    const old = state.analysis.bars.at(-1);
+    if (old && row.t <= old.t || row.end > at || (row.availableAt ?? row.end) > at) continue;
+    const gap = Boolean(old && hasGap(instrument, old.end, row.t));
+    if (gap) state.setups.pending = {};
+    // Current session extrema must not be retroactively injected into old bars.
+    const eligible = levels.filter(level => level.observedAt < row.t);
+    const observation = observeInstitutional(state.analysis, row, at, { gap, sessionLevels: eligible });
+    if (observation) state.confirmed = advanceSetups(state.setups, observation, state.analysis.bars, setupSettings);
+  }
+  return state;
+}
+export function evaluateFusion(state, snapshot, { mode = 'structure', at, settings, adaptive, macro, macroRules,
+  spreadTicks, tickSize, account, guard, requireAccount = false, enabledSetups } = {}) {
+  const stages = [], pass = (level, reason) => stages.push({ level, status: 'passed', reason });
+  const result = (type, reason, setup) => ({ state: type, reason, setup, stages, mode, version: FUSION_VERSION,
+    ...(type === 'forming' && setup ? { candidates: [setup] } : {}),
+    strategies: [{ id: FUSION, name: 'Institutional Fusion', status: type === 'confirmed' ? 'selected' :
+      type === 'forming' ? 'forming' : 'excluded', reason, score: setup?.score ?? null, compatible: stages[0]?.status === 'passed' }] });
+  const deny = (level, reason, state = 'noTrade', setup) => {
+    stages.push({ level, status: 'blocked', reason });
+    return result(state, reason, setup);
+  };
+  if (!Object.hasOwn(FUSION_MODES, mode)) throw new RangeError('Modalità Institutional Fusion non valida');
+  const calendar = macroAssessment(macro, at, macroRules);
+  if (mode === 'macro') return deny(1, calendar.available ? calendar.reason + ' · modalità osservativa' : calendar.reason);
+  const frame = snapshot?.roles.trigger ?? snapshot?.roles.setup, trigger = snapshot?.frames[frame];
+  const guide = snapshot?.frames[snapshot?.roles.structure]?.context;
+  if (!trigger?.context || !guide || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at || snapshot.confluence.missing.length ||
+      trigger.data.status !== 'ready' || snapshot.confluence.majorConflict) return deny(1, 'Contesto multi-timeframe insufficiente o in conflitto');
+  if (calendar.blocked) return deny(1, calendar.reason);
+  pass(1, 'Guida e trigger confermati · ' + guide.regime);
+  const enabled = enabledFusionSetups(enabledSetups);
+  if (!enabled.size) return deny(2, 'Tutti i setup Fusion sono disattivati');
+  const fx = state?.analysis.latest;
+  if (!fx || fx.observedAt > at || fx.bar.end !== trigger.data.lastCloseAt || !(fx.atr > 0)) return deny(2, 'Struttura osservabile insufficiente');
+  const confirmed = state.confirmed.filter(item => enabled.has(item.key) && item.state === 'confirmed' && item.confirmedAt === fx.bar.end &&
+    SETUPS[item.key].regimes.some(regime => [guide.regime, trigger.context.regime].includes(regime)));
+  const makeSetup = item => ({
+    strategyId: FUSION, name: 'Institutional Fusion', strategyVersion: FUSION_VERSION, decisionVersion: SETUP_VERSION,
+    setupId: item.key, setupName: SETUPS[item.key].name, frame, direction: item.side, reference: fx.bar.c,
+    anchor: item.anchor, atr: fx.atr, observedAt: at, candleCloseAt: fx.bar.end, profile: snapshot.profile,
+    roles: { ...snapshot.roles }, regime: guide.regime, trigger: SETUPS[item.key].trigger, invalidation: 'Close oltre l’ancora, scadenza o invalidazione della zona',
+    evidence: { satisfied: [SETUPS[item.key].required], missing: [SETUPS[item.key].trigger], level: item.side > 0 ? item.high : item.low }
+  });
+  if (!confirmed.length) {
+    const waiting = Object.values(state.setups.pending).find(item => enabled.has(item.key));
+    const invalidated = state.confirmed.find(item => enabled.has(item.key) && item.state === 'invalidated');
+    return invalidated ? deny(2, invalidated.reason, 'invalidated', makeSetup(invalidated)) :
+      waiting ? deny(2, SETUPS[waiting.key].trigger, 'forming', makeSetup(waiting)) : deny(2, 'Nessun setup compatibile confermato');
+  }
+  if (new Set(confirmed.map(item => item.side)).size > 1) return deny(2, 'Setup confermati in conflitto');
+  pass(2, confirmed.map(item => SETUPS[item.key].name).join(', '));
+  const options = riskSettings(settings);
+  const usable = [], ratings = [];
+  for (const item of confirmed) {
+    const setup = makeSetup(item);
+    const risk = structuralRisk({ direction: item.side, reference: setup.reference, anchor: setup.anchor, atr: fx.atr,
+      targets: [...snapshot.levels.map(row => row.price), ...fx.sessionLevels.map(row => row.price)],
+      settings: options });
+    if (!risk) { ratings.push({ setup: setup.setupName, missing: 'Stop, target o R/R strutturale insufficienti' }); continue; }
+    const momentum = trigger.context.momentum.direction === (item.side > 0 ? 'up' : 'down') && !trigger.context.momentum.weakening;
+    const cost = Number.isFinite(spreadTicks) && tickSize > 0 && spreadTicks * tickSize / Math.abs(setup.reference - risk.stop) <= .1;
+    const contributions = [{ label: 'Setup e regime confermati', points: 70, weight: 70 },
+      { label: 'Momentum coerente', points: momentum ? 15 : 0, weight: 15 },
+      { label: 'Spread entro il 10% dello stop', points: cost ? 15 : 0, weight: 15 }];
+    const score = contributions.reduce((sum, row) => sum + row.points, 0);
+    ratings.push({ setup: setup.setupName, score, contributions,
+      missing: score < options.minimumScore ? 'Soglia tecnica non raggiunta' : null });
+    if (score >= options.minimumScore) usable.push({ ...setup, risk, score, contributions, cost, momentum });
+  }
+  const chosen = usable.sort((a, b) => b.score - a.score || a.setupId.localeCompare(b.setupId))[0];
+  if (!chosen) return { ...deny(3, 'Stop, target, rapporto R/R o score tecnico insufficienti'), ratings };
+  pass(3, 'Score tecnico ' + chosen.score + '/100');
+  if (requireAccount && !account?.enabled) return deny(4, 'Attivare il capitale paper con specifiche broker');
+  if (account && !account.settings?.brokers?.[snapshot.instrument]) return deny(4, 'Specifiche broker assenti');
+  const peak = account?.book ? Math.max(account.book.initial, account.book.peakBalance ?? 0, account.book.balance) : null;
+  const adjustment = riskAdjustment(adaptive, { abnormal: trigger.context.volatility.abnormal,
+    countertrend: ['up','down'].includes(snapshot.direction) && snapshot.direction !== (chosen.direction > 0 ? 'up' : 'down'),
+    drawdown: peak > 0 ? (peak - account.book.balance) / peak : 0, spreadTicks });
+  if (adjustment.denied) return deny(4, adjustment.denied);
+  if (account?.enabled) {
+    const paper = paperAllocationSettings(account.settings, guard), spec = paper.brokers[snapshot.instrument];
+    const blocked = dailyBlock(account.book.days[dayKey(at)], paper.daily);
+    if (blocked) return deny(4, blocked);
+    const funds = capitalStatus(account.book, spec);
+    const testPosition = { ...chosen, instrument: snapshot.instrument, entry: { at, price: chosen.reference },
+      stop: chosen.risk.stop, setup: { ...chosen, riskFactor: adjustment.multiplier } };
+    const plan = sizeCapitalPosition(testPosition, paper, funds.free, funds.balance,
+      Number.isFinite(spreadTicks) ? { spreadTicks } : {});
+    const reason = plan.reason ?? assessAllocation(account.book, plan.trade, guard, at);
+    if (reason) return deny(4, reason);
+  }
+  pass(4, adjustment.reasons.length ? 'Riduzione del rischio: ' + adjustment.reasons.join(', ') : 'Verifica effettiva di lotto e margine al fill');
+  const guardRules = adaptiveSettings(adaptive);
+  chosen.maxSpreadTicks = guardRules.enabled ? guardRules.maxSpreadTicks : 0;
+  chosen.riskFactor = adjustment.multiplier;
+  chosen.evidence.missing = [];
+  chosen.reason = chosen.setupName + ' · ' + SETUPS[chosen.setupId].trigger;
+  return result('confirmed', chosen.reason, chosen);
+}
+
+export function mergeFusion(decision, fusion) {
+  if (!fusion || fusion.state !== 'confirmed') return fusion ?
+    { ...decision, strategies: [...(decision.strategies ?? []), ...fusion.strategies], fusion } : decision;
+  const pooled = [...(decision.strategies ?? []), ...fusion.strategies];
+  if (decision.state === 'confirmed' && decision.setup.direction !== fusion.setup.direction) return {
+    ...decision, state: 'noTrade', setup: undefined, reason: 'Conflitto tra Institutional Fusion e le strategie precedenti',
+    fusion, strategies: pooled.map(row => row.status !== 'selected' ? row :
+      { ...row, status: 'excluded', reason: 'Conflitto tra direzioni confermate' })
+  };
+  const winner = decision.state === 'confirmed' && decision.setup.score >= fusion.setup.score ? decision : fusion;
+  return { ...winner, fusion, strategies: pooled.map(row => row.status !== 'selected' || row.id === winner.setup.strategyId ? row :
+    { ...row, status: 'excluded', reason: 'Precedenza al setup ' + winner.setup.name }) };
+}

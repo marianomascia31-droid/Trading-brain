@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.9.0-rc.1';
+const BUILD_VERSION = '3.10.0';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
@@ -17,6 +17,14 @@ const ASSETS = [
   './src/engine.js',
   './src/feed.js',
   './src/indicators.js',
+  './src/institutional/adaptive-risk.js',
+  './src/institutional/decision.js',
+  './src/institutional/inputs.js',
+  './src/institutional/model-contract.js',
+  './src/institutional/price-action.js',
+  './src/institutional/profit.js',
+  './src/institutional/setup-controls.js',
+  './src/institutional/setups.js',
   './src/intelligence/context.js',
   './src/intelligence/integration.js',
   './src/intelligence/levels.js',

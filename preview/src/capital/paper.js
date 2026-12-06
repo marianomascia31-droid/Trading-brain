@@ -1,4 +1,6 @@
-import { allocateCapital, capitalSettings, createCapitalBook, markCapital, settleCapital } from './engine.js';
+import { prepareProfit, profitBar } from '../institutional/profit.js';
+import { atr } from '../indicators.js';
+import { allocateCapital, capitalSettings, createCapitalBook, markCapital, settleCapital, settleCapitalPartial } from './engine.js';
 import { observeDay } from './daily.js';
 import { recordEntry, signalDiagnostics, trackExcursion, tradeDiagnostics } from './diagnostics.js';
 import { seriesKey } from '../market.js';
@@ -38,9 +40,22 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
           recordEntry(snapshot, bar, instrument, frame, root.series[seriesKey(instrument.id, frame)]?.history ?? []);
         }
         const { lots, margin, entryPrice, initialRisk } = result.trade;
+        const profit = prepareProfit(position, result.trade, root.fusionOptions?.profit);
+        if (profit) position.profit = profit;
         position.capitalPlan = { lots, margin, entryPrice, initialRisk };
       } else position.capitalReason = result.reason;
       // The technical position still follows the original signal lifecycle.
+    },
+    manageProfit(position, bar, observedAt, { evaluateExit, decisionDelay, reliable: healthy }) {
+      const trade = paper.book.open[position.id];
+      if (!trade) return evaluateExit();
+      const last = context?.();
+      const swing = (position.direction > 0 ? last?.structure?.internal.low : last?.structure?.internal.high)?.price;
+      const bars = root.series[seriesKey(position.instrument, position.frame)]?.history.slice(-300) ?? [];
+      const result = profitBar(position, trade, bar, observedAt, { delay: decisionDelay, confirmedATR: atr(bars).at(-1),
+        swing: last?.lastBar?.end <= bar.end ? swing : null, abnormal: last?.lastBar?.end === bar.end && last.volatility.abnormal, reliable: healthy, exit: evaluateExit });
+      for (const fill of result.fills) settleCapitalPartial(paper.book, position.id, fill, bar);
+      return result.exit;
     },
     onPositionMark(position, bar, observedAt) {
       if (position.capitalDiagnostic) trackExcursion(position.capitalDiagnostic, position, bar);
