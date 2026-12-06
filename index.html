@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.10.1</title>
+<title>Trading Brain V3.10.2</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -104,6 +104,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #sim-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px;margin:8px 0}
 #sim-stats div{padding:5px;background:var(--gr);border-radius:6px}
 #sim-stats p{grid-column:1/-1;margin:0;color:var(--mu)}
+#sim-quick-fusion,#sim-export-zip{border-color:var(--cl);margin:8px 0}
+#sim-manual,#sim-preflight{min-width:0;margin:8px 0}
+#sim-config-summary p{margin:6px 0;overflow-wrap:anywhere}
 #sim-comparison{overflow-x:auto;margin:8px 0}
 #sim-comparison table{border-collapse:collapse;font-size:13px;width:100%}
 #sim-comparison td,#sim-comparison th{padding:6px;border-bottom:1px solid var(--bd);text-align:left}
@@ -398,6 +401,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 <section id="simulation" hidden aria-label="Simulazione storica">
   <p id="sim-live-status" role="status"></p>
   <form id="simulation-form">
+    <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion</button>
+    <details id="sim-manual" open>
+      <summary>Impostazioni manuali</summary>
     <label>Strumento <select name="instrument"></select></label>
     <label>Timeframe del trigger <select name="frame"></select></label>
     <label>Profilo <select name="profile"><option value="scalping">Scalping</option><option value="intraday">Intraday</option></select></label>
@@ -488,8 +494,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Durata finestra walk-forward (giorni) <input name="testDays" type="number" value="30"></label>
       </div>
     </details>
-    <fieldset id="sim-preflight"><legend>Configurazione effettiva</legend><div id="sim-config-summary"></div></fieldset>
     <label id="sim-reuse-label"><span><input name="reuseHistory" type="checkbox" checked> Riusa lo storico acquisito in questa pagina</span></label>
+    </details>
+    <fieldset id="sim-preflight" tabindex="-1"><legend>Configurazione effettiva</legend><div id="sim-config-summary"></div></fieldset>
     <button id="sim-start">Prepara replay</button>
     <button id="sim-cancel" type="button" hidden>Annulla</button>
   </form>
@@ -510,6 +517,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 <output data-chart-cursor aria-label="Candela osservata"></output>
 <div id="replay-chart"><canvas id="replay-canvas" tabindex="0" aria-label="Grafico del replay"></canvas></div>
     </div>
+    <button id="sim-export-zip" type="button" hidden>Scarica tutti i risultati</button>
     <div id="sim-comparison"></div>
     <div id="sim-entry-analysis"></div>
     <div id="sim-validation-results"></div>
@@ -518,11 +526,14 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <canvas id="sim-equity" aria-label="Curva del capitale simulato"></canvas>
     <div id="sim-stats"></div>
     <ul id="sim-groups"></ul>
-    <button id="sim-export">CSV operazioni</button>
-    <button id="sim-export-summary">CSV riepilogo</button>
-    <button id="sim-export-daily" type="button">CSV giornaliero</button>
-    <button id="sim-export-funnel" type="button">CSV funnel diagnostico</button>
-    <button id="sim-export-history" type="button" hidden>Esporta storico OHLC</button>
+    <details>
+      <summary>Scarica CSV singoli</summary>
+      <button id="sim-export">CSV operazioni</button>
+      <button id="sim-export-summary">CSV riepilogo</button>
+      <button id="sim-export-daily" type="button">CSV giornaliero</button>
+      <button id="sim-export-funnel" type="button">CSV funnel diagnostico</button>
+      <button id="sim-export-history" type="button" hidden>Esporta storico OHLC</button>
+    </details>
     <h2 id="sim-trades-title">Ultime operazioni</h2>
     <ol id="sim-trades"></ol>
   </div>

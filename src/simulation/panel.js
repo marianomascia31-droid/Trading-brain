@@ -1,3 +1,5 @@
+import { createBacktestZip, dailyCsv, summaryCsv } from './exports.js';
+import { QUICK_FUSION, quickFusionCapital } from './presets.js';
 import { createSetupControls } from '../institutional/setup-controls.js';
 import { importCalendar } from '../institutional/inputs.js';
 import { adaptiveSettings } from '../institutional/adaptive-risk.js';
@@ -35,24 +37,16 @@ const element = (tag, text) => {
 };
 const dateValue = time => new Date(time).toISOString().slice(0, 10);
 
-function download(name, body) {
-  const url = URL.createObjectURL(new Blob(['\uFEFF', body], { type: 'text/csv;charset=utf-8' }));
+function saveFile(name, blob) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = name;
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
-function summaryCsv(results) {
-  const cols = ['initial', 'final', 'profit', 'returnPercent', 'winRate', 'profitFactor', 'maxDrawdown',
-    'maxDrawdownPercent', 'expectancy', 'count', 'maxWins', 'maxLosses', 'meanR', 'openPositions', 'insufficient'];
-  return ['variant,analysisOnly,capitalProfile,labScenario,currency,instrument,frame,processed,decisionChecks,gaps,capitalModel,threshold,fusionSetups,signals,entries,cancelled,unfilled,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
-    ...results.map(result => [result.variant, Boolean(result.analysisOnly), result.capitalProfile, result.labLabel, result.currency ?? 'USD', result.instrument, result.frame,
-      result.processed, result.decisionChecks, result.gaps, result.capitalModel, result.threshold, result.fusion?.enabled?.join('|'),
-      result.executions?.signals, result.executions?.entries, result.executions?.cancelled, result.executions?.unfilled, result.peakMargin, result.denied, result.daily?.targetRate,
-      result.daily?.lossRate, result.research?.probability, result.research?.scenarios?.reduced.probability,
-      result.research?.scenarios?.zero.probability, result.analysis?.withoutBest, result.analysis?.topFiveShare,
-      ...cols.map(key => result.analysisOnly ? null : result.stats[key])].map(quote).join(','))].join('\r\n') + '\r\n';
+function download(name, body) {
+  saveFile(name, new Blob(['\uFEFF', body], { type: 'text/csv;charset=utf-8' }));
 }
 function drawEquity(canvas, points) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -140,6 +134,18 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     $('sim-reuse-label').hidden = inputs.source.value !== 'twelve';
     const target = $('sim-config-summary');
     target.replaceChildren();
+    if (mode === 'backtest') {
+      const selection = name => inputs[name].selectedOptions[0]?.textContent ?? '';
+      const day = value => value ? value.split('-').reverse().join('/') : '—';
+      summaryLine(inputs.instrument.value + ' · ' + inputs.frame.value + ' · ' + selection('profile') + ' · ' +
+        selection('source') + ' · ' + day(inputs.start.value) + '–' + day(inputs.end.value) + ' (UTC)', target);
+      const fullFusion = inputs.lab.value === 'fusion';
+      const fusion = fullFusion || inputs.variant.value.startsWith(QUICK_FUSION.variant);
+      const strategy = fullFusion ? selection('lab') : selection('variant');
+      const count = inputs.variant.value === QUICK_FUSION.variant || fullFusion ? ' · ' + fusionSetups.read().length + '/6 setup attivi nella Fusion completa' : '';
+      summaryLine(strategy + (fusion ? ' · ' + selection('fusionMode') + count : '') +
+        (study ? '' : ' · soglia ' + inputs.threshold.value), target);
+    }
     if (study) { summaryLine('Studio osservativo senza conto simulato.', target); return; }
     try {
       if (!advanced) {
@@ -153,16 +159,18 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         }
         return;
       }
+      summaryLine('Ipotesi di simulazione. Specifiche broker da verificare.', target);
       const c = capitalFields.read(inputs.instrument.value);
       const spec = c.brokers[inputs.instrument.value];
+      const decimal = value => value.toLocaleString('it-IT', { maximumFractionDigits: 12 });
       const percent = c.profiles[c.profile] + '% (' + PROFILES[c.profile].name + ')';
       const size = c.mode === 'cash' ? c.cashRisk + ' €' : c.mode === 'lots' ? c.fixedLots + ' lotti' :
         percent + (c.mode === 'auto' && c.cashRisk ? ' con tetto ' + c.cashRisk + ' €' : '');
       summaryLine('Avanzato · ' + number(c.initial) + ' EUR · ' + SIZING_MODES[c.mode] + ' · ' + size +
         ' · capitalizzazione ' + (c.compound ? 'attiva' : 'disattivata'), target);
       summaryLine(inputs.instrument.value + ' · leva 1:' + spec.leverage + ' · unità/lotto ' + spec.contractSize + ' · min. ' +
-        spec.minLot + ' · incremento ' + spec.lotStep + ' · tick ' + spec.tickSize + ' · valore tick ' + (spec.tickValue || 'calcolato') +
-        ' · cambio di riserva ' + spec.quoteToEur + ' EUR/USD · margine massimo ' + (spec.marginCap ? spec.marginCap + ' €' : 'capitale disponibile'), target);
+        decimal(spec.minLot) + ' · incremento ' + decimal(spec.lotStep) + ' · tick ' + decimal(spec.tickSize) + ' · valore tick ' +
+        (spec.tickValue ? decimal(spec.tickValue) : 'calcolato automaticamente') + ' · cambio di riserva ' + decimal(spec.quoteToEur) + ' EUR/USD · margine massimo ' + (spec.marginCap ? spec.marginCap + ' €' : 'capitale disponibile'), target);
       summaryLine('Spread ' + spec.spreadTicks + ' tick · slippage ' + spec.slippageTicks + ' tick per lato · commissione ' +
         spec.commissionPerLot + ' € per lotto/lato · overnight ' + spec.overnightBps + ' bps. Spread e cambio del CSV prevalgono se presenti.', target);
       summaryLine('Giornata Europe/Rome · obiettivo ' + (c.daily.target ? c.daily.target + ' €' : 'disattivato') +
@@ -194,6 +202,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     worker?.terminate();
     controller = worker = null;
     $('sim-start').disabled = false;
+    $('sim-quick-fusion').disabled = false;
     $('sim-cancel').hidden = true;
   }
   function selectedReport() {
@@ -395,12 +404,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   $('sim-export-daily').onclick = () => {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
     if (!items.length) return;
-    const rows = items.flatMap(item => {
-      const daily = new Map(item.daily?.days.map(day => [day.day, day]) ?? []);
-      return (item.analysis?.days ?? []).map(day => [item.variant, item.capitalProfile, item.currency ?? 'USD',
-        day.day, day.net, daily.get(day.day)?.targetHit, daily.get(day.day)?.lossHit].map(quote).join(','));
-    });
-    download('trading-brain-giornaliero.csv', ['variant,profile,currency,day,net,targetHit,lossHit', ...rows].join('\r\n') + '\r\n');
+    download('trading-brain-giornaliero.csv', dailyCsv(items));
   };
   $('sim-export-summary').onclick = () => {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
@@ -410,19 +414,49 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
     if (items.length) download('trading-brain-funnel.csv', funnelCsv(items));
   };
+  const auditReports = () => validationResult?.runs.flatMap(run => run.windows) ?? [];
+  $('sim-export-zip').onclick = () => {
+    if (!completedHistory || mode !== 'backtest' || !reports.length) return;
+    try {
+      saveFile('trading-brain-risultati.zip', createBacktestZip(reports, completedHistory, auditReports()));
+    } catch (error) {
+      status('Esportazione ZIP non riuscita · ' + error.message);
+    }
+  };
   $('sim-export-history').onclick = () => {
     if (!completedHistory || mode !== 'backtest') return;
     const { dataset, bounds } = completedHistory;
-    const audit = [...reports, ...(validationResult?.runs.flatMap(run => run.windows) ?? [])];
+    const audit = [...reports, ...auditReports()];
     download('trading-brain-storico-ohlc.csv', historyCsv(dataset, bounds, audit));
   };
   inputs.variant.onchange = () => {
     $('sim-opening-settings').hidden = inputs.dailyLimit.disabled = inputs.variant.value !== 'opening-pulse';
     $('sim-study-status').hidden = !isPriceStudy(inputs.variant.value);
   };
+  inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
   inputs.variant.onchange();
   refreshPreflight();
-  inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
+  $('sim-quick-fusion').onclick = () => {
+    if (mode !== 'backtest' || running || worker) return;
+    for (const [name, value] of Object.entries(QUICK_FUSION)) inputs[name].value = value;
+    for (const name of ['atrMargin', 'minimumRR', 'trailingATR', 'latencyMinutes', 'simTargets', 'simFractions',
+      'simProfitTrail', 'simReduction', 'simMacroBefore', 'simMacroAfter', 'paths', 'horizon', 'ruinPercent', 'losses', 'lossMultiple']) {
+      inputs[name].value = inputs[name].defaultValue;
+    }
+    inputs.threshold.value = '80';
+    inputs.compare.checked = inputs.fusionMulti.checked = inputs.simRequireCalendar.checked = false;
+    inputs.simPartials.checked = inputs.simStructuralTrail.checked = false;
+    inputs.simBreakeven.checked = true;
+    inputs.simCalendar.value = inputs.simAdaptive.value = inputs.validation.value = '';
+    $('sim-capital-compare').checked = false;
+    capitalFields.load(quickFusionCapital(), QUICK_FUSION.instrument);
+    fusionSetups.load();
+    inputs.variant.onchange();
+    inputs.source.onchange();
+    $('sim-manual').open = false;
+    refreshPreflight();
+    $('sim-preflight').focus();
+  };
 
   function renderValidation(result) {
     const box = $('sim-validation-results');
@@ -533,6 +567,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         if (variants.every(id => id === 'baseline')) throw new Error('Scegli una variante da confrontare con la Baseline');
       }
     } catch (error) {
+      $('sim-manual').open = true;
       if (advanced) $('sim-advanced-config').open = true;
       status(error.message);
       return;
@@ -551,6 +586,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     chosen = 0;
     pause();
     $('sim-start').disabled = true;
+    $('sim-quick-fusion').disabled = true;
     $('sim-cancel').hidden = false;
     $('sim-output').hidden = true;
     controller = new AbortController();
@@ -609,7 +645,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
             reports = data.results;
             validationResult = data.validation ?? null;
             completedHistory = { dataset, bounds: { start: from, end, frames: framesNeeded } };
-            $('sim-export-history').hidden = false;
+            $('sim-export-history').hidden = $('sim-export-zip').hidden = false;
             $('sim-output').hidden = false;
             const warnings = [...new Set(reports.flatMap(report => report.warnings))];
             status(dataset.source + (warnings.length ? ' · ' + warnings.join(' · ') : ''));
@@ -624,6 +660,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       running = false;
       if (!worker && current === generation) {
         $('sim-start').disabled = false;
+        $('sim-quick-fusion').disabled = false;
         $('sim-cancel').hidden = true;
         controller = null;
       }
@@ -646,7 +683,9 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       $('sim-capital-compare-label').hidden = mode !== 'backtest';
       $('sim-validation').hidden = mode !== 'backtest';
       $('sim-lab-selector').hidden = mode !== 'backtest';
-      $('sim-export-history').hidden = mode !== 'backtest' || !completedHistory;
+      $('sim-quick-fusion').hidden = mode !== 'backtest';
+      if (mode === 'replay') $('sim-manual').open = true;
+      $('sim-export-history').hidden = $('sim-export-zip').hidden = mode !== 'backtest' || !completedHistory;
       refreshPreflight();
       $('sim-start').textContent = mode === 'backtest' ? 'Calcola backtest' : 'Prepara replay';
       if (mode === 'replay' && replay) updateReplay(true);
