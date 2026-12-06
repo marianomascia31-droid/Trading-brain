@@ -15,14 +15,22 @@ export function rewardRisk(direction, reference, stop, target) {
   return risk > 0 && reward > 0 ? reward / risk : null;
 }
 
-export function structuralRisk({ direction, reference, anchor, targets, atr, settings }) {
-  if (!(Number.isFinite(atr) && atr > 0 && Number.isFinite(anchor) && direction * (reference - anchor) >= 0)) return null;
-  const target = targets.filter(price => Number.isFinite(price) && direction * (price - reference) > 0)
-    .sort((a, b) => direction * (a - b))[0];
+export function assessStructuralRisk({ direction, reference, anchor, targets, atr, settings }) {
+  if (!(Number.isFinite(atr) && atr > 0)) return { reason: 'ATR non utilizzabile per lo stop' };
+  if (!Number.isFinite(anchor)) return { reason: 'Livello di difesa assente' };
+  if (direction * (reference - anchor) < 0) return { reason: 'Livello di difesa oltre il riferimento' };
+  const relevant = targets.filter(price => Number.isFinite(price) && direction * (price - reference) > 0);
+  const target = direction > 0 ? Math.min(...relevant) : Math.max(...relevant);
+  if (!Number.isFinite(target)) return { reason: 'Nessun target strutturale oltre il riferimento' };
   const stop = anchor - direction * settings.atrMargin * atr;
   const rr = rewardRisk(direction, reference, stop, target);
-  if (rr === null || rr < settings.minimumRR) return null;
-  return { anchor, stop, target, rr, minimumRR: settings.minimumRR, trailingATR: settings.trailingATR };
+  if (rr === null) return { reason: 'Distanza al target o allo stop non positiva' };
+  if (rr < settings.minimumRR) return { reason: 'Il primo target strutturale non raggiunge il rapporto R/R minimo', rr };
+  return { risk: { anchor, stop, target, rr, minimumRR: settings.minimumRR, trailingATR: settings.trailingATR } };
+}
+
+export function structuralRisk(input) {
+  return assessStructuralRisk(input).risk ?? null;
 }
 
 export function updateRiskAtClose(position, bar, observedAt, snapshot, { timely, reliable }) {

@@ -2,7 +2,7 @@ import { createSetupControls } from '../institutional/setup-controls.js';
 import { importCalendar } from '../institutional/inputs.js';
 import { adaptiveSettings } from '../institutional/adaptive-risk.js';
 import { profitSettings } from '../institutional/profit.js';
-import { ENTRY_CHECKS } from './lab.js';
+import { ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
 import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
 import { openingSettings } from '../price-action/opening-pulse.js';
@@ -10,6 +10,8 @@ import { renderPriceStudy } from '../price-action/panel.js';
 import { createChart } from '../chart.js';
 import { frames, instrumentFor, instruments } from '../market.js';
 import { ALL_VARIANTS as VARIANTS, fetchHistory, importCsv, simulationFrames } from './data.js';
+import { historyCsv } from './history.js';
+import { capitalSettings, PROFILES, SIZING_MODES } from '../capital/engine.js';
 import { createSimulation } from './replay.js';
 import { DEFAULT_COSTS, resultsCsv, simulationCosts } from './performance.js';
 import { riskSettings } from '../strategies/risk.js';
@@ -44,9 +46,10 @@ function download(name, body) {
 function summaryCsv(results) {
   const cols = ['initial', 'final', 'profit', 'returnPercent', 'winRate', 'profitFactor', 'maxDrawdown',
     'maxDrawdownPercent', 'expectancy', 'count', 'maxWins', 'maxLosses', 'meanR', 'openPositions', 'insufficient'];
-  return ['variant,analysisOnly,capitalProfile,labScenario,currency,instrument,frame,processed,decisionChecks,gaps,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
+  return ['variant,analysisOnly,capitalProfile,labScenario,currency,instrument,frame,processed,decisionChecks,gaps,capitalModel,threshold,fusionSetups,signals,entries,cancelled,unfilled,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,' + cols.join(','),
     ...results.map(result => [result.variant, Boolean(result.analysisOnly), result.capitalProfile, result.labLabel, result.currency ?? 'USD', result.instrument, result.frame,
-      result.processed, result.decisionChecks, result.gaps, result.peakMargin, result.denied, result.daily?.targetRate,
+      result.processed, result.decisionChecks, result.gaps, result.capitalModel, result.threshold, result.fusion?.enabled?.join('|'),
+      result.executions?.signals, result.executions?.entries, result.executions?.cancelled, result.executions?.unfilled, result.peakMargin, result.denied, result.daily?.targetRate,
       result.daily?.lossRate, result.research?.probability, result.research?.scenarios?.reduced.probability,
       result.research?.scenarios?.zero.probability, result.analysis?.withoutBest, result.analysis?.topFiveShare,
       ...cols.map(key => result.analysisOnly ? null : result.stats[key])].map(quote).join(','))].join('\r\n') + '\r\n';
@@ -83,13 +86,14 @@ function drawEquity(canvas, points) {
 }
 function comparisonTable(results) {
   const table = element('table', ''), head = element('tr', '');
-  for (const title of ['Strategia', 'Operazioni', 'Netto', 'Drawdown', 'Copertura']) head.append(element('th', title));
+  for (const title of ['Strategia', 'Segnali · ingressi · chiusi', 'Netto', 'Drawdown', 'Copertura']) head.append(element('th', title));
   table.append(head);
   for (const report of results) {
     const s = report.stats;
     const availability = report.analysisOnly ? STUDY_GATE : report.gapLocked ? 'Percorso incompleto' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
     const row = element('tr', '');
-    const metrics = report.analysisOnly ? ['—', '—', '—'] : [String(s.count), number(s.profit), number(s.maxDrawdownPercent) + '%'];
+    const metrics = report.analysisOnly ? ['—', '—', '—'] : [[report.executions.signals, report.executions.entries, s.count].join(' · '),
+      number(s.profit), number(s.maxDrawdownPercent) + '%'];
     for (const value of [resultLabel(report), ...metrics, availability]) {
       row.append(element('td', value));
     }
@@ -102,6 +106,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
   const capitalFields = createCapitalFields($('sim-capital-fields'));
+  capitalFields.load(capitalSettings({ initial: 1_000 }));
   const fusionSetups = createSetupControls($('sim-fusion-setups'));
   function options(select, choices) {
     for (const [value, label] of choices) {
@@ -120,7 +125,62 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
+  let loadedHistory = null, completedHistory = null;
   let controller = null, generation = 0, lastReportAt = 0, chartKey = '', config = null;
+  const standardCosts = () => simulationCosts(Object.fromEntries(Object.keys(DEFAULT_COSTS).map(key =>
+    [key, inputs[key].value === '' ? NaN : Number(inputs[key].value)])));
+  const summaryLine = (text, host) => host.append(element('p', text));
+  function refreshPreflight() {
+    const study = isPriceStudy(inputs.variant.value);
+    const advanced = inputs.capitalModel.value === 'advanced';
+    $('sim-account-model').hidden = study;
+    $('sim-standard-fields').disabled = advanced || study;
+    $('sim-standard-config').hidden = advanced || study;
+    $('sim-advanced-config').hidden = !advanced || study;
+    $('sim-reuse-label').hidden = inputs.source.value !== 'twelve';
+    const target = $('sim-config-summary');
+    target.replaceChildren();
+    if (study) { summaryLine('Studio osservativo senza conto simulato.', target); return; }
+    try {
+      if (!advanced) {
+        const c = standardCosts();
+        summaryLine('Standard · ' + number(c.capital) + ' USD · rischio ' + c.riskPercent + '% · unità teoriche', target);
+        summaryLine('Spread ' + c.spreadBps + ' bps · commissioni ' + c.commissionBps + ' bps + ' + c.commissionFixed +
+          ' USD per lato · slippage ' + c.slippageBps + ' bps per lato · overnight ' + c.overnightBps + ' bps', target);
+        summaryLine('Fusion con capitale standard: analisi dei setup senza ingressi. Lotti, margine e limiti giornalieri richiedono il conto avanzato.', target);
+        if (!c.spreadBps && !c.commissionBps && !c.commissionFixed && !c.slippageBps && !c.overnightBps) {
+          summaryLine('Tutti i costi sono impostati a zero.', target);
+        }
+        return;
+      }
+      const c = capitalFields.read(inputs.instrument.value);
+      const spec = c.brokers[inputs.instrument.value];
+      const percent = c.profiles[c.profile] + '% (' + PROFILES[c.profile].name + ')';
+      const size = c.mode === 'cash' ? c.cashRisk + ' €' : c.mode === 'lots' ? c.fixedLots + ' lotti' :
+        percent + (c.mode === 'auto' && c.cashRisk ? ' con tetto ' + c.cashRisk + ' €' : '');
+      summaryLine('Avanzato · ' + number(c.initial) + ' EUR · ' + SIZING_MODES[c.mode] + ' · ' + size +
+        ' · capitalizzazione ' + (c.compound ? 'attiva' : 'disattivata'), target);
+      summaryLine(inputs.instrument.value + ' · leva 1:' + spec.leverage + ' · unità/lotto ' + spec.contractSize + ' · min. ' +
+        spec.minLot + ' · incremento ' + spec.lotStep + ' · tick ' + spec.tickSize + ' · valore tick ' + (spec.tickValue || 'calcolato') +
+        ' · cambio di riserva ' + spec.quoteToEur + ' EUR/USD · margine massimo ' + (spec.marginCap ? spec.marginCap + ' €' : 'capitale disponibile'), target);
+      summaryLine('Spread ' + spec.spreadTicks + ' tick · slippage ' + spec.slippageTicks + ' tick per lato · commissione ' +
+        spec.commissionPerLot + ' € per lotto/lato · overnight ' + spec.overnightBps + ' bps. Spread e cambio del CSV prevalgono se presenti.', target);
+      summaryLine('Giornata Europe/Rome · obiettivo ' + (c.daily.target ? c.daily.target + ' €' : 'disattivato') +
+        (c.daily.target && c.daily.stopAtTarget ? ' (stop ingressi)' : '') + ' · perdita massima ' +
+        (c.daily.lossLimit ? c.daily.lossLimit + ' €' : 'disattivata') + ' · ingressi massimi ' + (c.daily.maxTrades || 'illimitati'), target);
+      if (!spec.spreadTicks && !spec.commissionPerLot && !spec.slippageTicks && !spec.overnightBps) {
+        summaryLine('Tutti i costi di riserva sono impostati a zero.', target);
+      }
+      if ($('sim-capital-compare').checked && mode === 'backtest' && !inputs.lab.value) summaryLine('Il confronto applica i profili di rischio in scenari distinti.', target);
+    } catch (error) {
+      summaryLine('Configurazione incompleta · ' + error.message, target);
+      if (advanced) {
+        summaryLine('Inserisci le specifiche del broker e il cambio EUR per 1 USD prima di avviare. Il conto standard non verrà selezionato automaticamente.', target);
+      }
+    }
+  }
+  form.addEventListener('input', refreshPreflight);
+  form.addEventListener('change', refreshPreflight);
   const status = text => { $('simulation-status').textContent = text; };
   function pause() {
     clearInterval(timer);
@@ -158,7 +218,21 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       row.append(list);
       block.append(row);
     }
-    if (tally.childElementCount) target.append(block);
+    for (const item of report.funnel ?? []) {
+      const row = element('details', ''), list = element('ul', '');
+      const labels = ['Valutazioni', 'Pattern', 'Trigger', 'Idonei', 'Segnali', 'Ingressi', 'Chiusi', 'Annullati', 'In attesa di fill'];
+      row.append(element('summary', title[item.id] ?? strategyLabel(item.id)));
+      FUNNEL_TOTALS.forEach((key, index) => list.append(element('li', labels[index] + ' · ' + item[key])));
+      const categories = { satisfied: 'Soddisfatte', missing: 'Mancanti', patternTypes: 'Pattern', scores: 'Score',
+        blocks: 'Esclusioni', contributions: 'Contributi', cancellationReasons: 'Ingressi annullati', lifecycle: 'Eventi setup', constraints: 'Vincoli strutturali' };
+      for (const [key, label] of Object.entries(categories)) {
+        const values = Object.entries(item[key]).sort((a, b) => b[1] - a[1]);
+        if (values.length) list.append(element('li', label + ' · ' + values.map(([name, count]) => name + ' (' + count + ')').join(', ')));
+      }
+      row.append(list);
+      block.append(row);
+    }
+    if (tally.childElementCount || report.funnel?.length) target.append(block);
   }
   function showReport(report) {
     renderEntryAnalysis(report);
@@ -184,6 +258,9 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const s = report.stats;
     const values = [
       ['Valuta del conto', report.currency ?? 'USD'],
+      ['Modello di capitale', report.capitalModel === 'advanced' ? 'Avanzato EUR' : 'Standard USD'],
+      ['Segnali emessi', report.executions?.signals], ['Ingressi eseguiti', report.executions?.entries],
+      ['Ingressi annullati', report.executions?.cancelled], ['Segnali in attesa di fill', report.executions?.unfilled],
       ['Capitale iniziale', number(s.initial)], ['Capitale finale', number(s.final)], ['Profitto netto', number(s.profit)],
       ['Rendimento', number(s.returnPercent) + '%'], ['Operazioni chiuse', s.count], ['Win rate', s.winRate == null ? '—' : number(s.winRate) + '%'],
       ['Profit factor', s.grossLoss ? number(s.profitFactor) : s.grossWin ? 'n.d. · nessuna perdita' : '—'],
@@ -329,11 +406,22 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
     if (items.length) download('trading-brain-riepilogo.csv', summaryCsv(items));
   };
+  $('sim-export-funnel').onclick = () => {
+    const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
+    if (items.length) download('trading-brain-funnel.csv', funnelCsv(items));
+  };
+  $('sim-export-history').onclick = () => {
+    if (!completedHistory || mode !== 'backtest') return;
+    const { dataset, bounds } = completedHistory;
+    const audit = [...reports, ...(validationResult?.runs.flatMap(run => run.windows) ?? [])];
+    download('trading-brain-storico-ohlc.csv', historyCsv(dataset, bounds, audit));
+  };
   inputs.variant.onchange = () => {
     $('sim-opening-settings').hidden = inputs.dailyLimit.disabled = inputs.variant.value !== 'opening-pulse';
     $('sim-study-status').hidden = !isPriceStudy(inputs.variant.value);
   };
   inputs.variant.onchange();
+  refreshPreflight();
   inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
 
   function renderValidation(result) {
@@ -403,19 +491,20 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
 
   form.onsubmit = async event => {
     event.preventDefault();
-    if (running) return;
+    if (running || worker) return;
     const from = Date.parse(inputs.start.value + 'T00:00Z');
     const end = Date.parse(inputs.end.value + 'T00:00Z') + DAY;
     const instrument = instrumentFor(inputs.instrument.value);
     const historicalStudy = isPriceStudy(inputs.variant.value);
-    const advanced = !historicalStudy && $('sim-capital-enabled').checked;
+    const capitalModel = historicalStudy ? 'observational' : inputs.capitalModel.value;
+    const advanced = capitalModel === 'advanced';
     const lab = mode === 'backtest' && !historicalStudy ? inputs.lab.value : '';
     const capitalComparison = !lab && mode === 'backtest' && advanced && $('sim-capital-compare').checked;
-    const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
+    const variants = lab === 'fusion' ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
     let costs, risk, capital, research, filters, validation, opening, fusion;
     try {
-      costs = simulationCosts(Object.fromEntries(Object.keys(DEFAULT_COSTS).map(key => [key, Number(inputs[key].value)])));
+      if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
       if (!instrument || !(from < end)) throw new Error('Intervallo date non valido');
       if (inputs.variant.value === 'opening-pulse') opening = openingSettings({ dailyLimit: Number(inputs.dailyLimit.value) });
@@ -443,14 +532,19 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         validationWindows({ start: from, end, ...validation });
         if (variants.every(id => id === 'baseline')) throw new Error('Scegli una variante da confrontare con la Baseline');
       }
-    } catch (error) { status(error.message); return; }
+    } catch (error) {
+      if (advanced) $('sim-advanced-config').open = true;
+      status(error.message);
+      return;
+    }
     stopTask();
     const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
-      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
+      captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
     config = { instrument, frame: options.frame };
     const source = inputs.source.value;
     running = true;
+    completedHistory = null;
     replay = null;
     reports = [];
     validationResult = null;
@@ -464,15 +558,32 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       const macroFile = inputs.simCalendar.files[0];
       if (macroFile?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
+      const framesNeeded = simulationFrames(options);
+      const acquisition = JSON.stringify([instrument.id, from, end]);
       let dataset;
       if (source === 'csv') {
         const file = inputs.csv.files[0];
         if (!file || file.size > 12_000_000) throw new Error('Scegli un CSV fino a 12 MB');
         dataset = importCsv(await file.text(), instrument, options.frame);
       } else {
-        if (!hasKey()) throw new Error('Configura la chiave Twelve Data nella vista Mercato live');
-        dataset = await fetchHistory(adapter, instrument, simulationFrames(options), { start: from, end,
-          signal: controller.signal, onProgress: (frame, page) => status('Twelve Data · ' + frame + ' · pagina ' + page) });
+        const cached = inputs.reuseHistory.checked && loadedHistory?.key === acquisition ? loadedHistory.dataset : null;
+        const missing = framesNeeded.filter(frame => !Object.hasOwn(cached?.series ?? {}, frame));
+        let fetched;
+        if (missing.length) {
+          if (!hasKey()) throw new Error('Configura la chiave Twelve Data nella vista Mercato live');
+          fetched = await fetchHistory(adapter, instrument, missing, { start: from, end,
+            signal: controller.signal, onProgress: (frame, page) => status('Twelve Data · ' + frame + ' · pagina ' + page) });
+        }
+        const history = {
+          instrument, source: (fetched ?? cached).source,
+          series: { ...cached?.series, ...fetched?.series },
+          warnings: [...(cached?.warnings ?? []), ...(fetched?.warnings ?? [])],
+          exclusions: [...(cached?.exclusions ?? []), ...(fetched?.exclusions ?? [])]
+        };
+        if (current === generation) loadedHistory = { key: acquisition, dataset: history };
+        dataset = { ...history, series: Object.fromEntries(framesNeeded.map(frame => [frame, history.series[frame] ?? []])),
+          warnings: history.warnings.filter(item => framesNeeded.some(frame => item.startsWith(frame + ':'))),
+          exclusions: history.exclusions.filter(item => framesNeeded.includes(item.frame)) };
       }
       if (current !== generation) return;
       if (!dataset.series[options.frame]?.some(bar => bar.end >= from && bar.end < end)) {
@@ -497,6 +608,8 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
             if (data.error) { status(data.error); return; }
             reports = data.results;
             validationResult = data.validation ?? null;
+            completedHistory = { dataset, bounds: { start: from, end, frames: framesNeeded } };
+            $('sim-export-history').hidden = false;
             $('sim-output').hidden = false;
             const warnings = [...new Set(reports.flatMap(report => report.warnings))];
             status(dataset.source + (warnings.length ? ' · ' + warnings.join(' · ') : ''));
@@ -533,6 +646,8 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       $('sim-capital-compare-label').hidden = mode !== 'backtest';
       $('sim-validation').hidden = mode !== 'backtest';
       $('sim-lab-selector').hidden = mode !== 'backtest';
+      $('sim-export-history').hidden = mode !== 'backtest' || !completedHistory;
+      refreshPreflight();
       $('sim-start').textContent = mode === 'backtest' ? 'Calcola backtest' : 'Prepara replay';
       if (mode === 'replay' && replay) updateReplay(true);
     }

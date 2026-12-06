@@ -1,5 +1,5 @@
 import { isPriceStudy, studyDecision } from '../price-action/modules.js';
-import { riskSettings, structuralRisk } from './risk.js';
+import { riskSettings, assessStructuralRisk } from './risk.js';
 import { strategies } from './registry.js';
 
 export const DECISION_VERSION = 'strategy-decision/3.4.0';
@@ -9,12 +9,13 @@ const sign = value => value === 'up' ? 1 : value === 'down' ? -1 : 0;
 export function evaluateDecision(snapshot, { at, settings: config, position, previous, enabledStrategies } = {}) {
   const settings = riskSettings(config);
   const trace = [];
-  const report = (strategy, status, reason, score = null, compatible = false) =>
-    trace.push({ id: strategy.id, name: strategy.name, status, reason, score, compatible });
+  const report = (strategy, status, reason, score = null, compatible = false, details = {}) =>
+    trace.push({ id: strategy.id, name: strategy.name, status, reason, score, compatible, ...details });
   const result = decision => ({ ...decision, threshold: settings.minimumScore, strategies: trace, version: DECISION_VERSION });
-  const noTrade = reason => {
+  const noTrade = (reason, block = 'data') => {
     if (!trace.length) for (const strategy of strategies) report(strategy, 'excluded',
-      enabledStrategies && !enabledStrategies.includes(strategy.id) ? 'Disattivata nelle impostazioni' : reason);
+      enabledStrategies && !enabledStrategies.includes(strategy.id) ? 'Disattivata nelle impostazioni' : reason, null, false,
+      { block: enabledStrategies && !enabledStrategies.includes(strategy.id) ? 'disabled' : block });
     return result({ state: 'noTrade', reason });
   };
   if (position) return { ...noTrade('Una posizione virtuale per strumento'), state: position.entry ? 'open' : 'pending',
@@ -38,14 +39,14 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
       (row.data.lastObservationAt == null || row.data.lastObservationAt <= at);
   });
   if (!available || !trigger || !guide) return noTrade('Trigger o struttura non disponibili all’ora della decisione');
-  if (snapshot.confluence.majorConflict) return noTrade('Conflitto tra i timeframe strutturali');
+  if (snapshot.confluence.majorConflict) return noTrade('Conflitto tra i timeframe strutturali', 'conflict');
   const reference = data.lastPrice, atr = trigger.volatility.atr;
   if (!(reference > 0 && Number.isFinite(reference) && atr > 0 && Number.isFinite(atr))) return noTrade('Prezzo confermato o ATR non utilizzabile');
 
   const { setup: past } = previous ?? {};
   if (previous?.state === 'forming' && past?.frame === frame && past.candleCloseAt < data.lastCloseAt &&
       Number.isFinite(past.anchor) && past.direction * (reference - past.anchor) < 0) {
-    return { ...noTrade('Setup invalidato dal close oltre il livello di difesa'), state: 'invalidated', setup: past };
+    return { ...noTrade('Setup invalidato dal close oltre il livello di difesa', 'invalidated'), state: 'invalidated', setup: past };
   }
   const visible = event => Number.isFinite(event.confirmedAt) && event.confirmedAt <= data.lastCloseAt &&
     (event.observedAt == null || event.observedAt <= at);
@@ -63,16 +64,19 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
   const forming = [], confirmed = [];
   for (const strategy of strategies) {
     if (enabledStrategies && !enabledStrategies.includes(strategy.id)) {
-      report(strategy, 'excluded', 'Disattivata nelle impostazioni');
-      continue;
-    }
-    if (!strategy.regimes.some(regime => regimes.includes(regime))) {
-      report(strategy, 'excluded', 'Regime guida/trigger incompatibile: ' + regimes.join(' / '));
+      report(strategy, 'excluded', 'Disattivata nelle impostazioni', null, false, { block: 'disabled' });
       continue;
     }
     const idea = strategy.assess(input);
+    const evidence = idea.satisfied ?? [idea.reason];
+    const patternsSeen = idea.trigger ? strategy.trigger : undefined;
+    if (!strategy.regimes.some(regime => regimes.includes(regime))) {
+      report(strategy, 'excluded', 'Regime guida/trigger incompatibile: ' + regimes.join(' / '), null, false,
+        { block: 'regime', satisfied: evidence, pattern: patternsSeen, trigger: Boolean(idea.trigger) });
+      continue;
+    }
     if (idea.excluded) {
-      report(strategy, 'excluded', idea.excluded, null, true);
+      report(strategy, 'excluded', idea.excluded, null, true, { block: 'conditions', satisfied: ['Dati confermati e regime compatibile', ...evidence], missing: [idea.excluded] });
       continue;
     }
     const pivot = trigger.structure.internal[idea.direction > 0 ? 'high' : 'low'];
@@ -86,13 +90,13 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
       evidence: { satisfied: ['Dati confermati e regime compatibile', idea.reason],
         missing: Number.isFinite(idea.anchor) ? [] : ['Livello di difesa da definire'], level: Number.isFinite(level) ? level : null } };
     if (!idea.trigger) {
-      report(strategy, 'forming', strategy.trigger, null, true);
+      report(strategy, 'forming', strategy.trigger, null, true, { block: 'trigger', satisfied: setup.evidence.satisfied, missing: [strategy.trigger] });
       setup.evidence.missing.push(strategy.trigger);
       forming.push({ ...setup, waiting: strategy.trigger });
       continue;
     }
     setup.evidence.satisfied.push('Trigger osservato sulla candela confermata');
-    const risk = structuralRisk({ ...idea, reference, atr, targets: idea.targets ?? targetLevels, settings });
+    const { risk, reason: riskReason } = assessStructuralRisk({ ...idea, reference, atr, targets: idea.targets ?? targetLevels, settings });
     // Mandatory information earns the base once. Optional families contribute only on the trigger frame.
     const momentum = sign(trigger.momentum.direction) === idea.direction && !trigger.momentum.weakening;
     const volatility = strategy.id !== 'compression-breakout' && !trigger.volatility.abnormal &&
@@ -103,19 +107,21 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
     const score = contributions.reduce((sum, item) => sum + item.points, 0);
     if (!risk || score < settings.minimumScore) {
       const waiting = risk ? 'Score tecnico sotto la soglia sperimentale (' + settings.minimumScore + ')' :
-        'Stop, target o rapporto rischio/rendimento non idonei';
-      report(strategy, 'excluded', waiting, score, true);
+        riskReason;
+      report(strategy, 'excluded', waiting, score, true, { block: !risk ? 'rr' : 'score', pattern: patternsSeen, trigger: true,
+        satisfied: setup.evidence.satisfied, missing: [waiting], contributions, scoreBelow: score < settings.minimumScore });
       setup.evidence.missing.push(waiting);
       forming.push({ ...setup, waiting, score });
       continue;
     }
     setup.regime = guide.regime;
-    report(strategy, 'confirmed', setup.reason, score, true);
+    report(strategy, 'confirmed', setup.reason, score, true, { pattern: patternsSeen, trigger: true, eligible: true,
+      satisfied: setup.evidence.satisfied, contributions });
     confirmed.push({ ...setup, risk, score, contributions, atr });
   }
   if (new Set(confirmed.map(item => item.direction)).size > 1) {
     for (const row of trace.filter(row => row.status === 'confirmed')) {
-      Object.assign(row, { status: 'excluded', reason: 'Conflitto tra direzioni confermate' });
+      Object.assign(row, { status: 'excluded', block: 'conflict', reason: 'Conflitto tra direzioni confermate' });
     }
     return noTrade('Strategie confermate in direzioni opposte');
   }
@@ -124,7 +130,7 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
   if (winner) {
     for (const row of trace.filter(row => row.status === 'confirmed')) {
       if (row.id === winner.strategyId) row.status = 'selected';
-      else Object.assign(row, { status: 'excluded', reason: 'Precedenza al setup ' + winner.name });
+      else Object.assign(row, { status: 'excluded', block: 'precedence', reason: 'Precedenza al setup ' + winner.name });
     }
     return result({ state: 'confirmed', setup: winner, reason: winner.reason, candidates: forming });
   }

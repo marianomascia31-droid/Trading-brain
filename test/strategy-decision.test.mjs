@@ -119,6 +119,12 @@ test('Compression Breakout: la compressione deve precedere espansione e rottura'
   trigger(ctx).previousVolatility.compression = true;
   const setup = confirmed(ctx, 'compression-breakout');
   assert.equal(setup.contributions.find(item => item.label === 'Volatilità').points, 0);
+  const strict = assess(ctx, 'compression-breakout', { settings: { minimumScore: 90 } });
+  const trace = strict.strategies.find(row => row.id === 'compression-breakout');
+  assert.equal(trace.score, 85);
+  assert.equal(trace.block, 'score');
+  assert.equal(trace.trigger, true);
+  assert.notEqual(strict.state, 'confirmed');
 });
 
 test('conflitto reale tra breakout e range in direzioni opposte: NO TRADE', () => {

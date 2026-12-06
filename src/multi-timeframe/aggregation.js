@@ -42,6 +42,8 @@ export function aggregateBars(instrument, source, target, bars, asOf) {
     if (!valid || cursor !== group.end) continue;
     result.push({ t: group.t, end: group.end, o: group.bars[0].o, c: group.bars.at(-1).c,
       h: Math.max(...group.bars.map(bar => bar.h)), l: Math.min(...group.bars.map(bar => bar.l)),
+      ...(group.bars.every(bar => Number.isFinite(bar.volume)) ?
+        { volume: group.bars.reduce((sum, bar) => sum + bar.volume, 0) } : {}),
       availableAt: Math.max(...group.bars.map(bar => bar.availableAt)), source: 'local', sourceFrame: source });
   }
   return result;

@@ -1,4 +1,4 @@
-import { frames, GRACE, MINUTE, nyDate, parseTimestamp, session } from '../market.js';
+import { volumeField, frames, GRACE, MINUTE, nyDate, parseTimestamp, session } from '../market.js';
 
 const DAY = frames.D1.ms;
 const zones = {
@@ -39,7 +39,7 @@ export function normalizeOpeningMinutes(values, observedAt) {
     const [o, h, l, c] = ['open', 'high', 'low', 'close'].map(key => number(row[key]));
     if (t % MINUTE || t > observedAt || ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
         h < Math.max(o, c) || l > Math.min(o, c)) throw new RangeError('Candela M1 non valida');
-    const bar = { t, end: t + MINUTE, o, h, l, c, sourceAt: t };
+    const bar = { t, end: t + MINUTE, o, h, l, c, sourceAt: t, ...volumeField(row) };
     const prior = bars.get(t);
     if (prior && ['o', 'h', 'l', 'c'].some(key => prior[key] !== bar[key])) throw new RangeError('Candele M1 duplicate in conflitto');
     bars.set(t, bar);

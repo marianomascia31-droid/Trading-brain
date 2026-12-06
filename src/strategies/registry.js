@@ -1,5 +1,5 @@
 const direction = value => value === 'up' ? 1 : value === 'down' ? -1 : 0;
-const reject = excluded => ({ excluded });
+const reject = (excluded, ...satisfied) => ({ excluded, satisfied });
 const note = (side, anchor, trigger, reason, targets) => ({ direction: side, anchor, trigger, reason, targets });
 const pivot = (context, side) => {
   const scale = context.structure.internal;
@@ -21,8 +21,8 @@ export const strategies = [
     'Pivot di difesa con margine ATR', 'Primo livello opposto oltre il riferimento', input => {
       const { side, guide, snapshot, latestBreak } = input;
       if (!side) return reject('Struttura guida senza direzione');
-      if (guide.trend !== snapshot.direction) return reject('Trend guida diverso dalla struttura');
-      if (snapshot.confluence.directional !== 'aligned') return reject('Confluenza direzionale non allineata');
+      if (guide.trend !== snapshot.direction) return reject('Trend guida diverso dalla struttura', 'Struttura guida direzionale');
+      if (snapshot.confluence.directional !== 'aligned') return reject('Confluenza direzionale non allineata', 'Struttura guida direzionale', 'Trend guida coerente');
       const anchor = pivot(input.trigger, side) ?? snapshot.confluence.defense?.price;
       return note(side, anchor, latestBreak('BOS', side), 'Struttura e trend guida concordi');
     }),
@@ -35,10 +35,10 @@ export const strategies = [
       const anchor = pivot(trigger, side);
       if (!side) return reject('Struttura guida senza direzione');
       if (input.guide.structure.external[side > 0 ? 'low' : 'high']?.broken || !Number.isFinite(defense) || side * (reference - defense) <= 0) {
-        return reject('Livello di difesa guida assente o violato');
+        return reject('Livello di difesa guida assente o violato', 'Struttura guida direzionale');
       }
-      if (!(snapshot.confluence.pullback || patterns('rejection', side, false))) return reject('Contromovimento e rifiuto recente assenti');
-      if (!Number.isFinite(anchor) || side * (anchor - defense) < 0) return reject('Swing del ritracciamento assente o oltre la difesa guida');
+      if (!(snapshot.confluence.pullback || patterns('rejection', side, false))) return reject('Contromovimento e rifiuto recente assenti', 'Difesa guida intatta');
+      if (!Number.isFinite(anchor) || side * (anchor - defense) < 0) return reject('Swing del ritracciamento assente o oltre la difesa guida', 'Difesa guida intatta', 'Rifiuto recente o contromovimento inferiore');
       return note(side, anchor, latestBreak('BOS', side) || latestBreak('CHoCH', side), 'Difesa guida intatta e ritracciamento osservato');
     }),
   rules('breakout', 'Breakout', ['up', 'down', 'range', 'expansion', 'unknown'],
@@ -49,15 +49,15 @@ export const strategies = [
       const side = direction(event?.direction) || input.side;
       const boundary = side > 0 ? input.trigger.levels.previousHigh : input.trigger.levels.previousLow;
       if (!side) return reject('Nessuna direzione di breakout osservabile');
-      if (input.side && input.side !== side) return reject('Breakout opposto alla struttura guida');
-      if (!Number.isFinite(boundary)) return reject('Estremo delle 20 barre precedenti assente');
+      if (input.side && input.side !== side) return reject('Breakout opposto alla struttura guida', 'Direzione del breakout osservabile');
+      if (!Number.isFinite(boundary)) return reject('Estremo delle 20 barre precedenti assente', 'Direzione compatibile con la struttura guida');
       const distance = side * (boundary - input.reference);
       if (event?.reference === boundary && distance < 0) {
         return note(side, boundary, true, 'Close oltre l’estremo delle 20 barre precedenti');
       }
       return distance >= 0 && distance <= 0.35 * input.atr ?
         note(side, pivot(input.trigger, side), false, 'Prezzo vicino all’estremo delle 20 barre precedenti') :
-        reject('Close senza breakout confermato e fuori dalla zona di avvicinamento');
+        reject('Close senza breakout confermato e fuori dalla zona di avvicinamento', 'Estremo delle 20 barre precedenti noto', 'Direzione compatibile con la struttura guida');
     }),
   rules('reversal', 'Reversal', ['up', 'down', 'range', 'expansion', 'unknown'],
     ['CHoCH esterno recente sulla guida', 'Livello di rottura difeso'],
@@ -67,7 +67,7 @@ export const strategies = [
       const side = direction(event?.direction);
       if (event?.type !== 'CHoCH' || !side || !Number.isFinite(event.confirmedAt) || event.confirmedAt > input.snapshot.observedAt ||
           event.observedAt > input.snapshot.observedAt) return reject('CHoCH esterno recente e osservabile assente');
-      if (side * (input.reference - event.price) <= 0) return reject('Prezzo rientrato oltre il livello del CHoCH');
+      if (side * (input.reference - event.price) <= 0) return reject('Prezzo rientrato oltre il livello del CHoCH', 'CHoCH esterno recente sulla guida');
       return note(side, event.price, input.latestBreak('BOS', side) || input.latestBreak('CHoCH', side),
         'Cambio di carattere esterno e livello di rottura difeso');
     }),
@@ -78,11 +78,11 @@ export const strategies = [
       const { guide, reference, atr, patterns, snapshot } = input;
       const low = guide.structure.external.low, high = guide.structure.external.high;
       if (!snapshot.confluence.range) return reject('Lateralità non confermata');
-      if (!low || !high || low.broken || high.broken || high.price <= low.price) return reject('Bordi strutturali del range assenti o violati');
+      if (!low || !high || low.broken || high.broken || high.price <= low.price) return reject('Bordi strutturali del range assenti o violati', 'Lateralità guida');
       const distance = 0.35 * atr;
       const atLow = reference >= low.price && reference - low.price <= distance;
       const atHigh = reference <= high.price && high.price - reference <= distance;
-      if (atLow === atHigh) return reject('Prezzo lontano dai bordi o bordi sovrapposti');
+      if (atLow === atHigh) return reject('Prezzo lontano dai bordi o bordi sovrapposti', 'Lateralità guida', 'Bordi strutturali intatti');
       const side = atLow ? 1 : -1;
       const touched = atLow ? input.trigger.lastBar?.l <= low.price : input.trigger.lastBar?.h >= high.price;
       return note(side, atLow ? low.price : high.price, touched && patterns('rejection', side), 'Prezzo al bordo di una lateralità confermata',
@@ -96,7 +96,7 @@ export const strategies = [
       if (!trigger.previousVolatility?.compression && !trigger.volatility.compression) return reject('Compressione recente assente');
       const event = patterns('breakout');
       const side = direction(event?.direction) || guideSide;
-      if (!side || guideSide && side !== guideSide) return reject('Direzione assente o opposta alla guida');
+      if (!side || guideSide && side !== guideSide) return reject('Direzione assente o opposta alla guida', 'Compressione recente');
       const boundary = side > 0 ? trigger.levels.previousHigh : trigger.levels.previousLow;
       const confirmed = trigger.previousVolatility?.compression && trigger.volatility.expansion &&
         event?.reference === boundary && side * (reference - boundary) > 0;

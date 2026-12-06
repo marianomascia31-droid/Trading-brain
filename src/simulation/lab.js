@@ -1,3 +1,5 @@
+import { FUSION_VARIANTS } from './data.js';
+import { FUSION } from '../institutional/decision.js';
 const COST_FIELDS = ['spreadBps', 'slippageBps', 'commissionBps', 'commissionFixed', 'overnightBps'];
 const BROKER_COSTS = ['spreadTicks', 'slippageTicks', 'commissionPerLot', 'overnightBps'];
 
@@ -8,6 +10,8 @@ function scale(config, fields, factor) {
 export function labScenarios(options) {
   const { lab, variant = options.variants?.[0] } = options;
   if (lab === 'thresholds') return [70, 80, 90].map(threshold => ({ variant, threshold, labLabel: 'Soglia ' + threshold }));
+  if (lab === 'fusion') return [FUSION, ...FUSION_VARIANTS.map(([id]) => id)].map(id =>
+    ({ variant: id, labLabel: id === FUSION ? 'Selezione configurata' : 'Setup isolato' }));
   if (lab !== 'costs') return null;
   return [1, 0.5, 1.5].map(factor => ({
     variant, labLabel: 'Costi ×' + factor.toLocaleString('it-IT'), costMultiplier: factor,
@@ -37,4 +41,69 @@ export function strategyExclusion(counts, { id, status, reason }) {
     (reason || 'Condizioni insufficienti');
   const label = Object.hasOwn(rows, safeReason) || Object.keys(rows).length < 25 ? safeReason : 'Altri motivi';
   countEntryCheck(rows, label);
+}
+
+export const FUNNEL_TOTALS = ['evaluations', 'patterns', 'triggers', 'eligible', 'signals', 'entries', 'closed', 'cancelled', 'unfilled'];
+const FUNNEL_BREAKDOWN = ['satisfied', 'missing', 'patternTypes', 'blocks', 'scores', 'contributions', 'cancellationReasons', 'lifecycle', 'constraints'];
+const sum = (object, key, quantity = 1) => { object[key] = (object[key] ?? 0) + quantity; };
+
+export function createFunnel() {
+  const rows = new Map();
+  function get(id) {
+    if (!rows.has(id)) rows.set(id, { id, ...Object.fromEntries(FUNNEL_TOTALS.map(key => [key, 0])),
+      ...Object.fromEntries(FUNNEL_BREAKDOWN.map(key => [key, Object.create(null)])) });
+    return rows.get(id);
+  }
+  return {
+    add: get,
+    constraint(id, reason) { sum(get(id).constraints, reason); },
+    decision(detail, { observedSeparately = false } = {}) {
+      if (detail.block === 'disabled') return;
+      const row = get(detail.id);
+      row.evaluations++;
+      if (detail.eligible) row.eligible++;
+      if (detail.pattern && !observedSeparately) { row.patterns++; sum(row.patternTypes, detail.pattern); }
+      if (detail.trigger && !observedSeparately) row.triggers++;
+      if (detail.block) sum(row.blocks, detail.block);
+      if (detail.scoreBelow && detail.block !== 'score') sum(row.blocks, 'score');
+      if (Number.isFinite(detail.score)) sum(row.scores, detail.score);
+      for (const item of detail.contributions ?? []) {
+        sum(row.contributions, item.label + ' ' + item.points + '/' + item.weight);
+      }
+      for (const value of new Set(detail.satisfied ?? [])) sum(row.satisfied, value);
+      const reason = detail.reason?.startsWith('Dati confermati insufficienti:') ? 'Dati confermati insufficienti (warm-up, lacune o freschezza)' : detail.reason;
+      for (const value of new Set(detail.missing ?? (detail.block && reason ? [reason] : []))) sum(row.missing, value);
+    },
+    pattern(id, name) { const row = get(id); row.patterns++; sum(row.patternTypes, name); },
+    transition(id, state, reason) {
+      const row = get(id);
+      if (state === 'confirmed') row.triggers++;
+      else sum(row.lifecycle, reason);
+    },
+    execution(id, stage, reason) {
+      const row = get(id);
+      row[stage]++;
+      if (reason) sum(row.cancellationReasons, reason);
+    },
+    report(pendingId) {
+      return [...rows.values()].map(row => ({ ...structuredClone(row), unfilled: Number(row.id === pendingId) }));
+    }
+  };
+}
+
+export function funnelCsv(reports) {
+  const cols = ['variant', 'scenario', 'configuration', 'threshold', 'capitalModel', 'instrument', 'timeframe', 'strategy_or_setup', 'metric', 'detail', 'count'];
+  const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
+  const lines = [cols.join(',')];
+  for (const report of reports) {
+    for (const row of report.funnel ?? []) {
+      const prefix = [report.variant, report.labLabel, report.fusion?.enabled?.join('|'), report.threshold,
+        report.capitalModel, report.instrument, report.frame, row.id];
+      for (const key of FUNNEL_TOTALS) lines.push([...prefix, key, '', row[key]].map(quote).join(','));
+      for (const key of FUNNEL_BREAKDOWN) {
+        for (const [detail, count] of Object.entries(row[key])) lines.push([...prefix, key, detail, count].map(quote).join(','));
+      }
+    }
+  }
+  return lines.join('\r\n') + '\r\n';
 }

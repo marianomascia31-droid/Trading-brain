@@ -87,18 +87,18 @@ function calculateSession(market, day) {
 
 export function parseTimestamp(value, daily = false) {
   const match = typeof value === 'string' &&
-    /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})?)?$/.exec(value);
-  if (!match || (daily ? match[2] && match[2] !== '00:00:00' : !match[2])) {
+    /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(\.\d{3})?(Z|[+-]\d{2}:\d{2})?)?$/.exec(value);
+  if (!match || (daily ? (match[2] && match[2] !== '00:00:00' || match[3] && match[3] !== '.000') : !match[2])) {
     throw new Error('Timestamp Twelve Data non valido');
   }
   const clock = match[1] + 'T' + (match[2] || '00:00:00');
-  const iso = clock + '.000Z';
+  const iso = clock + (match[3] || '.000') + 'Z';
   const wallTime = Date.parse(iso);
   if (!Number.isFinite(wallTime) || new Date(wallTime).toISOString() !== iso) {
     throw new Error('Data di mercato non valida');
   }
   // With the Twelve Data intraday request in UTC, timestamps without an offset are UTC.
-  const instant = match[3] && match[3] !== 'Z' ? Date.parse(clock + match[3]) : wallTime;
+  const instant = match[4] && match[4] !== 'Z' ? Date.parse(clock + (match[3] || '') + match[4]) : wallTime;
   if (!Number.isFinite(instant)) throw new Error('Offset Twelve Data non valido');
   return daily ? wallTime : instant;
 }
@@ -109,6 +109,12 @@ export function tradingSession(instrument, time) {
 }
 const OUTSIDE_SESSION = 'Candela fuori dalla sessione supportata';
 const CONFLICT = 'Candele duplicate in conflitto';
+
+export function volumeField(raw) {
+  const value = raw.volume;
+  const volume = typeof value === 'string' && value.trim() !== '' || typeof value === 'number' ? Number(value) : NaN;
+  return Number.isFinite(volume) && volume >= 0 ? { volume } : {};
+}
 
 function readBar(raw, instrument, frame, now, exchangeTimezone) {
   if (!raw || typeof raw !== 'object') throw new Error('Candela non valida');
@@ -133,7 +139,7 @@ function readBar(raw, instrument, frame, now, exchangeTimezone) {
   });
   if (![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
       h < Math.max(o, c) || l > Math.min(o, c)) throw new Error('Valori OHLC incoerenti');
-  return { bar: { t, end, o, h, l, c, sourceAt: stamp }, reason };
+  return { bar: { t, end, o, h, l, c, sourceAt: stamp, ...volumeField(raw) }, reason };
 }
 
 // Strict normalizer for callers that require the entire input to be operationally compatible.
@@ -178,7 +184,7 @@ export function classifyFeedBars(values, instrument, frame, now, exchangeTimezon
   const rows = [...unique.values()].sort((a, b) => a.bar.t - b.bar.t);
   for (const row of rows) if (row.reason) count(row.reason);
   const displayBars = rows.map(({ bar, reason }) => !reason ? bar : {
-    ...bar, displayOnly: true,
+    ...bar, displayOnly: true, exclusion: reason,
     ...(frame === 'D1' ? { dateLabel: new Date(bar.sourceAt).toISOString().slice(0, 10) } : {})
   });
   return {

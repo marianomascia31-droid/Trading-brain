@@ -1,3 +1,5 @@
+import { SETUPS } from '../institutional/setups.js';
+import { FUSION } from '../institutional/decision.js';
 import { STUDY_IDS } from '../price-action/modules.js';
 import { normalizeOpeningMinutes } from '../price-action/opening-pulse.js';
 import { strategyLabel, variantLabel } from '../strategies/names.js';
@@ -9,7 +11,11 @@ const DAY = 1440 * MINUTE;
 export const VARIANTS = ['baseline', 'trend', 'pullback', 'breakout', 'reversal', 'range', 'compression-breakout']
   .map(id => [id, strategyLabel(id)]).concat([['multi', 'Multi-strategia']]);
 
-export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS, ['institutional-fusion', 'Institutional Fusion'], ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
+export const FUSION_VARIANTS = Object.entries(SETUPS).map(([id, setup]) => [FUSION + '/' + id, setup.name]);
+export const fusionVariantSetup = variant => Object.hasOwn(SETUPS, variant?.slice(FUSION.length + 1)) &&
+  variant.startsWith(FUSION + '/') ? variant.slice(FUSION.length + 1) : null;
+
+export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS, [FUSION, 'Institutional Fusion'], ...FUSION_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
   .map(([id, label]) => [id, variantLabel(id, label)]);
 export const simulationFrameSize = frame => frame === 'M1' ? MINUTE : frames[frame].ms;
 
@@ -54,15 +60,18 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   if (new Set(header).size !== header.length || ![timestamp, 'open', 'high', 'low', 'close'].every(name => header.includes(name))) {
     throw new Error('Colonne richieste: timestamp, open, high, low, close');
   }
-  const input = new Map(), availability = new Map(), quotes = new Map();
+  const input = new Map(), availability = new Map(), quotes = new Map(), exclusions = [];
   for (const [i, line] of lines.slice(1).entries()) {
     const values = csvRow(line, separator);
     if (values.length !== header.length) throw new Error('Numero di campi errato alla riga ' + (i + 2));
     const row = Object.fromEntries(header.map((name, k) => [name, values[k]]));
+    // Audit rows describe how the run used native inputs and must never become native quotes.
+    if (header.includes('record') && row.record !== 'input') continue;
     const frame = (row.timeframe || defaultFrame).toUpperCase();
     if (frame !== 'M1' && !Object.hasOwn(frames, frame)) throw new Error('Timeframe non valido alla riga ' + (i + 2));
     if (row.symbol && row.symbol !== instrument.id) throw new Error('Strumento diverso alla riga ' + (i + 2));
-    const stamp = parseTimestamp(row[timestamp], frame === 'D1');
+    const providerTime = row.provider_timestamp || row[timestamp];
+    const stamp = parseTimestamp(providerTime, frame === 'D1');
     const key = frame + '|' + stamp;
     const arrival = row.available_at ? parseTimestamp(row.available_at) : null;
     if (availability.has(key) && arrival !== availability.get(key)) throw new Error('Disponibilità discordante per la stessa candela');
@@ -79,33 +88,37 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
     }
     quotes.set(key, quote);
     if (!input.has(frame)) input.set(frame, []);
-    input.get(frame).push({ ...row, datetime: row[timestamp] });
+    input.get(frame).push({ ...row, datetime: providerTime });
   }
   const series = {}, warnings = [];
   for (const [frame, rows] of input) {
-    const { bars, validation } = frame === 'M1' ? { bars: normalizeOpeningMinutes(rows, now) } :
+    const { bars, displayBars, validation } = frame === 'M1' ? { bars: normalizeOpeningMinutes(rows, now) } :
       classifyFeedBars(rows, instrument, frame, now);
     if (validation?.rejected) throw new Error(frame + ': ' + Object.keys(validation.reasons).join(', '));
     if (validation?.displayOnly) warnings.push(frame + ': ' + validation.displayOnly + ' barre incompatibili escluse');
+    for (const bar of displayBars ?? []) if (bar.displayOnly) exclusions.push({ frame, bar, reason: bar.exclusion, status: 'excluded' });
     series[frame] = bars.map(bar => {
       const availableAt = availability.get(frame + '|' + bar.sourceAt) ?? bar.end + GRACE;
       if (availableAt < bar.end + GRACE || availableAt > now) {
-        if (availableAt > now && !availability.get(frame + '|' + bar.sourceAt)) return null;
+        if (availableAt > now && !availability.get(frame + '|' + bar.sourceAt)) {
+          exclusions.push({ frame, bar, reason: 'In attesa di conferma', status: 'unconfirmed' });
+          return null;
+        }
         throw new Error(frame + ': available_at fuori dall’intervallo consentito');
       }
       return { ...bar, availableAt, ...quotes.get(frame + '|' + bar.sourceAt) };
     }).filter(Boolean);
   }
-  return { instrument, series, warnings, source: 'CSV' };
+  return { instrument, series, warnings, exclusions, source: 'CSV' };
 }
 
 export async function fetchHistory(adapter, instrument, framesNeeded, { start, end, now = Date.now, signal, onProgress }) {
-  const series = {}, warnings = [];
+  const series = {}, warnings = [], exclusions = [];
   let stopped = false;
   for (const frame of framesNeeded) {
     if (signal?.aborted) throw new Error('Acquisizione annullata');
     if (stopped) break;
-    const bars = new Map();
+    const bars = new Map(), excluded = new Map();
     const warmup = Math.ceil(300 * simulationFrameSize(frame) / DAY * 1.6) * DAY + 4 * DAY;
     const from = start - warmup;
     let before = Math.min(end, now() + 1000);
@@ -120,7 +133,17 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
       try {
         const batch = await adapter.read({ instrument, frame, before, now, limit: 5000,
           signal: controller.signal, priority: 'analysis' });
-        if (batch.validation?.rejected) throw new Error('Righe storiche native non valide');
+        for (const bar of batch.displayBars ?? []) {
+          if (bar.displayOnly && bar.end >= from && bar.t < end) excluded.set(bar.sourceAt, {
+            frame, bar, reason: bar.exclusion ?? 'Candela incompatibile', status: 'excluded'
+          });
+        }
+        if (batch.validation?.rejected) {
+          for (const [reason, count] of Object.entries(batch.validation.reasons ?? {})) {
+            exclusions.push({ frame, at: before, reason, count, status: 'rejected_page' });
+          }
+          throw new Error('Righe storiche native non valide');
+        }
         if (batch.validation?.displayOnly) warnings.push(frame + ': barre fuori sessione escluse (pagina ' + (page + 1) + ')');
         const additions = [];
         for (const bar of batch.bars) {
@@ -128,6 +151,10 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
           if (prior && !sameBar(prior, bar)) throw new Error('Revisioni discordanti tra pagine storiche');
           if (bar.end + GRACE <= Math.min(end, now()) && bar.end >= from) {
             additions.push({ ...bar, availableAt: bar.end + GRACE });
+          } else if (bar.end >= from && bar.t < Math.min(end, now())) {
+            excluded.set(bar.sourceAt, { frame, bar, reason: bar.end + GRACE > now() ?
+              'In attesa di conferma' : 'Disponibile dopo la fine del backtest',
+              status: bar.end + GRACE > now() ? 'unconfirmed' : 'after_end' });
           }
         }
         for (const bar of additions) bars.set(bar.t, bar);
@@ -145,8 +172,9 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
         signal?.removeEventListener('abort', cancel);
       }
     }
+    exclusions.push(...excluded.values());
     series[frame] = [...bars.values()].sort((a, b) => a.t - b.t);
     if (!reached) warnings.push(frame + ': la finestra richiesta può essere incompleta');
   }
-  return { instrument, series, warnings, source: 'Twelve Data storico · disponibilità modellata' };
+  return { instrument, series, warnings, exclusions, source: 'Twelve Data storico · disponibilità modellata' };
 }

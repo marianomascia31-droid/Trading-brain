@@ -56,7 +56,7 @@ function verify(series, candidates, source, asOf) {
   return proof;
 }
 
-function advanceSeries(state, frame, asOf) {
+function advanceSeries(state, frame, asOf, onUsed) {
   const { instrument } = state, series = state.series[frame];
   const available = new Map(series.native.map(bar => [bar.t, bar]));
   for (const source of SOURCES[frame]) {
@@ -75,6 +75,10 @@ function advanceSeries(state, frame, asOf) {
     }
   }
   const intelligence = series.intelligence ??= createMarketIntelligence(instrument, frame);
+  function apply(rows) {
+    updateMarketIntelligence(intelligence, rows, asOf);
+    if (onUsed) for (const bar of rows) if (bar.source === 'local') onUsed(frame, bar, asOf);
+  }
   const frozen = intelligence.history.filter(bar => bar.source === 'local');
   let next = 0;
   for (const native of series.native) {
@@ -92,7 +96,7 @@ function advanceSeries(state, frame, asOf) {
     const initial = usableNative ?
       groups.find(group => group.some(bar => bar.t === usableNative.at(-1).t)) ?? usableNative :
       groups.findLast(group => group.length >= CONTEXT_WARMUP) ?? groups.at(-1);
-    if (initial?.length) updateMarketIntelligence(intelligence, initial, asOf);
+    if (initial?.length) apply(initial);
     series.gap = Boolean(series.native.at(-1)?.t > (intelligence.cursor?.t ?? -Infinity));
     return;
   }
@@ -119,16 +123,16 @@ function advanceSeries(state, frame, asOf) {
     incoming.push(bar);
     previous = bar;
   }
-  if (incoming.length) updateMarketIntelligence(intelligence, incoming, asOf);
+  if (incoming.length) apply(incoming);
   // A new native segment with full warm-up may recover an unresolved older gap.
   if (gap && usableNative && usableNative[0].t > intelligence.cursor.t) {
-    updateMarketIntelligence(intelligence, usableNative, asOf);
+    apply(usableNative);
     gap = series.native.at(-1).t > intelligence.cursor.t;
   }
   series.gap = gap;
 }
 
-export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt, targets = ASCENDING } = {}) {
+export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt, targets = ASCENDING, onUsed } = {}) {
   const series = state.series[frame];
   if (!series || !Number.isFinite(requestedAt) || !Number.isFinite(observedAt) ||
       requestedAt > observedAt || asOf < observedAt) throw new RangeError('Batch multi-timeframe non valido');
@@ -164,7 +168,7 @@ export function ingestNative(state, frame, { bars, displayBars, validation, requ
   series.revisions = revisions;
   series.error = null;
   for (const target of targets) {
-    if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf);
+    if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf, onUsed);
   }
   return true;
 }
