@@ -1,3 +1,8 @@
+import { createFusion, evaluateFusion, mergeFusion, observeFusion, FUSION, FUSION_MODES } from './institutional/decision.js';
+import { institutionalSettings } from './institutional/price-action.js';
+import { adaptiveSettings } from './institutional/adaptive-risk.js';
+import { profitSettings } from './institutional/profit.js';
+import { compareReturns, importedCalendarAt, importCalendar, macroAssessment, reactionStudy, INTERMARKET } from './institutional/inputs.js';
 import { frames, MINUTE, instrumentFor, instruments, seriesKey } from './market.js';
 import { createFeed, createTwelveDataAdapter } from './feed.js';
 import { configure, ENTRY_AGE, initialState, processBatch } from './engine.js';
@@ -26,9 +31,9 @@ import { expectedTrigger, renderDecisionDiagnostics } from './decision-diagnosti
 import { createSimulationPanel } from './simulation/panel.js';
 import { createCapitalFields } from './capital/panel.js';
 import { configurePaperCapital, observePaperDay, paperCapitalHooks } from './capital/paper.js';
-import { capitalStatus, capitalSettings, PROFILES } from './capital/engine.js';
+import { capitalStatus, capitalSettings, PROFILES, valueCapitalTrade } from './capital/engine.js';
 import { dailyBlock, dailySummary, dayKey } from './capital/daily.js';
-import { claimLocalAlerts, dailyAlerts, feedAlert, radarAlerts, tradeAlert } from './live/alerts.js';
+import { claimLocalAlerts, dailyAlerts, feedAlert, radarAlerts, recordAlert, tradeAlert } from './live/alerts.js';
 import { createLivePanels } from './live/panel.js';
 import { baselineObservation, radarObservation } from './live/scanner.js';
 import { monitoringStatus, monitorRecovery, operationalTrigger, planLiveRequests, requestIsDue } from './live/scheduler.js';
@@ -62,7 +67,8 @@ const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' 
 const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store) });
 let appMode = 'live', liveTab = 'chart';
 const selected = () => seriesKey(id, frame);
-const isExperimental = root => root.decisionMode === 'experimental';
+const isExperimental = root => ['experimental', FUSION].includes(root.decisionMode);
+const usesFusion = root => root.decisionMode === FUSION || root.decisionMode === 'experimental' && root.fusionOptions?.multi;
 const effectiveRisk = root => riskSettings({ minimumScore: root.config.threshold, ...(root.experimentalRisk ?? {}) });
 const profileFor = root => ({ profile: root.multiProfile ?? 'intraday', roles: root.multiRoles?.[root.multiProfile ?? 'intraday'] });
 const rolesFor = root => {
@@ -202,6 +208,53 @@ function render() {
   $('decision-mode').disabled = !store;
   $('decision-mode').value = state.decisionMode ?? 'baseline';
   $('risk-button').hidden = !isExperimental(state);
+  $('fusion-button').hidden = !isExperimental(state);
+  $('fusion-info').hidden = !usesFusion(state);
+  if (usesFusion(state)) {
+    const fusion = state.decisions?.[id]?.fusion ?? state.decisions?.[id] ?? state.radar?.[id]?.fusion ?? state.radar?.[id];
+    const frame = triggerFor(state);
+    const model = state.fusion?.[seriesKey(id, frame)];
+    const rows = [node('p', 'Institutional Fusion · ' + (FUSION_MODES[state.fusionOptions?.mode ?? 'structure']) + ' · sperimentale')];
+    for (const stage of fusion?.stages ?? []) rows.push(node('p', 'Livello ' + stage.level + ' · ' + stage.reason));
+    for (const rating of fusion?.ratings ?? []) rows.push(node('p', [rating.setup,
+      rating.score != null ? 'score ' + rating.score + '/100' : null, rating.missing].filter(Boolean).join(' · ')));
+    if (fusion?.setup?.evidence) {
+      rows.push(node('p', 'Soddisfatte · ' + fusion.setup.evidence.satisfied.join(', ')));
+      if (fusion.setup.evidence.missing.length) rows.push(node('p', 'Mancanti · ' + fusion.setup.evidence.missing.join(', ')));
+    }
+    if (model) rows.push(node('p', 'Zone attive · ' + model.analysis.zones.filter(zone => zone.status === 'active').length));
+    if (position?.profit) {
+      const currentTrade = state.paperCapital?.book.open[position.id];
+      rows.push(node('p', position.profit.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
+      if (currentTrade) rows.push(node('p', 'Lotto residuo ' + currentTrade.lots + ' · rischio iniziale residuo ' +
+        eur.format(currentTrade.initialRisk) + ' · parziali realizzati ' +
+        eur.format((currentTrade.partials ?? []).reduce((sum, fill) => sum + fill.net, 0))));
+      rows.push(node('p', 'Breakeven stimato ' + formatPrice(position.profit.breakEven)));
+    }
+    const selectedBars = state.multiTimeframe?.[id]?.series[frame]?.intelligence?.history ?? [];
+    const now = Date.now(), options = state.fusionOptions ?? {}, source = importedCalendarAt(options.calendar, now);
+    const macro = macroAssessment(source, now, macroOptions(options, id));
+    rows.push(node('p', 'Calendario macro · ' + (source.source ?? macro.reason)));
+    for (const event of source.events.filter(row => row.scheduledAt >= now - 60 * MINUTE &&
+        row.scheduledAt <= now + 24 * 60 * MINUTE).slice(0, 5)) {
+      rows.push(node('div', [event.name, event.country, event.currency, event.importance, date(event.scheduledAt),
+        'Precedente ' + (event.previous ?? '—'), 'Consensus ' + (event.consensus ?? '—'), 'Effettivo ' + (event.actual ?? '—'),
+        event.revisions.length ? event.revisions.length + ' pubblicazioni/revisioni' : null].filter(Boolean).join(' · ')));
+      if (options.mode === 'adaptive') {
+        const reaction = reactionStudy(event, selectedBars, now);
+        if (reaction) rows.push(node('span', 'Reazione osservata (ricerca) · ' + (100 * reaction.logReturn).toFixed(2) + '% log'));
+      }
+    }
+    for (const item of Object.values(INTERMARKET)) {
+      if (!item.symbol || item.symbol === id) continue;
+      const peers = state.multiTimeframe?.[item.symbol]?.series[frame]?.intelligence?.history;
+      if (!peers?.length) continue;
+      const pair = compareReturns(selectedBars, peers, Date.now());
+      rows.push(node('p', item.symbol + ' · ' + item.type + ' · correlazione ' + (pair.correlation?.toFixed(2) ?? 'dati insufficienti') +
+        (pair.divergence ? ' · divergenza nell’ultimo intervallo' : '')));
+    }
+    $('fusion-details').replaceChildren(...rows);
+  }
   $('tools').querySelector('[data-t="thr"]').textContent = isExperimental(state) ?
     'Soglia exp. ' + effectiveRisk(state).minimumScore : 'Soglia ' + state.config.threshold;
   $('tools').querySelector('[data-t="thr"]').disabled = !store;
@@ -245,6 +298,7 @@ function render() {
   const badge = $('badge'), heading = node('b', title);
   if (position) heading.className = position.direction > 0 ? 'ticket-buy' : 'ticket-sell';
   const compact = [heading, node('span', ticket.name), ...(ticket.score != null ? [node('span', 'Score tecnico ' + ticket.score + '/100' + (!mark && !info?.healthy ? ' · ultimo dato valido' : ''))] : [])];
+  if (position?.setup?.setupName) compact.push(node('span', position.setup.setupName));
   if (position) compact.push(node('span', position.capitalStatus === 'denied' ? 'Segnale tecnico' :
     position.entry ? 'Posizione virtuale' : 'Attesa esecuzione'));
   if (ticket.reference != null) compact.push(node('span', 'Rif. ' + formatPrice(ticket.reference) + ' · SL ' +
@@ -274,6 +328,18 @@ function render() {
     detail.replaceChildren(node('p', explanation), metrics);
     if (ticket.projected != null) detail.append(node('p', (ticket.estimated ? 'Stima al riferimento' : 'Stima al target') +
       ' · spread, slippage e commissioni inclusi · overnight escluso'));
+    if (position?.profit) {
+      const currentTrade = state.paperCapital?.book.open[position.id];
+      detail.append(node('p', position.profit.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
+      if (currentTrade) {
+        const atStop = valueCapitalTrade(currentTrade, position.stop, Date.now()).net;
+        detail.append(node('p', 'Lotto residuo ' + currentTrade.lots + ' · perdita residua stimata allo stop ' +
+          money(Math.max(0, -atStop)) + ' · parziali realizzati ' +
+          money((currentTrade.partials ?? []).reduce((sum, fill) => sum + fill.net, 0))));
+      }
+      if (position.profit.breakEven != null) detail.append(node('p', 'Breakeven stimato ' +
+        formatPrice(position.profit.breakEven) + ' · gap e costi variabili possono aumentare la perdita'));
+    }
     if (ticket.issue && ticket.issue !== explanation) detail.append(node('p', ticket.issue));
     if (lastClose) detail.append(node('p', 'Ultima chiusura · ' + (reason[lastClose.reason] ?? lastClose.reason) +
       ' · ' + formatPrice(lastClose.execution)));
@@ -290,7 +356,9 @@ function render() {
   $('opening-settings').hidden = study?.id !== 'opening-pulse';
   if ($('price-study').open && study) renderPriceStudy($('price-study-content'), study, formatPrice);
   chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers,
-    studyLines: studyLines(study) });
+    studyLines: [...studyLines(study), ...(position?.profit?.targets ?? []).map((price, i) => ({
+      price, title: 'TP' + (i + 1), from: position.entry.at
+    }))] });
   if ($('ledger').open) drawLedger();
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
@@ -368,6 +436,41 @@ function storeStructureObservation(current, symbol, archive, at) {
   const { operating, guide } = moduleOptions(current);
   observeStructureStudy(study, archive, operating, guide, Math.max(at, archive.asOf));
 }
+function macroOptions(options, symbol) {
+  return { required: options.requireCalendar, before: options.macroBefore ?? 15, after: options.macroAfter ?? 15,
+    currencies: symbol === 'EUR/USD' ? ['USD', 'EUR'] : ['USD'] };
+}
+function macroAlerts(current, now) {
+  if (!usesFusion(current)) return;
+  const options = current.fusionOptions ?? {}, source = importedCalendarAt(options.calendar, now);
+  const assessment = macroAssessment(source, now, macroOptions(options, id));
+  for (const event of assessment.alert ?? []) recordAlert(current, {
+    id: 'macro|' + event.id + '|' + event.scheduledAt, types: ['macro'], at: now,
+    reason: [event.name, event.country, event.currency, date(event.scheduledAt)].filter(Boolean).join(' · ')
+  });
+}
+
+function decideMarket(current, instrument, snapshot, at, archive, previous) {
+  const ordinary = current.decisionMode === FUSION ? null : evaluateDecision(snapshot, {
+    at, settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies, previous
+  });
+  if (!usesFusion(current)) return ordinary;
+  const trigger = snapshot.roles.trigger ?? snapshot.roles.setup;
+  const row = snapshot.frames[trigger];
+  const options = current.fusionOptions ?? {};
+  const models = current.fusion ??= {};
+  const model = models[seriesKey(instrument.id, trigger)] ??= createFusion(options.price);
+  const known = archive.series[trigger].intelligence?.history ?? [];
+  if (row?.data.status === 'ready') observeFusion(model, instrument, known, at, row.context, options.setups);
+  const broker = current.paperCapital?.settings.brokers[instrument.id];
+  const fusion = evaluateFusion(model, snapshot, {
+    mode: options.mode, at, settings: effectiveRisk(current), adaptive: options.adaptive,
+    account: current.paperCapital, guard: current.riskGuard, requireAccount: true,
+    macro: importedCalendarAt(options.calendar, at), macroRules: macroOptions(options, instrument.id), spreadTicks: broker?.spreadTicks, tickSize: broker?.tickSize
+  });
+  return ordinary ? mergeFusion(ordinary, fusion) : fusion;
+}
+
 function updateScanner(current, archive, interval, at, symbol, snapshot) {
   if (!platform.visible() || appMode !== 'live') return;
   const watched = current.scanner?.watch.includes(symbol) ?? false;
@@ -393,7 +496,10 @@ function updateScanner(current, archive, interval, at, symbol, snapshot) {
   if (previous?.frame === radarFrame && previous.candleCloseAt >= triggerInfo.lastCloseAt) return;
   const roles = Object.values(rolesFor(current)).filter(Boolean);
   if (roles.some(role => dataStatus(archive, role, at).status !== 'ready')) return;
-  const observation = radarObservation(snapshot(profileFor(current)), previous, {
+  const context = snapshot(profileFor(current));
+  const observation = usesFusion(current) ? { ...decideMarket(current, archive.instrument, context, at, archive, previous),
+    frame: radarFrame, observedAt: at, candleCloseAt: triggerInfo.lastCloseAt, direction: context.direction,
+    regime: context.frames[context.roles.structure]?.context?.regime } : radarObservation(context, previous, {
     settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies
   });
   if (!observation) return;
@@ -458,10 +564,8 @@ async function refreshSeries(instrument, interval, priority, process) {
               return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at,
                 reason: 'Candela trigger diretta non allineata al contesto confermato' };
             }
-            return { ...evaluateDecision(assessment, {
-              at, settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies,
-              previous: current.decisions?.[symbol]
-            }), candleCloseAt: bar.end, observedAt: at };
+            return { ...decideMarket(current, instrument, assessment, at, archive, current.decisions?.[symbol]),
+              candleCloseAt: bar.end, observedAt: at };
           } catch (error) {
             return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at, reason: 'Errore del decisore: ' + error.message };
           }
@@ -583,6 +687,7 @@ async function refresh() {
         if (recovered) monitoring.recovery = recovered;
         monitoring.lastCycle = now;
         checkFeedAge(current, now, historical);
+        if (!historical) macroAlerts(current, now);
       });
       if (!storageError && platform.visible() && plans.rows.length) lastPause = null;
       emitLocalAlerts();
@@ -718,6 +823,67 @@ $('key-form').onsubmit = async event => {
   });
   viewSince = instrumentSince = resumeAt = Date.now();
   void refresh();
+};
+
+const fusionForm = $('fusion-form');
+$('fusion-button').onclick = () => {
+  const options = state.fusionOptions ?? {}, fields = fusionForm.elements;
+  const adaptive = adaptiveSettings(options.adaptive), profit = profitSettings(options.profit);
+  fields.mode.value = options.mode ?? 'structure';
+  fields.multi.checked = Boolean(options.multi);
+  fields.calendar.checked = Boolean(options.requireCalendar);
+  fields.calendarFile.value = '';
+  fields.removeCalendar.checked = false;
+  fields.macroBefore.value = options.macroBefore ?? 15;
+  fields.macroAfter.value = options.macroAfter ?? 15;
+  fields.adaptive.checked = adaptive.enabled;
+  fields.preset.value = adaptive.preset;
+  fields.maxSpread.value = adaptive.maxSpreadTicks;
+  for (const id of ['drawdownAt', 'abnormal', 'drawdown', 'countertrend']) fields[id].value = adaptive[id];
+  fields.partials.checked = profit.enabled;
+  fields.targetFractions.value = profit.targets.join(',');
+  fields.lotFractions.value = profit.fractions.join(',');
+  fields.breakEven.checked = profit.breakEven;
+  fields.trailingATR.value = profit.trailingATR;
+  fields.trailingStructure.checked = profit.trailingStructure;
+  fields.reduceOnAbnormal.value = profit.reduceOnAbnormal;
+  const price = institutionalSettings(options.price);
+  for (const key of ['equalATR', 'gapATR', 'displacementATR', 'zoneLifetime']) fields[key].value = price[key];
+  $('fusion-feedback').textContent = options.calendar ? 'Calendario caricato · ' + options.calendar.source :
+    'Nessun calendario caricato. cTrader richiede un adattatore dati.';
+  $('fusion-settings').showModal();
+};
+$('fusion-close').onclick = () => $('fusion-settings').close();
+fusionForm.onsubmit = async event => {
+  event.preventDefault();
+  const fields = fusionForm.elements;
+  try {
+    const numbers = input => input.value.split(',').map(value => Number(value.trim()));
+    const file = fields.calendarFile.files[0];
+    if (file?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
+    const calendar = file ? importCalendar(await file.text()) : fields.removeCalendar.checked ? null : state.fusionOptions?.calendar;
+    if (![fields.macroBefore, fields.macroAfter].every(field => Number.isFinite(Number(field.value)) && Number(field.value) >= 0)) {
+      throw new RangeError('Finestra macro non valida');
+    }
+    const options = {
+      mode: fields.mode.value, multi: fields.multi.checked, calendar,
+      macroBefore: Number(fields.macroBefore.value), macroAfter: Number(fields.macroAfter.value),
+      price: institutionalSettings(Object.fromEntries(['equalATR', 'gapATR', 'displacementATR', 'zoneLifetime']
+        .map(key => [key, Number(fields[key].value)]))), requireCalendar: fields.calendar.checked,
+      adaptive: adaptiveSettings({ preset: fields.preset.value, enabled: fields.adaptive.checked, maxSpreadTicks: Number(fields.maxSpread.value),
+        drawdownAt: Number(fields.drawdownAt.value), ...(fields.preset.value === 'custom' ?
+          Object.fromEntries(['abnormal', 'drawdown', 'countertrend'].map(key => [key, Number(fields[key].value)])) : {}) }),
+      profit: profitSettings({ enabled: fields.partials.checked, targets: numbers(fields.targetFractions), fractions: numbers(fields.lotFractions),
+        breakEven: fields.breakEven.checked, trailingATR: Number(fields.trailingATR.value), trailingStructure: fields.trailingStructure.checked, reduceOnAbnormal: Number(fields.reduceOnAbnormal.value) })
+    };
+    await change(current => {
+      if (JSON.stringify(current.fusionOptions?.price) !== JSON.stringify(options.price)) current.fusion = {};
+      current.fusionOptions = options;
+      clearExperimentalSetups(current);
+    });
+    if (storageError) $('fusion-feedback').textContent = storageError;
+    else $('fusion-settings').close();
+  } catch (error) { $('fusion-feedback').textContent = error.message; }
 };
 
 const profileForm = $('profile-form');

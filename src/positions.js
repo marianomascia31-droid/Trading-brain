@@ -26,7 +26,7 @@ export function fillEntry(position, bar) {
 export function protectiveExit(position, bar, scheduled, decisionDelay = 0) {
   const trail = position.risk?.pendingTrail;
   if (trail && bar.t >= trail.observedAt + decisionDelay) {
-    position.stop = trail.price;
+    position.stop = position.direction > 0 ? Math.max(position.stop, trail.price) : Math.min(position.stop, trail.price);
     delete position.risk.pendingTrail;
   }
   const { direction, stop, target } = position;

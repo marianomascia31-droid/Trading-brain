@@ -1,4 +1,4 @@
-# Trading Brain V3.9 RC
+# Trading Brain V3.10
 
 Analisi tecnica e posizioni virtuali su un frontend statico in italiano. GitHub Pages può servire la radice del ramo con HTTPS, senza build o dipendenze runtime. Per una prova locale usare `python3 -m http.server 8000` e aprire http://localhost:8000. I moduli richiedono un’origine HTTP(S). I test si eseguono con Node.js 20+ e `npm test`.
 
@@ -263,3 +263,38 @@ Capacitor è il candidato per un prototipo che riutilizza l’interfaccia attual
 
 
 Nella prova della RC sul computer Cloud, il benchmark ha elaborato 20.700 timestamp M5 in circa 16 s con Core Momentum e 108 s con Multi-strategia, con picco RSS cumulativo di circa 370 MiB. Il test di migrazione ha usato gli asset della V3.5 effettivamente servita da GitHub Pages, verificati byte per byte sul commit 79a8c70. I test Chromium mobile hanno usato risposte provider controllate. I tempi e il consumo sul dispositivo Android fisico, l’accesso effettivo della chiave al piano Twelve Data e il funzionamento di una shell APK restano da verificare.
+
+## V3.10 · Institutional Fusion
+
+Institutional Fusion è una strategia sperimentale originale. Struttura, gap, blocchi candidati e sweep descrivono prezzi osservati. Non identificano chi ha negoziato o quali ordini ha eseguito. Nessun codice, modello o regola proprietaria è stato importato. I motori e gli identificativi precedenti restano disponibili. Fusion si seleziona singolarmente dal grafico o si abilita esplicitamente in Multi-strategia. In Strategy Lab è confrontabile singolarmente e si può includere in una nuova simulazione multi-strategia.
+
+### Milestone 1 · Prezzo e capitale
+
+Il motore elabora OHLC confermati, con timestamp di disponibilità e stato serializzabile. Gli swing interni ed esterni richiedono rispettivamente 2 e 5 barre su entrambi i lati, configurabili nel contratto. BOS e CHoCH riusano le classificazioni esistenti. MSS richiede un CHoCH con displacement concorde sulla stessa chiusura. Massimi e minimi uguali associano gli ultimi due swing omologhi entro 0,15 ATR precedente. Uno sweep supera un livello già osservato e richiude dal lato opposto. Le zone informative includono swing, livelli uguali e massimi/minimi delle sessioni già concluse.
+
+Un FVG richiede tre barre e uno spazio fra gli estremi della prima e della terza di almeno 0,10 ATR precedente. Un Order Block candidato è l’ultima candela opposta fra le cinque precedenti una rottura impulsiva. Il displacement richiede un corpo di almeno 1,15 ATR precedente. Il primo contatto mitiga una zona, la chiusura oltre il bordo remoto la invalida e 30 barre ne determinano la scadenza. Premium e discount sono le metà del range esterno, equilibrium è il punto medio. Compressione significa media dei range delle cinque barre precedenti entro il 65% della mediana dei 20 range precedenti. Espansione significa range corrente pari almeno a 1,40 volte quella mediana. Parametri e soglie sono ipotesi sperimentali.
+
+Il gestore condiviso delle uscite parziali è opzionale e si applica ai nuovi fill finanziati in paper e alle simulazioni con capitale avanzato. Il piano predefinito divide il lotto a metà, con TP1 a metà della distanza dal target originale e TP2 al target. È configurabile un terzo livello. Se la quantità liquidata o quella residua violerebbero lotto minimo o incremento, il parziale viene saltato. Stop e target nello stesso OHLC seguono la priorità prudenziale dello stop, con gap allo stop eseguito modellando l’apertura. I target favorevoli usano il limite. TP successivi sono registrati in ordine di prezzo. Slippage, spread, cambio, commissioni e overnight usano la contabilità paper. Il CLOSE finale aggrega tutti i parziali senza accreditarli due volte. Breakeven e trailing usano livelli confermati applicabili a una candela successiva alla decisione. La riduzione per volatilità anomala è opzionale e scatta al massimo una volta per posizione. Gap e costi variabili possono generare perdite anche se lo stop è stato alzato.
+
+### Milestone 2 · Setup e decisione
+
+I timeframe seguono il profilo esistente. Una guida superiore confermata classifica il regime e il trigger valuta soltanto barre confermate. La sequenza e l’ancora sono congelate alla formazione. La scadenza è in barre del trigger. La chiusura oltre l’ancora o l’invalidazione della zona rende il candidato inammissibile. Lo stop è l’ancora con margine ATR della configurazione e il target è il primo livello opposto disponibile. Il rapporto rischio/rendimento minimo resta quello configurato.
+
+| Setup | Formazione, trigger e ancora | Scadenza | Regimi ammessi |
+| --- | --- | --- | --- |
+| Liquidity Sweep Reversal | Sweep osservato, poi close oltre l’altro estremo della barra di sweep. Ancora sull’estremo spazzato. | 5 barre | Rialzista, ribassista, laterale, espansione |
+| Imbalance Recovery | Prima mitigazione FVG, poi close oltre il bordo vicino. Ancora sul bordo remoto. | 6 barre | Rialzista, ribassista, compressione, espansione |
+| Order Block Reaction | Prima mitigazione del blocco candidato, poi close oltre il bordo vicino. Ancora sul bordo remoto. | 6 barre | Rialzista, ribassista, espansione |
+| Premium & Discount | Candela direzionale nella metà favorevole del range, poi close oltre il suo estremo. Ancora sull’estremo opposto del range esterno. | 8 barre | Rialzista, ribassista, laterale |
+| Accumulation Expansion | Range compresso congelato, poi close in espansione oltre un suo bordo. Ancora opposta. Una barra ambigua che tocca entrambi i bordi e richiude dentro invalida. | 5 barre | Compressione, espansione, rialzista, ribassista, laterale |
+| Structural Displacement | BOS o MSS impulsivo, poi close oltre l’estremo direzionale della rottura. Ancora sull’altro estremo. | 4 barre | Rialzista, ribassista, espansione |
+
+I quattro livelli valutano contesto e regime, setup istituzionale, conferme e costi, e infine rischio. Il punteggio assegna 70 punti alle condizioni obbligatorie, 15 al momentum concorde e 15 allo spread entro il 10% della distanza dello stop. I contributi non sono probabilità. Un conflitto di direzione annulla l’ingresso. Il rischio viene controllato al segnale e verificato di nuovo al fill. Fusion usa il conto paper e le specifiche broker. Le riduzioni adattive applicano il minore fra i moltiplicatori pertinenti e non aumentano la size. Prop Firm Challenge, Funded e Personalizzato sono scenari di simulazione, senza equivalenza a regole di una società specifica. Limiti giornalieri, margine e tetti di esposizione usano i controlli esistenti.
+
+### Milestone 3 · Dati esterni e ricerca
+
+Il calendario opzionale si importa in JSON nell’app o nella simulazione. La radice contiene **source**, **coverage** con **from** e **to**, e **events**. Ogni evento ha **id**, **name**, **country**, **currency**, **importance**, **scheduledAt**, **knownAt**, **previous**, **consensus** e **releases**. I timestamp sono epoch millisecondi o ISO con timezone esplicita. Le pubblicazioni e revisioni sono registrate come coppie **at** e **actual**. I campi **consensusKnownAt** e **previousKnownAt** indicano quando le stime erano conoscibili. La provenienza e la disponibilità vanno verificate nella fonte usata per l’export. Fuori dalla copertura il calendario è indisponibile. La modalità Structure può bloccare gli ingressi nella finestra macro o richiedere la presenza del calendario. La modalità Macro mostra eventi e avvisi locali configurabili. Adaptive aggiunge lo studio della reazione successiva con sole candele osservabili. Nessuna modalità genera segnali basati su previsioni macro.
+
+Intermarket usa rendimenti logaritmici sugli intervalli esattamente abbinati delle serie già confermate e presenti nella cache dello scanner. SPY e QQQ sono ETF informativi, esplicitamente indicati come proxy. US30, DAX, indice del dollaro e rendimenti non hanno una fonte collegata. L’adattatore cTrader predisposto è in sola lettura e richiede un client autenticato. Per la validazione servono dati sincronizzati, calendario con timestamp di disponibilità e serie delle revisioni, spread osservati, conversioni, slippage e specifiche broker. Il calendario non richiede un abbonamento all’app. La disponibilità degli strumenti resta quella della fonte scelta.
+
+Il contratto modello versiona feature, orizzonte in barre e timestamp e rappresenta i valori mancanti con null. Un futuro addestramento Python può iniziare da una regressione logistica regolarizzata e un albero poco profondo. Confrontarli con Fusion deterministica sullo stesso feed e con gli stessi costi, usando finestre temporali successive, preprocessing stimato soltanto sul training, embargo fra split in presenza di orizzonti sovrapposti e calibrazione valutata separatamente. Nessun modello o rete è addestrato, collegato o usato per segnali in questa versione.

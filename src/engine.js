@@ -69,7 +69,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, manageProfit
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -127,7 +127,9 @@ export function processBatch(state, {
         }
       }
       if (position.status === 'open' && bar.t >= position.entry.at) {
-        const exit = protectiveExit(position, bar, scheduledExit?.(position, bar), decisionDelay);
+        const evaluateExit = () => protectiveExit(position, bar, scheduledExit?.(position, bar), decisionDelay);
+        const exit = position.profit && manageProfit ?
+          manageProfit(position, bar, observedAt, { evaluateExit, decisionDelay, reliable: !blocked && !revisions }) : evaluateExit();
         if (exit) {
           closePosition(state, position, bar, observedAt, exit);
           onPositionClosed?.(position, bar, observedAt);

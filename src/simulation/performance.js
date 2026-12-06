@@ -89,13 +89,14 @@ export function resultsCsv(report) {
   const columns = ['variant', 'capitalProfile', 'labScenario', 'currency', 'strategy', 'instrument', 'frame', 'regime', 'direction', 'entryAt', 'exitAt', 'entryRaw', 'entryPrice',
     'initialStop', 'exitRaw', 'exitPrice', 'size', 'lots', 'margin', 'riskBudget', 'initialRisk',
     'entrySpreadTicks', 'exitSpreadTicks', 'entryRate', 'exitRate', 'gross', 'friction', 'fees', 'overnight', 'net', 'r', 'reason',
-    'strategyVersion', 'signalAt', 'signalCandleAt', 'signalReference', 'score', 'contributions', 'signalATR', 'entryATR',
+    'partials', 'strategyVersion', 'signalAt', 'signalCandleAt', 'signalReference', 'score', 'contributions', 'signalATR', 'entryATR',
     'entrySession', 'entryRegime', 'durationMinutes', 'mfe', 'mae', 'mfeR', 'maeR'];
   const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
   return [columns.join(','), ...report.flatMap(({ variant, capitalProfile, labLabel, currency, trades }) => trades.map(trade => {
     const row = { variant, capitalProfile, labScenario: labLabel, currency: currency ?? 'USD', ...trade,
       entrySpreadTicks: trade.spec?.spreadTicks, entryRate: trade.spec?.quoteToEur,
-      contributions: trade.contributions ? JSON.stringify(trade.contributions) : null };
+      contributions: trade.contributions ? JSON.stringify(trade.contributions) : null,
+      partials: trade.partials?.length ? JSON.stringify(trade.partials) : null };
     for (const key of ['entryAt', 'exitAt', 'signalAt', 'signalCandleAt']) {
       if (row[key] != null) row[key] = new Date(row[key]).toISOString();
     }

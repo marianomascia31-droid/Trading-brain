@@ -1,3 +1,6 @@
+import { importCalendar } from '../institutional/inputs.js';
+import { adaptiveSettings } from '../institutional/adaptive-risk.js';
+import { profitSettings } from '../institutional/profit.js';
 import { ENTRY_CHECKS } from './lab.js';
 import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
@@ -230,6 +233,10 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       daily.append(list);
       stats.append(daily);
     }
+    if (report.fusion?.decision) {
+      stats.append(element('p', 'Institutional Fusion · ' + report.fusion.mode + ' · ' + report.fusion.decision.reason));
+      for (const stage of report.fusion.decision.stages ?? []) stats.append(element('div', 'Livello ' + stage.level + ' · ' + stage.reason));
+    }
     if (!report.decisionChecks) stats.append(element('p', 'Dati insufficienti per una valutazione operativa.'));
     else if (s.insufficient) stats.append(element('p', 'Campione sotto 30 operazioni chiuse.'));
     if (report.analysis && !report.coverageComplete) stats.append(element('p', 'Copertura incompleta ai confini del periodo richiesto.'));
@@ -258,6 +265,8 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       if (trade.lots != null) more.append(element('div', 'Lotti ' + trade.lots + ' · margine € ' + number(trade.margin) +
         ' · spread tick ' + trade.spec.spreadTicks + ' → ' + trade.exitSpreadTicks + ' · € per valuta quotata ' +
         number(trade.spec.quoteToEur, 5) + ' → ' + number(trade.exitRate, 5)));
+      for (const partial of trade.partials ?? []) more.append(element('div', partial.label + ' · lotto ' +
+        partial.lots + ' · netto ' + number(partial.net)));
       for (const item of trade.contributions ?? []) {
         more.append(element('div', item.label + ' · ' + item.points + '/' + item.weight));
       }
@@ -270,7 +279,9 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   function updateReplay(force = false) {
     const view = replay?.view() ?? { bars: [], marks: [], position: null, progress: 0, total: 0 };
     chart.render({ key: chartKey, frame: config?.frame, bars: view.bars, marks: view.marks, position: view.position,
-      studyLines: studyLines(view.study),
+      studyLines: [...studyLines(view.study), ...(view.position?.profit?.targets ?? []).map((price, i) => ({
+        price, title: 'TP' + (i + 1), from: view.position.entry.at
+      }))],
       format: value => number(value, config?.instrument.digits ?? 2) });
     $('replay-counter').textContent = view.progress + ' / ' + view.total + ' candele · ' +
       (view.bars.length ? when(view.bars.at(-1).end) : 'in attesa') +
@@ -400,7 +411,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     const capitalComparison = !lab && mode === 'backtest' && advanced && $('sim-capital-compare').checked;
     const variants = mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
-    let costs, risk, capital, research, filters, validation, opening;
+    let costs, risk, capital, research, filters, validation, opening, fusion;
     try {
       costs = simulationCosts(Object.fromEntries(Object.keys(DEFAULT_COSTS).map(key => [key, Number(inputs[key].value)])));
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
@@ -412,6 +423,15 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
           ruinFraction: Number(inputs.ruinPercent.value) / 100, losses: Number(inputs.losses.value),
           lossMultiple: Number(inputs.lossMultiple.value) });
       }
+      const list = input => input.value.split(',').map(value => Number(value.trim()));
+      fusion = { mode: inputs.fusionMode.value, multi: inputs.fusionMulti.checked,
+        requireCalendar: inputs.simRequireCalendar.checked, macroBefore: Number(inputs.simMacroBefore.value),
+        macroAfter: Number(inputs.simMacroAfter.value),
+        adaptive: adaptiveSettings({ preset: inputs.simAdaptive.value || 'custom', enabled: Boolean(inputs.simAdaptive.value) }),
+        profit: profitSettings({ enabled: advanced && inputs.simPartials.checked, targets: list(inputs.simTargets),
+          fractions: list(inputs.simFractions), breakEven: inputs.simBreakeven.checked, trailingATR: Number(inputs.simProfitTrail.value),
+          trailingStructure: inputs.simStructuralTrail.checked, reduceOnAbnormal: Number(inputs.simReduction.value) })
+      };
       filters = baselineFilters({ minStopATR: Number(inputs.minStopATR.value), maxStopATR: Number(inputs.maxStopATR.value),
         maxSpreadStop: Number(inputs.maxSpreadPercent.value) / 100, latencyMinutes: Number(inputs.latencyMinutes.value) });
       if (mode === 'backtest' && inputs.validation.value) {
@@ -425,7 +445,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     stopTask();
     const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
-      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab };
+      threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
     config = { instrument, frame: options.frame };
     const source = inputs.source.value;
     running = true;
@@ -439,6 +459,9 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     $('sim-output').hidden = true;
     controller = new AbortController();
     try {
+      const macroFile = inputs.simCalendar.files[0];
+      if (macroFile?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
+      if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
       let dataset;
       if (source === 'csv') {
         const file = inputs.csv.files[0];
