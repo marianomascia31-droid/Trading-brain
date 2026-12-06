@@ -1,3 +1,4 @@
+import { isPriceStudy, studyDecision } from '../price-action/modules.js';
 import { riskSettings, structuralRisk } from './risk.js';
 import { strategies } from './registry.js';
 
@@ -8,8 +9,8 @@ const sign = value => value === 'up' ? 1 : value === 'down' ? -1 : 0;
 export function evaluateDecision(snapshot, { at, settings: config, position, previous, enabledStrategies } = {}) {
   const settings = riskSettings(config);
   const trace = [];
-  const report = (strategy, status, reason, score = null) =>
-    trace.push({ id: strategy.id, name: strategy.name, status, reason, score });
+  const report = (strategy, status, reason, score = null, compatible = false) =>
+    trace.push({ id: strategy.id, name: strategy.name, status, reason, score, compatible });
   const result = decision => ({ ...decision, threshold: settings.minimumScore, strategies: trace, version: DECISION_VERSION });
   const noTrade = reason => {
     if (!trace.length) for (const strategy of strategies) report(strategy, 'excluded',
@@ -18,6 +19,7 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
   };
   if (position) return { ...noTrade('Una posizione virtuale per strumento'), state: position.entry ? 'open' : 'pending',
     setup: position.setup ?? null };
+  if (enabledStrategies?.length && enabledStrategies.every(isPriceStudy)) return noTrade(studyDecision(enabledStrategies[0]).reason);
   if (!snapshot || !Number.isFinite(at) || !Number.isFinite(snapshot.observedAt) || snapshot.observedAt > at) {
     return noTrade('Snapshot multi-timeframe non disponibile all’ora della decisione');
   }
@@ -70,18 +72,26 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
     }
     const idea = strategy.assess(input);
     if (idea.excluded) {
-      report(strategy, 'excluded', idea.excluded);
+      report(strategy, 'excluded', idea.excluded, null, true);
       continue;
     }
+    const pivot = trigger.structure.internal[idea.direction > 0 ? 'high' : 'low'];
+    const boundary = idea.direction > 0 ? trigger.levels.previousHigh : trigger.levels.previousLow;
+    const level = ['breakout', 'compression-breakout'].includes(strategy.id) ? boundary :
+      strategy.id === 'range' ? idea.anchor : pivot?.broken ? null : pivot?.price;
     const setup = { strategyId: strategy.id, name: strategy.name, strategyVersion: strategy.version,
       decisionVersion: DECISION_VERSION, frame, direction: idea.direction, reference, anchor: idea.anchor ?? null,
       candleCloseAt: data.lastCloseAt, observedAt: at, profile: snapshot.profile, roles: { ...snapshot.roles },
-      reason: idea.reason, trigger: strategy.trigger, invalidation: strategy.invalidation };
+      reason: idea.reason, trigger: strategy.trigger, invalidation: strategy.invalidation,
+      evidence: { satisfied: ['Dati confermati e regime compatibile', idea.reason],
+        missing: Number.isFinite(idea.anchor) ? [] : ['Livello di difesa da definire'], level: Number.isFinite(level) ? level : null } };
     if (!idea.trigger) {
-      report(strategy, 'forming', strategy.trigger);
+      report(strategy, 'forming', strategy.trigger, null, true);
+      setup.evidence.missing.push(strategy.trigger);
       forming.push({ ...setup, waiting: strategy.trigger });
       continue;
     }
+    setup.evidence.satisfied.push('Trigger osservato sulla candela confermata');
     const risk = structuralRisk({ ...idea, reference, atr, targets: idea.targets ?? targetLevels, settings });
     // Mandatory information earns the base once. Optional families contribute only on the trigger frame.
     const momentum = sign(trigger.momentum.direction) === idea.direction && !trigger.momentum.weakening;
@@ -94,12 +104,13 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
     if (!risk || score < settings.minimumScore) {
       const waiting = risk ? 'Score tecnico sotto la soglia sperimentale (' + settings.minimumScore + ')' :
         'Stop, target o rapporto rischio/rendimento non idonei';
-      report(strategy, 'excluded', waiting, score);
-      forming.push({ ...setup, waiting });
+      report(strategy, 'excluded', waiting, score, true);
+      setup.evidence.missing.push(waiting);
+      forming.push({ ...setup, waiting, score });
       continue;
     }
     setup.regime = guide.regime;
-    report(strategy, 'confirmed', setup.reason, score);
+    report(strategy, 'confirmed', setup.reason, score, true);
     confirmed.push({ ...setup, risk, score, contributions, atr });
   }
   if (new Set(confirmed.map(item => item.direction)).size > 1) {
@@ -115,9 +126,9 @@ export function evaluateDecision(snapshot, { at, settings: config, position, pre
       if (row.id === winner.strategyId) row.status = 'selected';
       else Object.assign(row, { status: 'excluded', reason: 'Precedenza al setup ' + winner.name });
     }
-    return result({ state: 'confirmed', setup: winner, reason: winner.reason });
+    return result({ state: 'confirmed', setup: winner, reason: winner.reason, candidates: forming });
   }
   const emerging = forming.sort((a, b) => priority.indexOf(a.strategyId) - priority.indexOf(b.strategyId))[0];
-  return emerging ? result({ state: 'forming', setup: emerging, reason: emerging.waiting }) :
+  return emerging ? result({ state: 'forming', setup: emerging, reason: emerging.waiting, candidates: forming }) :
     noTrade('Nessuna strategia compatibile ha un setup sufficiente');
 }

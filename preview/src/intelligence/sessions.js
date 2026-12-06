@@ -20,7 +20,10 @@ function wall(zone, date, minuteOfDay) {
   return date + minuteOfDay * MINUTE - (localClock(zone, noon) - noon);
 }
 
+const calendar = new Map();
 function windows(definition, hours) {
+  const key = [definition.zone, hours.start, hours.end].join('|');
+  if (calendar.has(key)) return calendar.get(key);
   const first = Math.floor(localClock(definition.zone, hours.start) / DAY) * DAY;
   const last = Math.floor(localClock(definition.zone, hours.end - 1) / DAY) * DAY;
   const result = [];
@@ -29,6 +32,8 @@ function windows(definition, hours) {
     const end = Math.min(hours.end, wall(definition.zone, day, definition.to));
     if (start < end) result.push({ start, end });
   }
+  if (calendar.size >= 1024) calendar.delete(calendar.keys().next().value);
+  calendar.set(key, result);
   return result;
 }
 

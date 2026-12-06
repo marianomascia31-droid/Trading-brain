@@ -1,12 +1,17 @@
+import { STUDY_IDS } from '../price-action/modules.js';
+import { normalizeOpeningMinutes } from '../price-action/opening-pulse.js';
+import { strategyLabel, variantLabel } from '../strategies/names.js';
 import { classifyFeedBars, frames, GRACE, MINUTE, parseTimestamp, sameBar } from '../market.js';
+import { BASELINE_VARIANTS, isBaseline } from './baseline-variants.js';
 import { resolveRoles } from '../multi-timeframe/analysis.js';
 
 const DAY = 1440 * MINUTE;
-export const VARIANTS = [
-  ['baseline', 'Baseline V2'], ['trend', 'Trend Following'], ['pullback', 'Pullback'],
-  ['breakout', 'Breakout'], ['reversal', 'Reversal'], ['range', 'Range Trading'],
-  ['compression-breakout', 'Compression Breakout'], ['multi', 'Multi-strategia']
-];
+export const VARIANTS = ['baseline', 'trend', 'pullback', 'breakout', 'reversal', 'range', 'compression-breakout']
+  .map(id => [id, strategyLabel(id)]).concat([['multi', 'Multi-strategia']]);
+
+export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
+  .map(([id, label]) => [id, variantLabel(id, label)]);
+export const simulationFrameSize = frame => frame === 'M1' ? MINUTE : frames[frame].ms;
 
 export function simulationRoles(frame, profile) {
   if (frame === 'D1') return null;
@@ -20,8 +25,8 @@ export function simulationRoles(frame, profile) {
 }
 
 export function simulationFrames({ frame, profile, variants }) {
-  const roles = variants.some(variant => variant !== 'baseline') ? simulationRoles(frame, profile) : null;
-  return [...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean)])];
+  const roles = variants.some(variant => !isBaseline(variant) && variant !== 'opening-pulse') ? simulationRoles(frame, profile) : null;
+  return [...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean), ...(variants.includes('opening-pulse') ? ['M1'] : [])])];
 }
 
 function csvRow(line, separator) {
@@ -49,34 +54,46 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   if (new Set(header).size !== header.length || ![timestamp, 'open', 'high', 'low', 'close'].every(name => header.includes(name))) {
     throw new Error('Colonne richieste: timestamp, open, high, low, close');
   }
-  const input = new Map(), availability = new Map();
+  const input = new Map(), availability = new Map(), quotes = new Map();
   for (const [i, line] of lines.slice(1).entries()) {
     const values = csvRow(line, separator);
     if (values.length !== header.length) throw new Error('Numero di campi errato alla riga ' + (i + 2));
     const row = Object.fromEntries(header.map((name, k) => [name, values[k]]));
     const frame = (row.timeframe || defaultFrame).toUpperCase();
-    if (!Object.hasOwn(frames, frame)) throw new Error('Timeframe non valido alla riga ' + (i + 2));
+    if (frame !== 'M1' && !Object.hasOwn(frames, frame)) throw new Error('Timeframe non valido alla riga ' + (i + 2));
     if (row.symbol && row.symbol !== instrument.id) throw new Error('Strumento diverso alla riga ' + (i + 2));
     const stamp = parseTimestamp(row[timestamp], frame === 'D1');
     const key = frame + '|' + stamp;
     const arrival = row.available_at ? parseTimestamp(row.available_at) : null;
     if (availability.has(key) && arrival !== availability.get(key)) throw new Error('Disponibilità discordante per la stessa candela');
     availability.set(key, arrival);
+    const quote = {};
+    for (const [source, field, minimum] of [['spread_ticks', 'spreadTicks', 0], ['quote_to_eur', 'quoteToEur', Number.MIN_VALUE]]) {
+      if (!row[source]) continue;
+      const value = Number(row[source]);
+      if (!Number.isFinite(value) || value < minimum) throw new Error(source + ' non valido alla riga ' + (i + 2));
+      quote[field] = value;
+    }
+    if (quotes.has(key) && JSON.stringify(quotes.get(key)) !== JSON.stringify(quote)) {
+      throw new Error('Dati di esecuzione discordanti per la stessa candela');
+    }
+    quotes.set(key, quote);
     if (!input.has(frame)) input.set(frame, []);
     input.get(frame).push({ ...row, datetime: row[timestamp] });
   }
   const series = {}, warnings = [];
   for (const [frame, rows] of input) {
-    const { bars, validation } = classifyFeedBars(rows, instrument, frame, now);
-    if (validation.rejected) throw new Error(frame + ': ' + Object.keys(validation.reasons).join(', '));
-    if (validation.displayOnly) warnings.push(frame + ': ' + validation.displayOnly + ' barre incompatibili escluse');
+    const { bars, validation } = frame === 'M1' ? { bars: normalizeOpeningMinutes(rows, now) } :
+      classifyFeedBars(rows, instrument, frame, now);
+    if (validation?.rejected) throw new Error(frame + ': ' + Object.keys(validation.reasons).join(', '));
+    if (validation?.displayOnly) warnings.push(frame + ': ' + validation.displayOnly + ' barre incompatibili escluse');
     series[frame] = bars.map(bar => {
       const availableAt = availability.get(frame + '|' + bar.sourceAt) ?? bar.end + GRACE;
       if (availableAt < bar.end + GRACE || availableAt > now) {
         if (availableAt > now && !availability.get(frame + '|' + bar.sourceAt)) return null;
         throw new Error(frame + ': available_at fuori dall’intervallo consentito');
       }
-      return { ...bar, availableAt };
+      return { ...bar, availableAt, ...quotes.get(frame + '|' + bar.sourceAt) };
     }).filter(Boolean);
   }
   return { instrument, series, warnings, source: 'CSV' };
@@ -89,7 +106,7 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
     if (signal?.aborted) throw new Error('Acquisizione annullata');
     if (stopped) break;
     const bars = new Map();
-    const warmup = Math.ceil(300 * frames[frame].ms / DAY * 1.6) * DAY + 4 * DAY;
+    const warmup = Math.ceil(300 * simulationFrameSize(frame) / DAY * 1.6) * DAY + 4 * DAY;
     const from = start - warmup;
     let before = Math.min(end, now() + 1000);
     let reached = false;

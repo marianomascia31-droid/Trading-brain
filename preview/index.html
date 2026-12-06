@@ -2,10 +2,14 @@
 <html lang="it">
 <head>
 <meta name="trading-brain-storage" content="preview">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/png" href="./icons/icon-192.png">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.twelvedata.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="theme-color" content="#121820">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.5</title>
+<title>Trading Brain V3.9 RC</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -35,34 +39,39 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #onb.on{background:var(--up);color:#fff}
 #wrap{flex:1;min-height:0;position:relative;background:var(--sf)}
 #cv{display:block;touch-action:pan-y}
-#badge{position:absolute;left:8px;top:8px;max-width:calc(100% - 70px);background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:7px 10px;font-size:13px;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+#badge{display:flex;align-items:center;gap:8px;text-align:left;width:100%;min-height:42px;padding:4px 8px;cursor:pointer;font-size:13px}
 #badge b{font-size:15px}
 #badge span{display:block;font-size:12px;line-height:1.5}
 #feed{padding:5px 10px;background:var(--sf);color:var(--mu);font-size:12px;border-bottom:1px solid var(--bd)}
 #menu,.bar button{min-height:44px}
-#badge{max-width:calc(100% - 38px);max-height:45%;overflow:auto}
+#badge{flex-wrap:wrap;gap:3px 8px}
 #badge:empty{display:none}
-#ledger,#risk-settings{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;width:min(90vw,640px);max-height:80dvh;padding:14px}
-#ledger::backdrop,#risk-settings::backdrop{background:#0008}
+#ledger,#risk-settings,#paper-capital{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;width:min(90vw,640px);max-height:80dvh;padding:14px}
+#ledger::backdrop,#risk-settings::backdrop,#paper-capital::backdrop{background:#0008}
 #ledger form{display:flex;justify-content:space-between;align-items:center;gap:12px}
 #ledger h2{margin:0;font-size:18px}
 #ledger button{min-height:44px;background:var(--gr);border-radius:8px;padding:0 12px}
 #records{padding-left:22px}
 #records li{padding:8px 0;border-bottom:1px solid var(--bd);overflow-wrap:anywhere}
 #last,#chg{white-space:nowrap}
-#workspace-surface{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+#workspace-surface{flex:1;min-height:min(34dvh,230px);display:flex;flex-direction:column;position:relative}
 #panel-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--sf);border-bottom:1px solid var(--bd)}
 #panel-strip > details{min-width:0}
-#decision-bar{display:flex;align-items:center;gap:8px;padding:4px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
+#panel-strip:has(#price-study:not([hidden])){grid-template-columns:repeat(5,minmax(0,1fr))}
+#price-study-body div{margin-block:4px}
+#opening-settings label{display:block}
+#opening-settings input{width:4em;min-height:36px;font:inherit}
+#opening-settings button{background:var(--gr);min-height:36px;border-radius:8px}
+#decision-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 10px;background:var(--sf);border-bottom:1px solid var(--bd)}
 #decision-bar select{font:inherit;min-width:0;max-width:100%;min-height:36px}
-#decision-bar button,#risk-settings button{min-height:40px;background:var(--gr);border-radius:8px;padding:0 10px}
+#decision-bar button,#risk-settings button,#paper-capital button{min-height:40px;background:var(--gr);border-radius:8px;padding:0 10px}
 #risk-settings label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 #risk-settings input[type=number]{font:inherit;width:5rem}
 #risk-settings label.strategy-option{justify-content:flex-start}
 #risk-settings form{display:grid;gap:5px}
 #risk-settings fieldset{margin:0;padding:8px;border:1px solid var(--bd)}
 #panel-strip > details > summary{padding:7px 8px;cursor:pointer;font-weight:600;min-height:44px;font-size:12px;box-sizing:border-box}
-#intelligence-body,#mtf-body,#diagnostics-content,#decision-diagnostics-content{position:absolute;z-index:5;left:0;right:0;bottom:0;background:var(--sf);border-top:1px solid var(--bd);box-shadow:0 -4px 16px rgba(0,0,0,.12);max-height:min(42%,270px);overflow:auto;padding:6px 10px;overscroll-behavior:contain}
+#intelligence-body,#mtf-body,#diagnostics-content,#decision-diagnostics-content,#price-study-body{position:absolute;z-index:5;left:0;right:0;bottom:0;background:var(--sf);border-top:1px solid var(--bd);box-shadow:0 -4px 16px rgba(0,0,0,.12);max-height:min(42%,270px);overflow:auto;padding:6px 10px;overscroll-behavior:contain}
 #intelligence-controls{display:flex;flex-wrap:wrap;gap:0 12px;align-items:center}
 #intelligence-controls label{display:flex;align-items:center;gap:4px;min-height:38px}
 #intelligence-controls select{font:inherit}
@@ -74,10 +83,16 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #mtf-body select{font:inherit}
 #mtf-body button{background:var(--gr);border-radius:8px;min-height:36px;padding:0 10px}
 #mtf-quota,#mtf-budget-error,#mtf-role-error{font-size:12px;color:var(--mu)}
-#live-workspace{display:flex;flex-direction:column;flex:1;min-height:0}
+#live-workspace{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto}
 [hidden]{display:none!important}
 #simulation{flex:1;overflow:auto;min-height:0;padding:10px 12px;background:var(--sf)}
 #simulation form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;margin:8px 0}
+.capital-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px;margin:8px 0}
+.capital-fields fieldset{margin:0;min-width:0;border:1px solid var(--bd);border-radius:8px}
+.capital-fields label{display:grid;gap:3px;margin:6px 0;font-size:13px}
+.capital-fields input:not([type=checkbox]),.capital-fields select{box-sizing:border-box;width:100%;min-height:36px;font:inherit}
+#paper-capital summary{cursor:pointer}
+#paper-capital button{margin:6px 0}
 #simulation label{display:grid;gap:3px;min-width:0}
 #simulation :is(input,select,button){font:inherit;min-height:38px;max-width:100%;box-sizing:border-box}
 #simulation button{background:var(--gr);border-radius:8px;padding:0 10px}
@@ -95,13 +110,53 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #sim-comparison td,#sim-comparison th{padding:6px;border-bottom:1px solid var(--bd);text-align:left}
 #sim-trades,#sim-groups,#decision-diagnostics-content ul{padding-left:22px}
 #simulation-status,#replay-counter,#decision-diagnostics-content{font-size:13px;overflow-wrap:anywhere}
+.live-view{flex:1;min-height:0;overflow:auto;padding:10px 12px;background:var(--bg)}
+.live-view h1{font-size:1.2rem;margin:0 0 8px}
+.live-view h2{font-size:1.05rem;margin:12px 0 6px}
+.live-view p,.live-view li{overflow-wrap:anywhere}
+.live-view summary{cursor:pointer;min-height:34px}
+.live-view button{background:var(--gr);min-height:40px;padding:4px 10px;border-radius:8px}
+.live-view label{display:inline-flex;align-items:center;gap:6px;min-height:36px;margin-right:8px}
+.live-view input:is([type=number],[type=text],:not([type])){font:inherit;min-height:36px;max-width:100%;box-sizing:border-box}
+.live-view fieldset{margin:8px 0;border:1px solid var(--bd);border-radius:8px;min-width:0}
+.live-view dl{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+.live-view dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.live-view ol{padding-left:22px}
+.live-view article{padding:10px;border:1px solid var(--bd);border-radius:10px;background:var(--sf)}
+.live-view article p,.live-view li p{margin:5px 0}
+#scanner-cards{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+#scanner-cards article>strong{margin-inline-start:8px}
+#guard-limits{display:grid;gap:4px;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}
+#guard-limits label{display:grid}
+#alert-types{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr))}
+#risk-groups fieldset input:not([type=checkbox]){display:block;width:100%;margin-bottom:5px}
+#app-mode{padding-inline:6px;gap:3px}
+#app-mode button{flex:0 0 auto;min-height:40px;padding-inline:8px}
+
+#trade-ticket{background:var(--sf);border-bottom:1px solid var(--bd);padding:0 8px}
+#ticket-reason{font-size:12px;margin:0 6px 5px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ticket-details{max-height:min(23dvh,155px);overflow:auto;padding:2px 4px 8px}
+#ticket-details p{margin:4px 0}
+#ticket-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:4px}
+#ticket-metrics span{padding:4px;background:var(--gr);border-radius:5px}
+.ticket-buy{color:var(--up)}.ticket-sell{color:var(--dn)}.ticket-close{color:var(--cl)}
+[data-chart-nav]{padding:2px 5px}
+[data-chart-nav] button{min-height:36px;flex-shrink:0}
+[data-chart-cursor]{color:var(--mu);display:block;padding:0 6px;font-size:12px;min-height:0}
+[data-chart-cursor]:not(:empty){min-height:18px}
+#profile-settings,#key-settings{color:var(--tx);background:var(--sf);border:1px solid var(--bd);border-radius:12px;max-width:90vw}
+#profile-settings label,#key-settings label{display:grid;margin:10px 0}
+#profile-settings :is(select,button),#key-settings :is(input,button){min-height:40px}
 </style>
 </head>
 <body>
 <nav class="bar" id="app-mode" aria-label="Modalità">
-  <button data-mode="live" class="on" aria-pressed="true">Mercato live</button>
-  <button data-mode="replay" aria-pressed="false">Market Replay</button>
-  <button data-mode="backtest" aria-pressed="false">Backtesting</button>
+  <button data-mode="scanner" aria-pressed="false">Scanner</button>
+  <button data-mode="live" class="on" aria-pressed="true">Grafico</button>
+  <button data-mode="signals" aria-pressed="false">Segnali</button>
+  <button data-mode="capital" aria-pressed="false">Capitale</button>
+  <button data-mode="replay" aria-pressed="false">Replay</button>
+  <button data-mode="backtest" aria-pressed="false">Strategy Lab</button>
 </nav>
 <div id="live-workspace">
 <header>
@@ -112,13 +167,21 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </header>
 <div class="bar" id="tfs"></div>
 <div class="bar" id="tools">
-  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
+  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
 </div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="decision-bar">
-  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Baseline V2</option><option value="experimental">Multi-strategia sperimentale</option></select>
-  <button id="risk-button" hidden>Rischio</button>
+  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum</option><option value="experimental">Multi-strategia sperimentale</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
+  <button id="risk-button" hidden>Strategie</button>
+  <button id="paper-capital-button">Capitale paper</button>
+  <button id="profile-button">Profilo</button>
+  <button id="app-update" hidden>Aggiorna app</button>
 </div>
+<section id="trade-ticket" aria-label="Riepilogo operativo">
+  <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
+  <p id="ticket-reason"></p>
+  <div id="ticket-details" hidden></div>
+</section>
 <div id="workspace-surface">
 <div id="panel-strip">
 <details id="intelligence">
@@ -163,12 +226,28 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <summary>Diagnostica feed</summary>
   <div id="diagnostics-content"></div>
 </details>
+<details id="price-study" hidden>
+  <summary>Price Action</summary>
+  <div id="price-study-body">
+    <div id="price-study-content"></div>
+    <form id="opening-settings" hidden>
+      <label>Limite giornaliero per strumento <input name="dailyLimit" type="number" min="1" max="100" step="1" required></label>
+      <button>Salva limite</button><div id="opening-feedback" role="status"></div>
+    </form>
+  </div>
+</details>
 <details id="decision-diagnostics">
   <summary>Decisione live</summary>
   <div id="decision-diagnostics-content"></div>
 </details>
 </div>
-<div id="wrap"><canvas id="cv" aria-label="Grafico delle candele e dei segnali"></canvas><button id="badge" aria-expanded="false"></button></div>
+<div class="bar" data-chart-nav aria-label="Navigazione grafico">
+  <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
+  <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
+  <button data-chart="latest">Ultima</button><button data-chart="undo">Annulla disegno</button>
+</div>
+<output data-chart-cursor aria-label="Candela osservata"></output>
+<div id="wrap"><canvas id="cv" tabindex="0" aria-label="Grafico delle candele e dei segnali. Frecce per scorrere, più e meno per lo zoom."></canvas></div>
 </div>
 <dialog id="ledger" aria-labelledby="ledger-title">
   <form method="dialog"><h2 id="ledger-title">Registro virtuale</h2><button>Chiudi</button></form>
@@ -190,18 +269,109 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   </form>
 </dialog>
 </div>
+<dialog id="profile-settings" aria-labelledby="profile-title">
+  <form id="profile-form">
+    <h2 id="profile-title">Profilo operativo</h2>
+    <label>Profilo <select name="preset"></select></label>
+    <label>Profilo multi-timeframe <select name="timeframes"><option value="scalping">Scalping</option><option value="intraday">Intraday</option></select></label>
+    <label>Profilo capitale <select name="risk"></select></label>
+    <p id="profile-summary"></p>
+    <button>Applica</button> <button type="button" id="profile-close">Chiudi</button>
+  </form>
+</dialog>
+<dialog id="key-settings" aria-labelledby="key-title">
+  <form id="key-form" method="dialog">
+    <h2 id="key-title">Chiave Twelve Data</h2>
+    <label>Nuova chiave <input name="credential" type="password" autocomplete="off" spellcheck="false"></label>
+    <button value="save">Salva</button> <button value="remove">Rimuovi chiave</button> <button type="button" id="key-close">Chiudi</button>
+    <p id="key-feedback" role="status"></p>
+  </form>
+</dialog>
+<dialog id="paper-capital" aria-labelledby="paper-title">
+  <h2 id="paper-title">Capitale paper · <span id="paper-instrument"></span></h2>
+  <div id="paper-status"></div>
+  <details><summary>Registro giornaliero</summary><ol id="paper-days"></ol></details>
+  <form id="paper-form">
+    <label><input id="paper-enabled" type="checkbox"> Attiva dimensionamento e limiti per nuovi ingressi</label>
+    <details><summary>Capitale, broker e limiti</summary><div id="paper-fields" class="capital-fields"></div></details>
+    <button>Salva</button> <button id="paper-close" type="button">Chiudi</button>
+    <div id="paper-error" role="status"></div>
+  </form>
+</dialog>
+<section id="view-scanner" class="live-view" aria-labelledby="scanner-title" hidden>
+  <h1 id="scanner-title">Scanner e Opportunity Radar</h1>
+  <p id="scanner-status" role="status"></p>
+  <details>
+    <summary>Strumenti monitorati</summary>
+    <form id="scanner-form">
+      <div id="scanner-symbols"></div>
+      <label>Timeframe Baseline scanner <select id="scanner-frame"></select></label>
+      <label><input id="scanner-entries" type="checkbox"> Valuta ingressi paper anche sugli strumenti monitorati</label>
+      <p>La copertura dipende da quota, piano e seduta. Gli strumenti in priorità ricevono più turni di analisi. Il monitoraggio degli strumenti senza posizione richiede che la pagina resti visibile.</p>
+      <button>Salva scanner</button>
+      <div id="scanner-feedback" role="status"></div>
+    </form>
+  </details>
+  <div id="scanner-cards"></div>
+</section>
+<section id="view-signals" class="live-view" aria-labelledby="signals-title" hidden>
+  <h1 id="signals-title">Segnali e Trade Monitor</h1>
+  <p id="trade-monitor-status" role="status"></p>
+  <ol id="trade-monitor"></ol>
+  <details>
+    <summary>Impostazioni avvisi</summary>
+    <form id="alerts-form">
+      <div id="alert-types"></div>
+      <label><input id="alert-local" type="checkbox"> Notifiche del dispositivo con pagina visibile</label>
+      <div><button id="alert-permission" type="button">Richiedi permesso</button> <button>Salva avvisi</button></div>
+      <div id="alert-feedback" role="status"></div>
+      <p>Gli avvisi sono registrati nel browser. Web Push e Telegram richiedono un motore e un adattatore di consegna sul server. Android può sospendere il monitoraggio quando la pagina è nascosta o lo schermo è spento.</p>
+    </form>
+  </details>
+  <h2>Ultimi avvisi</h2>
+  <ol id="alerts-inbox"></ol>
+</section>
+<section id="view-capital" class="live-view" aria-labelledby="capital-title" hidden>
+  <h1 id="capital-title">Capitale paper</h1>
+  <p id="capital-warning" role="status"></p>
+  <button id="capital-edit">Capitale, broker e limiti giornalieri</button>
+  <div id="daily-dashboard"></div>
+  <details>
+    <summary>Risk Guard</summary>
+    <form id="guard-form">
+      <div id="guard-limits">
+        <label>Rischio simultaneo massimo in euro (0 = disattivato) <input name="maxRisk" type="number" step="any" min="0"></label>
+        <label>Margin call (% equity / margine, 0 = disattivata) <input name="marginCall" type="number" step="any" min="0"></label>
+        <label>Stop-out (% equity / margine, 0 = disattivato) <input name="stopOut" type="number" step="any" min="0"></label>
+        <label>Validità delle valutazioni (minuti) <input name="maxMarkAgeMinutes" type="number" min="1" max="120" step="any"></label>
+      </div>
+      <label><input name="enforceDailyLoss" type="checkbox"> Blocca gli ingressi al limite di perdita</label>
+      <label><input name="enforceDailyTrades" type="checkbox"> Blocca gli ingressi al massimo di operazioni</label>
+      <p>I gruppi sono configurati manualmente. Il limite somma il rischio iniziale anche per posizioni in verso opposto. Lo stop-out virtuale richiede valutazioni confermate per tutto il portafoglio.</p>
+      <div id="risk-groups"></div>
+      <button type="button" id="add-risk-group">Aggiungi gruppo</button>
+      <button>Salva Risk Guard</button>
+      <div id="guard-feedback" role="status"></div>
+    </form>
+  </details>
+</section>
 <section id="simulation" hidden aria-label="Simulazione storica">
-  <p>Archivio e posizioni della simulazione separati. Monitoraggio live sospeso in questa vista.</p>
+  <p id="sim-live-status" role="status"></p>
   <form id="simulation-form">
     <label>Strumento <select name="instrument"></select></label>
     <label>Timeframe del trigger <select name="frame"></select></label>
     <label>Profilo <select name="profile"><option value="scalping">Scalping</option><option value="intraday">Intraday</option></select></label>
     <label>Strategia <select name="variant"></select></label>
+    <p id="sim-study-status" hidden>Studio osservativo. Il report mostra la copertura dei dati e dei livelli.</p>
+    <label id="sim-opening-settings" hidden>Limite Opening Pulse <input name="dailyLimit" type="number" step="1" min="1" max="100" value="1"></label>
     <label>Dal giorno (UTC) <input name="start" type="date" required></label>
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
-    <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta tutte le strategie</span></label>
+    <label id="sim-lab-selector" hidden>Confronto Strategy Lab
+      <select name="lab"><option value="">Strategie o profili</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option></select>
+    </label>
+    <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta le strategie operative</span></label>
     <details>
       <summary>Capitale, rischio e costi</summary>
       <div class="sim-options">
@@ -218,6 +388,39 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Trailing (ATR, 0 spento) <input name="trailingATR" type="number" value="0" min="0" max="10" step="any" required></label>
       </div>
     </details>
+    <details>
+      <summary>Capitale avanzato in euro</summary>
+      <label><span><input id="sim-capital-enabled" type="checkbox"> Usa specifiche broker, lotti e margine</span></label>
+      <label id="sim-capital-compare-label" hidden><span><input id="sim-capital-compare" type="checkbox"> Confronta i profili per la strategia selezionata</span></label>
+      <div id="sim-capital-fields" class="capital-fields"></div>
+      <details>
+        <summary>Stress e simulazioni Monte Carlo</summary>
+        <div class="sim-options">
+          <label>Percorsi <input name="paths" type="number" value="1000"></label>
+          <label>Operazioni per percorso <input name="horizon" type="number" value="100"></label>
+          <label>Soglia capitale residuo (%) <input name="ruinPercent" type="number" value="50" step="any"></label>
+          <label>Perdite consecutive <input name="losses" type="number" value="20"></label>
+          <label>Entità perdita (R) <input name="lossMultiple" type="number" value="1" step="any"></label>
+        </div>
+      </details>
+    </details>
+    <details>
+      <summary>Filtri Core Momentum ed esecuzione</summary>
+      <div class="sim-options">
+        <label>Stop/ATR minimo <input name="minStopATR" type="number" value="1" step="any"></label>
+        <label>Stop/ATR massimo <input name="maxStopATR" type="number" value="2" step="any"></label>
+        <label>Spread/stop massimo (%) <input name="maxSpreadPercent" type="number" value="10" step="any"></label>
+        <label>Latenza aggiuntiva (min) <input name="latencyMinutes" type="number" value="0" step="any"></label>
+      </div>
+    </details>
+    <details id="sim-validation" hidden>
+      <summary>Validazione fuori campione</summary>
+      <div class="sim-options">
+        <label>Metodo <select name="validation"><option value="">Disattivata</option><option value="holdout">Periodo separato</option><option value="walk">Walk-forward a regole fisse</option></select></label>
+        <label>Dal giorno fuori campione (UTC) <input name="evaluationStart" type="date"></label>
+        <label>Durata finestra walk-forward (giorni) <input name="testDays" type="number" value="30"></label>
+      </div>
+    </details>
     <button id="sim-start">Prepara replay</button>
     <button id="sim-cancel" type="button" hidden>Annulla</button>
   </form>
@@ -230,17 +433,26 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <select id="replay-speed" aria-label="Velocità replay"><option value="1">1x</option><option value="5">5x</option><option value="10">10x</option><option value="50">50x</option><option value="100">100x</option></select>
       </div>
       <div id="replay-counter"></div>
-      <div id="replay-chart"><canvas id="replay-canvas" aria-label="Grafico del replay"></canvas></div>
+      <div class="bar" data-chart-nav aria-label="Navigazione replay">
+  <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
+  <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
+  <button data-chart="latest">Ultima</button>
+</div>
+<output data-chart-cursor aria-label="Candela osservata"></output>
+<div id="replay-chart"><canvas id="replay-canvas" tabindex="0" aria-label="Grafico del replay"></canvas></div>
     </div>
     <div id="sim-comparison"></div>
+    <div id="sim-entry-analysis"></div>
+    <div id="sim-validation-results"></div>
     <select id="sim-result-select" aria-label="Risultati della strategia"></select>
-    <h2>Curva del capitale</h2>
+    <h2 id="sim-equity-title">Curva del capitale</h2>
     <canvas id="sim-equity" aria-label="Curva del capitale simulato"></canvas>
     <div id="sim-stats"></div>
     <ul id="sim-groups"></ul>
     <button id="sim-export">CSV operazioni</button>
     <button id="sim-export-summary">CSV riepilogo</button>
-    <h2>Ultime operazioni</h2>
+    <button id="sim-export-daily" type="button">CSV giornaliero</button>
+    <h2 id="sim-trades-title">Ultime operazioni</h2>
     <ol id="sim-trades"></ol>
   </div>
 </section>

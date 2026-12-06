@@ -1,3 +1,4 @@
+import { strategyLabel, strategyReason } from './strategies/names.js';
 import { frames, GRACE, nyDate, session } from './market.js';
 import { strategies } from './strategies/registry.js';
 
@@ -15,7 +16,7 @@ export function expectedTrigger(instrument, frame, lastEnd, now) {
   return null;
 }
 
-export function renderDecisionDiagnostics(container, { frame, threshold, cycle, decision, next, error, active, selected }) {
+export function renderDecisionDiagnostics(container, { frame, threshold, cycle, decision, next, error, active, selected, study }) {
   const date = value => value == null ? '—' : new Date(value).toLocaleString('it-IT');
   const label = (tag, value) => {
     const item = document.createElement(tag);
@@ -24,19 +25,19 @@ export function renderDecisionDiagnostics(container, { frame, threshold, cycle, 
   };
   const outcomes = document.createElement('ul');
   const rows = decision?.strategies ?? (active ? strategies.map(strategy => ({
-    name: strategy.name, score: null, reason: 'In attesa di valutazione: ' +
+    name: strategy.name, id: strategy.id, score: null, reason: 'In attesa di valutazione: ' +
       (error ?? decision?.reason ?? cycle?.reason ?? 'nessuna candela confermata')
   })) : []);
   for (const strategy of rows) {
-    const item = label('li', strategy.name + ' · ' + (strategy.score == null ? 'score non calcolabile' : strategy.score + '/100') +
-      ' · ' + strategy.reason + (strategy.status === 'selected' ? ' · selezionata' : ''));
+    const item = label('li', strategyLabel(strategy.id, strategy.name) + ' · ' + (strategy.score == null ? 'score non calcolabile' : strategy.score + '/100') +
+      ' · ' + strategyReason(strategy.reason) + (strategy.status === 'selected' ? ' · selezionata' : ''));
     outcomes.append(item);
   }
   container.replaceChildren(
-    label('div', (active ? 'Multi-strategia sperimentale' : 'Baseline V2') + ' · trigger ' + frame +
+    label('div', (study ? strategyLabel(study) + ' · solo analisi' : active ? 'Multi-strategia sperimentale' : strategyLabel('baseline')) + ' · trigger ' + frame +
       (selected !== frame ? ' · grafico ' + selected : '') + ' · soglia ' + threshold),
     label('div', 'Ultimo ciclo ' + date(cycle?.at) + ' · ' + (error ?? cycle?.reason ?? 'In attesa del feed')),
     label('div', 'Ultima valutazione ' + date(decision?.observedAt) + ' · candela ' + date(decision?.candleCloseAt)),
     label('div', 'Prossimo trigger atteso ' + date(next)),
-    ...(outcomes.childElementCount ? [outcomes] : [label('div', 'Nessuna valutazione multi-strategia disponibile')]));
+    ...(outcomes.childElementCount ? [outcomes] : [label('div', study ? 'Emissione sospesa in attesa di regole operative validate' : 'Nessuna valutazione multi-strategia disponibile')]));
 }

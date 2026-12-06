@@ -1,3 +1,4 @@
+import { normalizeOpeningMinutes } from './price-action/opening-pulse.js';
 import { frames, hasGap, classifyFeedBars, seriesKey } from './market.js';
 
 const MAX_BARS = 5000;
@@ -8,7 +9,7 @@ export function createTwelveDataAdapter(getKey, fetcher = globalThis.fetch) {
     async read({ instrument, frame, limit, now, signal, before }) {
       const key = getKey();
       if (!key) throw new Error('Inserisci la chiave Twelve Data');
-      const interval = frames[frame].api;
+      const interval = frame === 'M1' ? '1min' : frames[frame].api;
       const params = new URLSearchParams({
         symbol: instrument.id, interval, timezone: 'UTC', order: 'ASC', outputsize: String(limit), apikey: key
       });
@@ -16,7 +17,7 @@ export function createTwelveDataAdapter(getKey, fetcher = globalThis.fetch) {
         const previous = new Date(before - 1000).toISOString();
         params.set('end_date', frame === 'D1' ? previous.slice(0, 10) : previous.slice(0, 19).replace('T', ' '));
       }
-      if (instrument.market === 'etf') params.set('prepost', 'false');
+      if (instrument.market === 'etf') params.set('prepost', frame === 'M1' ? 'true' : 'false');
       let response, body;
       try {
         response = await fetcher('https://api.twelvedata.com/time_series?' + params, { signal, cache: 'no-store' });
@@ -43,6 +44,10 @@ export function createTwelveDataAdapter(getKey, fetcher = globalThis.fetch) {
       if (body?.meta?.symbol !== instrument.id || body.meta.interval !== interval ||
           !Array.isArray(body.values) || !body.values.length) {
         throw errorOf('validation', 'Validazione locale: serie Twelve Data inattesa o vuota');
+      }
+      if (frame === 'M1') {
+        try { return { bars: normalizeOpeningMinutes(body.values, now()) }; }
+        catch (error) { throw errorOf('validation', 'Validazione locale M1: ' + error.message); }
       }
       return classifyFeedBars(body.values, instrument, frame, now(), body.meta.exchange_timezone);
     }
