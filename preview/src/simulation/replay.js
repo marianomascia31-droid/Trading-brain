@@ -1,3 +1,5 @@
+import { historicalContextError, ingestHistorical, prepareHistoricalContext } from './historical-context.js';
+import { contextAvailability } from '../multi-timeframe/availability.js';
 import { enabledFusionSetups } from '../institutional/setups.js';
 import { createFusion, evaluateFusion, mergeFusion, observeFusion, FUSION } from '../institutional/decision.js';
 import { importedCalendarAt } from '../institutional/inputs.js';
@@ -54,7 +56,9 @@ export function createSimulation(dataset, options) {
   const roles = experimental || variant === 'structure-flow' ? simulationRoles(frame, profile) : null;
   const studyOptions = { operating: frame, guide: roles?.structure, opening: openingSettings(options.opening) };
   const needed = simulationFrames({ frame, profile, variants: [variant] });
-  const missing = needed.filter(key => !dataset.series[key]?.length);
+  const historical = options.historicalPlan;
+  const input = historical?.series ?? dataset.series;
+  const missing = needed.filter(key => !input[key]?.length);
   const warnings = [...(dataset.warnings ?? [])];
   if (missing.length) warnings.push('Timeframe assenti: ' + missing.join(', '));
   if (studyMode) warnings.push(STUDY_GATE);
@@ -62,7 +66,7 @@ export function createSimulation(dataset, options) {
   if (experimental && !roles) warnings.push('Su D1 è disponibile la sola Baseline: manca un timeframe guida superiore.');
   const events = needed.flatMap(key => {
     let last = -Infinity;
-    return (dataset.series[key] ?? []).flatMap(bar => {
+    return (input[key] ?? []).flatMap(bar => {
       if (bar.displayOnly || bar.provisional) return [];
       if (bar.t <= last || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) || !(bar.t < bar.end) ||
           bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) throw new RangeError('Serie canonica non valida: ' + key);
@@ -90,7 +94,7 @@ export function createSimulation(dataset, options) {
       if (event.at >= start) total++;
     }
   }
-  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history;
+  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts;
   function reset() {
     state = initialState();
     configure(state, { enabled: true, threshold }, start - 1);
@@ -109,6 +113,7 @@ export function createSimulation(dataset, options) {
     snapshots = new Map();
     observedDays = {};
     decisionChecks = 0;
+    contexts = { valid: 0, neutral: 0, conflict: 0, missing: 0, warming: 0, degraded: 0, evaluated: 0 };
     studies = studyMode ? createPriceStudy() : null;
     study = null;
     openings = new Map();
@@ -140,9 +145,10 @@ export function createSimulation(dataset, options) {
       if (variant === 'opening-pulse') ingestOpeningMinutes(studies.opening, bars, at);
       return false;
     }
-    // Historical request time is modeled as availability, or supplied by the input.
-    ingestNative(archive, current, { bars, requestedAt: at, observedAt: at }, { targets: needed.filter(interval => interval !== 'M1'), onUsed: history ?
-        (frame, bar, observedAt) => history.push({ frame, bar, observedAt }) : undefined });
+    const onUsed = history ? (frame, bar, observedAt) => history.push({ frame, bar, observedAt }) : undefined;
+    if (historical) ingestHistorical(archive, current, bars, at, onUsed);
+    else ingestNative(archive, current, { bars, requestedAt: at, observedAt: at },
+      { targets: needed.filter(interval => interval !== 'M1'), onUsed });
     if (variant === 'structure-flow') observeStructureStudy(studies, archive, frame, roles?.structure, at);
     if (current !== frame) return false;
     const visible = at >= start;
@@ -203,6 +209,10 @@ export function createSimulation(dataset, options) {
         entryDecision: experimental ? (_bar, time) => {
           const settings = { ...risk, minimumScore: threshold };
           const current = getSnapshot();
+          const availability = contextAvailability(current, time);
+          contexts.evaluated++;
+          contexts[availability.kind]++;
+          if (availability.kind === 'valid' || availability.kind === 'neutral') decisionChecks++;
           const ordinary = fusionOnly ? null : evaluateDecision(current, { at: time, previous, settings,
             enabledStrategies: variant === 'multi' ? undefined : [variant] });
           if (!usesFusion) return ordinary;
@@ -236,8 +246,6 @@ export function createSimulation(dataset, options) {
             }
           }
           previous = decision;
-          // Count trigger observations with a usable snapshot, including legitimate NO TRADE.
-          if (getSnapshot() && !getSnapshot().confluence.missing.length) decisionChecks++;
         },
         contextForExit: position => getSnapshot({ profile: position.setup.profile, roles: position.setup.roles }),
         decisionDelay: delay,
@@ -351,7 +359,10 @@ export function createSimulation(dataset, options) {
     } } : {};
     const pending = state.positions[instrument.id];
     const unfilled = pending?.status === 'pending' ? strategyKey(pending) : undefined;
-    return { variant, threshold, capitalModel, executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
+    return { variant, threshold, capitalModel,
+      ...(historical ? { timeframes: Object.fromEntries(needed.map(frame => [frame, historical.stats[frame]])),
+        ...(experimental ? { contexts: { ...contexts } } : {}) } : {}),
+      executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
       ...(!lightweight && history ? { history } : {}),
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),
       ...(usesFusion ? { fusion: { mode: fusionOptions.mode ?? 'structure', enabled: fusionEnabled, decision: previous?.fusion ?? previous,
@@ -396,6 +407,12 @@ export function runComparison(dataset, options, onProgress) {
     capitalScenarios(capitalSettings(options.capital)).map(item => ({
       variant: options.variant ?? options.variants[0], capital: item.settings, capitalLabel: item.label
     })) : options.variants.map(variant => ({ variant })));
+  const acquisition = { ...options, variants: variants.map(run => run.variant) };
+  const historicalPlan = options.historical ? prepareHistoricalContext(dataset, acquisition) : null;
+  if (historicalPlan) {
+    const error = historicalContextError(historicalPlan, dataset, acquisition);
+    if (error) throw new RangeError(error);
+  }
   const captured = new Set();
   return variants.map(run => {
     const variant = run.variant;
@@ -403,7 +420,7 @@ export function runComparison(dataset, options, onProgress) {
     const frames = simulationFrames({ profile: 'scalping', ...settings, variants: [variant] }).join('|');
     const captureHistory = Boolean(settings.captureHistory && !captured.has(frames));
     if (captureHistory) captured.add(frames);
-    const replay = createSimulation(dataset, { ...settings, captureHistory });
+    const replay = createSimulation(dataset, { ...settings, captureHistory, historicalPlan });
     let count = 0;
     while (replay.step()) if (++count % 250 === 0) onProgress?.(variant, count);
     onProgress?.(variant, count);

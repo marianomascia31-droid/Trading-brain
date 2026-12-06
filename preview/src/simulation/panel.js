@@ -1,3 +1,5 @@
+import { acquireSimulationHistory } from './acquire.js';
+import { historicalContextError, prepareHistoricalContext } from './historical-context.js';
 import { createBacktestZip, dailyCsv, summaryCsv } from './exports.js';
 import { QUICK_FUSION, quickFusionCapital } from './presets.js';
 import { createSetupControls } from '../institutional/setup-controls.js';
@@ -11,7 +13,7 @@ import { openingSettings } from '../price-action/opening-pulse.js';
 import { renderPriceStudy } from '../price-action/panel.js';
 import { createChart } from '../chart.js';
 import { frames, instrumentFor, instruments } from '../market.js';
-import { ALL_VARIANTS as VARIANTS, fetchHistory, importCsv, simulationFrames } from './data.js';
+import { ALL_VARIANTS as VARIANTS, importCsv, simulationFrames } from './data.js';
 import { historyCsv } from './history.js';
 import { capitalSettings, PROFILES, SIZING_MODES } from '../capital/engine.js';
 import { createSimulation } from './replay.js';
@@ -325,6 +327,23 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       stats.append(element('p', 'Institutional Fusion · ' + report.fusion.mode + ' · ' + report.fusion.decision.reason));
       for (const stage of report.fusion.decision.stages ?? []) stats.append(element('div', 'Livello ' + stage.level + ' · ' + stage.reason));
     }
+    if (report.timeframes) {
+      const details = element('details', ''), tally = element('ul', '');
+      details.append(element('summary', 'Copertura storica per timeframe'));
+      for (const [frame, row] of Object.entries(report.timeframes)) {
+        tally.append(element('li', frame + ' · ' + row.total + ' disponibili · ' + row.warmup + ' warm-up' +
+          (row.required ? ' / ' + row.required + ' consecutive richieste' : '') +
+          ' · ' + row.native + ' native · ' + row.aggregate + ' aggregate'));
+      }
+      details.append(tally);
+      stats.append(details);
+    }
+    if (report.contexts) {
+      const { valid, neutral, conflict, missing, warming, degraded, evaluated } = report.contexts;
+      stats.append(element('p', 'Contesti alla decisione · ' + valid + ' direzionali, ' + neutral + ' neutri, ' +
+        conflict + ' in conflitto, ' + (missing + warming + degraded) + ' non disponibili (' + missing +
+        ' assenti, ' + warming + ' in warm-up, ' + degraded + ' degradati). Decisioni elaborate · ' + report.decisionChecks + '/' + evaluated));
+    }
     if (!report.decisionChecks) stats.append(element('p', 'Dati insufficienti per una valutazione operativa.'));
     else if (s.insufficient) stats.append(element('p', 'Campione sotto 30 operazioni chiuse.'));
     if (report.analysis && !report.coverageComplete) stats.append(element('p', 'Copertura incompleta ai confini del periodo richiesto.'));
@@ -575,7 +594,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     stopTask();
     const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
-      captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
+      historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
     config = { instrument, frame: options.frame };
     const source = inputs.source.value;
     running = true;
@@ -603,23 +622,15 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         dataset = importCsv(await file.text(), instrument, options.frame);
       } else {
         const cached = inputs.reuseHistory.checked && loadedHistory?.key === acquisition ? loadedHistory.dataset : null;
-        const missing = framesNeeded.filter(frame => !Object.hasOwn(cached?.series ?? {}, frame));
-        let fetched;
-        if (missing.length) {
-          if (!hasKey()) throw new Error('Configura la chiave Twelve Data nella vista Mercato live');
-          fetched = await fetchHistory(adapter, instrument, missing, { start: from, end,
-            signal: controller.signal, onProgress: (frame, page) => status('Twelve Data · ' + frame + ' · pagina ' + page) });
+        dataset = await acquireSimulationHistory(adapter, instrument, options, { cached, signal: controller.signal,
+          onProgress: (frame, page, detail) => status('Twelve Data · ' + frame + ' · ' + (detail ?? 'pagina ' + page)) });
+        if (current === generation) {
+          const updated = Object.keys(dataset.acquisition);
+          const retained = dataset.exclusions.concat((cached?.exclusions ?? []).filter(item => !updated.includes(item.frame)));
+          const warnings = dataset.warnings.concat((cached?.warnings ?? []).filter(item => !updated.some(frame => item.startsWith(frame + ':'))));
+          loadedHistory = { key: acquisition, dataset: { ...dataset, warnings, exclusions: retained,
+            series: { ...cached?.series, ...dataset.series }, acquisition: { ...cached?.acquisition, ...dataset.acquisition } } };
         }
-        const history = {
-          instrument, source: (fetched ?? cached).source,
-          series: { ...cached?.series, ...fetched?.series },
-          warnings: [...(cached?.warnings ?? []), ...(fetched?.warnings ?? [])],
-          exclusions: [...(cached?.exclusions ?? []), ...(fetched?.exclusions ?? [])]
-        };
-        if (current === generation) loadedHistory = { key: acquisition, dataset: history };
-        dataset = { ...history, series: Object.fromEntries(framesNeeded.map(frame => [frame, history.series[frame] ?? []])),
-          warnings: history.warnings.filter(item => framesNeeded.some(frame => item.startsWith(frame + ':'))),
-          exclusions: history.exclusions.filter(item => framesNeeded.includes(item.frame)) };
       }
       if (current !== generation) return;
       if (!dataset.series[options.frame]?.some(bar => bar.end >= from && bar.end < end)) {
@@ -628,12 +639,16 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       }
       status(dataset.source + (dataset.warnings.length ? ' · ' + dataset.warnings.join(' · ') : ''));
       if (mode === 'replay') {
-        replay = createSimulation(dataset, options);
+        const historicalPlan = prepareHistoricalContext(dataset, options);
+        const error = historicalContextError(historicalPlan, dataset, options);
+        if (error) throw new RangeError(error);
+        replay = createSimulation(dataset, { ...options, historicalPlan });
         chartKey = instrument.id + '|' + options.frame + '|' + from;
         $('sim-output').hidden = false;
         $('sim-play').disabled = false;
         updateReplay(true);
       } else {
+        status('Controllo preliminare della copertura causale · ' + framesNeeded.join(', '));
         worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
         worker.onerror = () => { stopTask(); status('Errore di avvio del backtester'); };
         worker.onmessage = ({ data }) => {

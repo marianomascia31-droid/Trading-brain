@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.10.2';
+const BUILD_VERSION = '3.10.3';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
@@ -45,6 +45,7 @@ const ASSETS = [
   './src/market.js',
   './src/multi-timeframe/aggregation.js',
   './src/multi-timeframe/analysis.js',
+  './src/multi-timeframe/availability.js',
   './src/multi-timeframe/budget.js',
   './src/multi-timeframe/data.js',
   './src/multi-timeframe/integration.js',
@@ -57,7 +58,9 @@ const ASSETS = [
   './src/price-action/rule-config.js',
   './src/price-action/structure-flow.js',
   './src/simulation/baseline-variants.js',
+  './src/simulation/acquire.js',
   './src/simulation/data.js',
+  './src/simulation/historical-context.js',
   './src/simulation/lab.js',
   './src/simulation/exports.js',
   './src/simulation/history.js',

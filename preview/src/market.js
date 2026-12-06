@@ -110,6 +110,22 @@ export function tradingSession(instrument, time) {
 const OUTSIDE_SESSION = 'Candela fuori dalla sessione supportata';
 const CONFLICT = 'Candele duplicate in conflitto';
 
+export function sessionExclusionCategory(instrument, time, reason) {
+  if (!Number.isFinite(time)) return '';
+  if (reason === OUTSIDE_SESSION) {
+    if (tradingSession(instrument, time)) return 'orario_supportato_da_verificare';
+    if (instrument.market !== 'metal') return 'fuori_calendario';
+    const day = nyDate(time);
+    return weekday(day) >= 1 && weekday(day) <= 4 && time >= wall(day, 1020) && time < wall(day, 1080) ?
+      'pausa_giornaliera_New_York' : 'chiusura_settimanale_New_York';
+  }
+  if (reason === 'Candela XAU/USD a cavallo della pausa o della chiusura') return 'attraversa_chiusura';
+  if (reason === 'Orario della candela fuori griglia') return 'fuori_griglia';
+  if (reason === 'Data D1 del provider su un calendario diverso da New York') return 'timezone_D1';
+  return '';
+}
+
+
 export function volumeField(raw) {
   const value = raw.volume;
   const volume = typeof value === 'string' && value.trim() !== '' || typeof value === 'number' ? Number(value) : NaN;
