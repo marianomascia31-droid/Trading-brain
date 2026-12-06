@@ -4,7 +4,7 @@ import { assessAllocation, paperAllocationSettings } from '../live/risk-guard.js
 import { hasGap } from '../market.js';
 import { structuralRisk, riskSettings } from '../strategies/risk.js';
 import { createInstitutionalContext, observeInstitutional } from './price-action.js';
-import { createSetupBook, advanceSetups, SETUPS, SETUP_VERSION } from './setups.js';
+import { createSetupBook, advanceSetups, enabledFusionSetups, SETUPS, SETUP_VERSION } from './setups.js';
 import { adaptiveSettings, riskAdjustment } from './adaptive-risk.js';
 import { macroAssessment } from './inputs.js';
 
@@ -33,7 +33,7 @@ export function observeFusion(state, instrument, known, at, seriesContext, setup
   return state;
 }
 export function evaluateFusion(state, snapshot, { mode = 'structure', at, settings, adaptive, macro, macroRules,
-  spreadTicks, tickSize, account, guard, requireAccount = false } = {}) {
+  spreadTicks, tickSize, account, guard, requireAccount = false, enabledSetups } = {}) {
   const stages = [], pass = (level, reason) => stages.push({ level, status: 'passed', reason });
   const result = (type, reason, setup) => ({ state: type, reason, setup, stages, mode, version: FUSION_VERSION,
     ...(type === 'forming' && setup ? { candidates: [setup] } : {}),
@@ -52,9 +52,11 @@ export function evaluateFusion(state, snapshot, { mode = 'structure', at, settin
       trigger.data.status !== 'ready' || snapshot.confluence.majorConflict) return deny(1, 'Contesto multi-timeframe insufficiente o in conflitto');
   if (calendar.blocked) return deny(1, calendar.reason);
   pass(1, 'Guida e trigger confermati · ' + guide.regime);
+  const enabled = enabledFusionSetups(enabledSetups);
+  if (!enabled.size) return deny(2, 'Tutti i setup Fusion sono disattivati');
   const fx = state?.analysis.latest;
   if (!fx || fx.observedAt > at || fx.bar.end !== trigger.data.lastCloseAt || !(fx.atr > 0)) return deny(2, 'Struttura osservabile insufficiente');
-  const confirmed = state.confirmed.filter(item => item.state === 'confirmed' && item.confirmedAt === fx.bar.end &&
+  const confirmed = state.confirmed.filter(item => enabled.has(item.key) && item.state === 'confirmed' && item.confirmedAt === fx.bar.end &&
     SETUPS[item.key].regimes.some(regime => [guide.regime, trigger.context.regime].includes(regime)));
   const makeSetup = item => ({
     strategyId: FUSION, name: 'Institutional Fusion', strategyVersion: FUSION_VERSION, decisionVersion: SETUP_VERSION,
@@ -64,8 +66,8 @@ export function evaluateFusion(state, snapshot, { mode = 'structure', at, settin
     evidence: { satisfied: [SETUPS[item.key].required], missing: [SETUPS[item.key].trigger], level: item.side > 0 ? item.high : item.low }
   });
   if (!confirmed.length) {
-    const waiting = Object.values(state.setups.pending)[0];
-    const invalidated = state.confirmed.find(item => item.state === 'invalidated');
+    const waiting = Object.values(state.setups.pending).find(item => enabled.has(item.key));
+    const invalidated = state.confirmed.find(item => enabled.has(item.key) && item.state === 'invalidated');
     return invalidated ? deny(2, invalidated.reason, 'invalidated', makeSetup(invalidated)) :
       waiting ? deny(2, SETUPS[waiting.key].trigger, 'forming', makeSetup(waiting)) : deny(2, 'Nessun setup compatibile confermato');
   }

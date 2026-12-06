@@ -1,3 +1,4 @@
+import { createSetupControls } from '../institutional/setup-controls.js';
 import { importCalendar } from '../institutional/inputs.js';
 import { adaptiveSettings } from '../institutional/adaptive-risk.js';
 import { profitSettings } from '../institutional/profit.js';
@@ -101,6 +102,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
   const capitalFields = createCapitalFields($('sim-capital-fields'));
+  const fusionSetups = createSetupControls($('sim-fusion-setups'));
   function options(select, choices) {
     for (const [value, label] of choices) {
       const option = element('option', label);
@@ -424,7 +426,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
           lossMultiple: Number(inputs.lossMultiple.value) });
       }
       const list = input => input.value.split(',').map(value => Number(value.trim()));
-      fusion = { mode: inputs.fusionMode.value, multi: inputs.fusionMulti.checked,
+      fusion = { mode: inputs.fusionMode.value, multi: inputs.fusionMulti.checked, setups: { enabled: fusionSetups.read() },
         requireCalendar: inputs.simRequireCalendar.checked, macroBefore: Number(inputs.simMacroBefore.value),
         macroAfter: Number(inputs.simMacroAfter.value),
         adaptive: adaptiveSettings({ preset: inputs.simAdaptive.value || 'custom', enabled: Boolean(inputs.simAdaptive.value) }),

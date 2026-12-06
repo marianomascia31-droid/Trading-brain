@@ -23,6 +23,7 @@ const ASSETS = [
   './src/institutional/model-contract.js',
   './src/institutional/price-action.js',
   './src/institutional/profit.js',
+  './src/institutional/setup-controls.js',
   './src/institutional/setups.js',
   './src/intelligence/context.js',
   './src/intelligence/integration.js',

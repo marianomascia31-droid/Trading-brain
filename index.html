@@ -277,6 +277,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <h2 id="fusion-title">Institutional Fusion</h2>
     <label>Modalità <select name="mode"><option value="structure">Structure</option><option value="macro">Macro · osservativa</option><option value="adaptive">Adaptive · sperimentale</option></select></label>
     <label><input type="checkbox" name="multi"> Includi nel decisore multi-strategia</label>
+    <fieldset id="fusion-setups"><legend>Setup Fusion attivi</legend></fieldset>
     <label><input type="checkbox" name="calendar"> Blocca gli ingressi se il calendario non è disponibile</label>
     <label>Calendario documentato (JSON) <input name="calendarFile" type="file" accept=".json,application/json"></label>
     <label><input type="checkbox" name="removeCalendar"> Rimuovi calendario memorizzato</label>
@@ -454,6 +455,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     </details>
     <details>
       <summary>Institutional Fusion e uscite parziali</summary>
+      <fieldset id="sim-fusion-setups"><legend>Setup Fusion nella simulazione</legend></fieldset>
       <div class="sim-options">
         <label>Calendario per replay e backtest (JSON) <input name="simCalendar" type="file" accept=".json,application/json"></label>
         <label><span><input type="checkbox" name="simRequireCalendar"> Blocca Fusion senza calendario</span></label>

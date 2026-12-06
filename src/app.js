@@ -1,3 +1,5 @@
+import { createSetupControls } from './institutional/setup-controls.js';
+import { enabledFusionSetups, pruneFusionSetups } from './institutional/setups.js';
 import { createFusion, evaluateFusion, mergeFusion, observeFusion, FUSION, FUSION_MODES } from './institutional/decision.js';
 import { institutionalSettings } from './institutional/price-action.js';
 import { adaptiveSettings } from './institutional/adaptive-risk.js';
@@ -464,7 +466,7 @@ function decideMarket(current, instrument, snapshot, at, archive, previous) {
   if (row?.data.status === 'ready') observeFusion(model, instrument, known, at, row.context, options.setups);
   const broker = current.paperCapital?.settings.brokers[instrument.id];
   const fusion = evaluateFusion(model, snapshot, {
-    mode: options.mode, at, settings: effectiveRisk(current), adaptive: options.adaptive,
+    mode: options.mode, at, settings: effectiveRisk(current), adaptive: options.adaptive, enabledSetups: options.setups?.enabled,
     account: current.paperCapital, guard: current.riskGuard, requireAccount: true,
     macro: importedCalendarAt(options.calendar, at), macroRules: macroOptions(options, instrument.id), spreadTicks: broker?.spreadTicks, tickSize: broker?.tickSize
   });
@@ -826,11 +828,13 @@ $('key-form').onsubmit = async event => {
 };
 
 const fusionForm = $('fusion-form');
+const fusionSetups = createSetupControls($('fusion-setups'));
 $('fusion-button').onclick = () => {
   const options = state.fusionOptions ?? {}, fields = fusionForm.elements;
   const adaptive = adaptiveSettings(options.adaptive), profit = profitSettings(options.profit);
   fields.mode.value = options.mode ?? 'structure';
   fields.multi.checked = Boolean(options.multi);
+  fusionSetups.load(options.setups?.enabled);
   fields.calendar.checked = Boolean(options.requireCalendar);
   fields.calendarFile.value = '';
   fields.removeCalendar.checked = false;
@@ -867,6 +871,7 @@ fusionForm.onsubmit = async event => {
     }
     const options = {
       mode: fields.mode.value, multi: fields.multi.checked, calendar,
+      setups: { ...state.fusionOptions?.setups, enabled: fusionSetups.read() },
       macroBefore: Number(fields.macroBefore.value), macroAfter: Number(fields.macroAfter.value),
       price: institutionalSettings(Object.fromEntries(['equalATR', 'gapATR', 'displacementATR', 'zoneLifetime']
         .map(key => [key, Number(fields[key].value)]))), requireCalendar: fields.calendar.checked,
@@ -878,6 +883,11 @@ fusionForm.onsubmit = async event => {
     };
     await change(current => {
       if (JSON.stringify(current.fusionOptions?.price) !== JSON.stringify(options.price)) current.fusion = {};
+      const enabled = enabledFusionSetups(options.setups.enabled);
+      for (const model of Object.values(current.fusion ?? {})) {
+        pruneFusionSetups(model.setups, enabled);
+        model.confirmed = model.confirmed.filter(item => enabled.has(item.key));
+      }
       current.fusionOptions = options;
       clearExperimentalSetups(current);
     });

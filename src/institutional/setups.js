@@ -13,10 +13,21 @@ export const SETUPS = Object.freeze({
   displacement: { name: 'Structural Displacement', ttl: 4, regimes: ['up','down','expansion'],
     trigger: 'Chiusura successiva oltre l’estremo della rottura impulsiva', required: 'BOS o MSS con corpo pari alla soglia ATR' }
 });
+export function enabledFusionSetups(ids = Object.keys(SETUPS)) {
+  if (!Array.isArray(ids) || ids.some(id => !Object.hasOwn(SETUPS, id))) throw new RangeError('Selezione setup Fusion non valida');
+  return new Set(ids);
+}
+
+export function pruneFusionSetups(book, enabled) {
+  for (const id of Object.keys(book.pending)) if (!enabled.has(id)) delete book.pending[id];
+}
+
 export const createSetupBook = () => ({ pending: {}, terminal: [], observedIndex: 0 });
 
 export function advanceSetups(book, features, history, settings = {}) {
   if (!features || features.index <= book.observedIndex) return [];
+  const enabled = enabledFusionSetups(settings.enabled);
+  pruneFusionSetups(book, enabled);
   const { bar, index, emitted, equilibrium, dealingRange, side } = features;
   book.observedIndex = index;
   const outcomes = [];
@@ -43,7 +54,7 @@ export function advanceSetups(book, features, history, settings = {}) {
   }
 
   function put(key, setup) {
-    if (book.pending[key] || [setup.high, setup.low].some(value => !Number.isFinite(value)) || setup.high <= setup.low) return;
+    if (!enabled.has(key) || book.pending[key] || [setup.high, setup.low].some(value => !Number.isFinite(value)) || setup.high <= setup.low) return;
     const ttl = settings.ttl?.[key] ?? SETUPS[key].ttl;
     if (!Number.isInteger(ttl) || ttl < 1 || ttl > 200) throw new RangeError('Durata setup non valida');
     book.pending[key] = { ...setup, key, index, observedAt: features.observedAt, expires: index + ttl };

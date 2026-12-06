@@ -168,7 +168,7 @@ export function createSimulation(dataset, options) {
             archive.series[frame].intelligence.history, time, trigger.context, fusionOptions.setups);
           const macro = importedCalendarAt(fusionOptions.calendar, time);
           const fusion = evaluateFusion(fusionModel, current, { mode: fusionOptions.mode, at: time, settings,
-            adaptive: fusionOptions.adaptive, macro, macroRules: { required: fusionOptions.requireCalendar, before: fusionOptions.macroBefore, after: fusionOptions.macroAfter,
+            adaptive: fusionOptions.adaptive, enabledSetups: fusionOptions.setups?.enabled, macro, macroRules: { required: fusionOptions.requireCalendar, before: fusionOptions.macroBefore, after: fusionOptions.macroAfter,
               currencies: instrument.id === 'EUR/USD' ? ['USD', 'EUR'] : ['USD'] },
             account: book ? { enabled: true, settings: capital, book } : null, requireAccount: true,
             spreadTicks: quote(_bar).spreadTicks ?? broker?.spreadTicks, tickSize: broker?.tickSize });

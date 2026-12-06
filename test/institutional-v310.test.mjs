@@ -103,6 +103,13 @@ test('decisione a quattro livelli, incompatibilità, conflitti, macro osservativ
   assert.equal(result.setup.riskFactor, .7);
   assert.deepEqual(result.stages.map(row => row.level), [1, 2, 3, 4]);
   assert.equal(result.setup.score, 100);
+  const alone = evaluateFusion(state, snapshot, { ...options, enabledSetups: ['sweep'] });
+  assert.equal(alone.setup.setupId, 'sweep');
+  assert.equal(evaluateFusion(state, snapshot, { ...options, enabledSetups: ['block'] }).state, 'noTrade');
+  assert.match(evaluateFusion(state, snapshot, { ...options, enabledSetups: [] }).reason, /disattivati/);
+  const adaptive = evaluateFusion(state, snapshot, { ...options, mode: 'adaptive', enabledSetups: ['sweep'] });
+  assert.equal(adaptive.mode, 'adaptive');
+  assert.equal(adaptive.state, 'confirmed');
   assert.equal(evaluateFusion(state, snapshot, { ...options, mode: 'macro' }).state, 'noTrade');
   assert.match(evaluateFusion(state, snapshot, { ...options, requireAccount: true, account: null }).reason, /capitale/);
   assert.match(evaluateFusion(state, snapshot, { ...options, adaptive: { enabled: true, maxSpreadTicks: 1 } }).reason, /Spread/);
@@ -254,4 +261,22 @@ test('il core di paper trading contabilizza il parziale e il CLOSE residuo anche
   assert.equal(resumed.signals[0].type, 'CLOSE');
   assert.equal(resumed.paperCapital.book.trades[0].partials.length, 1);
   approximately(resumed.paperCapital.book.balance - 1000, resumed.paperCapital.book.trades[0].net);
+});
+
+test('ogni setup può essere escluso indipendentemente e i candidati disattivati non sopravvivono al riavvio', () => {
+  const first = bar(5, 100, 103, 99, 102);
+  const history = [...[0, 1, 2, 3, 4].map(i => candle(i, 100)), first];
+  for (const [id, seed] of Object.entries(seeds)) {
+    const current = createSetupBook();
+    advanceSetups(current, feature(6, first, seed), history, { enabled: [] });
+    assert.equal(current.pending[id], undefined);
+    const enabled = createSetupBook();
+    advanceSetups(enabled, feature(6, first, seed), history, { enabled: [id] });
+    assert.deepEqual(Object.keys(enabled.pending), [id]);
+    const restored = structuredClone(enabled);
+    const next = bar(6, 102, 108, 101, 107);
+    assert.deepEqual(advanceSetups(restored, feature(7, next, { expansion: true }), [...history, next], { enabled: [] }), []);
+    assert.deepEqual(restored.pending, {});
+  }
+  assert.throws(() => advanceSetups(createSetupBook(), feature(6, first), history, { enabled: ['sconosciuto'] }), RangeError);
 });
