@@ -1,3 +1,5 @@
+import { createHistoricalQueue } from './request-queue.js';
+import { collectHistoryFrame } from './history-cache.js';
 import { MINUTE } from '../market.js';
 import { fetchHistory, simulationFrames } from './data.js';
 import { historicalWarmup, localHistoryPossible, prepareHistoricalContext } from './historical-context.js';
@@ -17,7 +19,7 @@ function waitForQuota(delay, signal) {
   });
 }
 
-export async function acquireSimulationHistory(adapter, instrument, options, { cached, signal, now = Date.now, onProgress } = {}) {
+export async function acquireSimulationHistory(adapter, instrument, options, { cached, cache, reuse = true, signal, now = Date.now, onProgress, queueOptions } = {}) {
   const { frame, start, end } = options;
   const required = simulationFrames(options);
   const localTargets = required.filter(target => localHistoryPossible(frame, target));
@@ -25,7 +27,12 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
   const baseFrom = Math.min(warmup[frame], ...localTargets.map(target => warmup[target]));
   const source = 'Twelve Data storico · disponibilità modellata';
   const dataset = { instrument, source, series: {}, warnings: [], exclusions: [], acquisition: {} };
+  const queue = cache ? createHistoricalQueue(adapter, { now, ...queueOptions }) : null;
   let waited = false;
+  const completed = new Set();
+  const report = (target, item) => onProgress?.(target, item.page, item.detail, {
+    ...item, completed: completed.size, total: required.length
+  });
   async function onQuota(error, target) {
     const delay = error.retryAt - now();
     if (waited || error.message !== 'Budget al minuto raggiunto' || !(delay > 0 && delay <= MINUTE)) return false;
@@ -36,6 +43,17 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
   }
 
   async function obtain(target, from) {
+    if (queue) {
+      const result = await collectHistoryFrame(queue, cache, instrument, target, { from, end, now, signal, reuse,
+        notify: event => report(target, event) });
+      dataset.series[target] = result.bars;
+      dataset.acquisition[target] = result.acquisition;
+      dataset.exclusions.push(...result.exclusions);
+      if (result.acquisition.issue) dataset.warnings.push(target + ': ' + result.acquisition.issue);
+      completed.add(target);
+      report(target, { phase: 'frame-complete', bars: result.bars.length, issue: result.acquisition.issue });
+      return;
+    }
     const prior = cached?.acquisition?.[target];
     let fragment;
     if (prior?.from <= from && !prior.issue && cached.series[target]?.length) {
@@ -51,13 +69,20 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
   }
 
   await obtain(frame, baseFrom);
+  if (queue && !dataset.series[frame].length) return dataset;
   const plan = prepareHistoricalContext(dataset, options);
   for (const target of required.filter(target => target !== frame && !localTargets.includes(target))) {
     await obtain(target, warmup[target]);
   }
   for (const target of localTargets) {
     const info = plan.stats[target];
-    if (info.concurrentReady > 0) continue;
+    if (info.concurrentReady > 0) {
+      if (queue) {
+        completed.add(target);
+        report(target, { phase: 'aggregate', bars: info.aggregate });
+      }
+      continue;
+    }
     await obtain(target, warmup[target]);
   }
   return dataset;

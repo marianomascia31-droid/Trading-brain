@@ -66,8 +66,9 @@ const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key)
 const feed = createFeed(budgetedAdapter);
 const paperFields = createCapitalFields($('paper-fields'));
 const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
-const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store) });
+const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store), openHistory: platform.openHistory });
 let appMode = 'live', liveTab = 'chart';
+const inBacktest = () => appMode === 'backtest';
 const selected = () => seriesKey(id, frame);
 const isExperimental = root => ['experimental', FUSION].includes(root.decisionMode);
 const usesFusion = root => root.decisionMode === FUSION || root.decisionMode === 'experimental' && root.fusionOptions?.multi;
@@ -129,7 +130,8 @@ function renderLivePanels() {
     studyFor: symbol => studyFor(state, symbol, now), reasons: reason, reliable: trade => reliableMark(state, trade, now), temporary: monitoring.status !== 'active'
   });
   const positions = Object.keys(state.positions).length;
-  $('sim-live-status').textContent = positions + ' posizioni virtuali live · ' +
+  $('sim-live-status').textContent = inBacktest() ? 'Richieste live sospese durante lo Strategy Lab · ' +
+    positions + ' posizioni virtuali in archivio' : positions + ' posizioni virtuali live · ' +
     (!positions ? 'Nessuna uscita da monitorare' : monitoring.status === 'active' ? 'Monitoraggio uscite disponibile secondo feed e budget' :
       'Monitoraggio limitato · ' + monitoring.status) + ' · nuovi ingressi live sospesi in questa vista';
 }
@@ -633,7 +635,7 @@ async function refreshOpening() {
   const instrument = instrumentFor(symbol), version = credentialVersion;
   let admitted = false;
   await change(current => {
-    if (current.decisionMode !== 'opening-pulse' || version !== credentialVersion) return;
+    if (current.decisionMode !== 'opening-pulse' || version !== credentialVersion || inBacktest()) return;
     const studies = current.priceStudies ??= {};
     const book = (studies[symbol] ??= createPriceStudy()).opening;
     if (nextOpeningRequest(book, instrument, now)?.key !== selectedWindow.key) return;
@@ -643,7 +645,7 @@ async function refreshOpening() {
     attempts[selectedWindow.key] = (attempts[selectedWindow.key] ?? 0) + 1;
     admitted = true;
   });
-  if (!admitted || storageError) return;
+  if (!admitted || storageError || inBacktest()) return;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let rows, error;
@@ -654,7 +656,7 @@ async function refreshOpening() {
     const access = [401, 403, 404].includes(failure.status);
     error = { message: failure.message, retryAt: failure.retryAt ?? Date.now() + (access ? 15 : 3) * MINUTE };
   } finally { clearTimeout(timeout); }
-  if (version !== credentialVersion) return;
+  if (version !== credentialVersion || inBacktest()) return;
   await change(current => {
     const book = current.priceStudies?.[symbol]?.opening;
     if (!book || book.lastRequestAt !== now || version !== credentialVersion) return;
@@ -677,7 +679,7 @@ async function refresh() {
       rerun = false;
       state = await store.read();
       render();
-      if (!key || !platform.online()) break;
+      if (!key || !platform.online() || inBacktest()) break;
       const historical = appMode !== 'live';
       const plans = planLiveRequests({ root: state, selected: id, frame, trigger: isExperimental(state) ? triggerFor(state) : null,
         roles: rolesFor(state), visible: platform.visible(), historical, cursor: scannerCursor });
@@ -696,13 +698,14 @@ async function refresh() {
       let openingChecked = false;
       for (const task of plans.rows) {
         const { instrument, frame: interval, priority, process } = task;
-        if (!platform.online() || !key) break;
+        if (!platform.online() || !key || inBacktest()) break;
         // A screen transition can happen while a request is in flight.
         if (historical !== (appMode !== 'live')) { rerun = true; break; }
         if (!platform.visible() && state.positions[instrument]?.frame !== interval) continue;
         if (!openingChecked && priority === 'analysis') {
           openingChecked = true;
           await refreshOpening();
+          if (inBacktest()) break;
         }
         const monitor = state.multiTimeframe?.[instrument];
         const now = Math.max(Date.now(), monitor?.asOf ?? 0);
@@ -717,7 +720,7 @@ async function refresh() {
         if (!operational && usage.usedDay >= usage.perDay - usage.reserve) continue;
         await refreshSeries(instrumentFor(instrument), interval, priority, process);
       }
-      if (!openingChecked) await refreshOpening();
+      if (!openingChecked && !inBacktest()) await refreshOpening();
       emitLocalAlerts();
     } while (rerun);
   } catch {
@@ -948,6 +951,8 @@ function changeView(view) {
   if (mode === appMode && next === liveTab) return;
   const previous = appMode;
   appMode = mode;
+  budgetedAdapter.setLivePaused(mode === 'backtest');
+  if (mode === 'backtest') feed.invalidate();
   liveTab = next;
   for (const button of $('app-mode').querySelectorAll('[data-mode]')) {
     const active = (button.dataset.mode === 'live' ? 'chart' : button.dataset.mode) === next;
