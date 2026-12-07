@@ -10,6 +10,7 @@ function scale(config, fields, factor) {
   return { ...config, ...Object.fromEntries(fields.filter(key => config?.[key] != null).map(key => [key, config[key] * factor])) };
 }
 
+export const ORIGINAL_RISK_LAB = 'original-risk';
 export const auditLabs = ['management', 'margin', 'fusion-thresholds'];
 export const momentumLabs = ['momentum', 'momentum-thresholds', 'momentum-risk', 'momentum-costs', 'momentum-parameters'];
 export const momentumVariants = ['baseline', ...Object.keys(MOMENTUM)];
@@ -44,8 +45,27 @@ function momentumScenarios(options) {
   });
 }
 
+function originalRiskScenarios({ capital, threshold = 80 }) {
+  if (!capital) throw new RangeError('Il confronto Original richiede capitale avanzato EUR');
+  const base = { variant: 'baseline', threshold, management: 'original' };
+  const scenarios = [{ ...base, scenarioKey: 'baseline', labLabel: 'Configurazione scelta' }];
+  const currentRisk = capital.mode === 'percent' ? capital.profiles[capital.profile] : null;
+  for (const profile of ['moderate', 'dynamic', 'aggressive']) {
+    const { percent } = PROFILES[profile];
+    for (const marginLimitPercent of [30, 50, 70]) {
+      if (currentRisk === percent && capital.marginLimitPercent === marginLimitPercent) continue;
+      scenarios.push({ ...base, scenarioKey: 'baseline@risk-' + percent + '-margin-' + marginLimitPercent,
+        labLabel: 'Rischio ' + percent + '% · margine ≤ ' + marginLimitPercent + '%',
+        capital: { ...capital, mode: 'percent', profile, marginLimitPercent,
+          profiles: { ...capital.profiles, [profile]: percent } } });
+    }
+  }
+  return scenarios;
+}
+
 export function labScenarios(options) {
   const { lab, variant = options.variants?.[0] } = options;
+  if (lab === ORIGINAL_RISK_LAB) return originalRiskScenarios(options);
   if (momentumLabs.includes(lab)) return momentumScenarios(options);
   if (lab === 'management') return [{ variant: 'baseline', scenarioKey: 'baseline', management: 'original' },
     ...Object.entries(MANAGEMENT).map(([management, labLabel]) =>

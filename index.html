@@ -104,7 +104,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #sim-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px;margin:8px 0}
 #sim-stats div{padding:5px;background:var(--gr);border-radius:6px}
 #sim-stats p{grid-column:1/-1;margin:0;color:var(--mu)}
-#sim-quick-fusion,#sim-quick-momentum,#sim-export-zip{border-color:var(--cl);margin:8px 0}
+#sim-quick-fusion,#sim-quick-momentum,#sim-quick-original-risk,#sim-quick-original-holdout,#sim-export-zip{border-color:var(--cl);margin:8px 0}
 #sim-manual,#sim-preflight{min-width:0;margin:8px 0}
 #sim-acquisition progress{width:100%;accent-color:var(--cl)}
 #sim-acquisition{margin:8px 0}
@@ -420,6 +420,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <form id="simulation-form">
     <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion</button>
     <button id="sim-quick-momentum" type="button" hidden>Test rapido Momentum</button>
+    <button id="sim-quick-original-risk" type="button" hidden>Original · rischio e margine</button>
+    <button id="sim-quick-original-holdout" type="button" hidden>Original · fuori campione</button>
     <details id="sim-manual" open>
       <summary>Impostazioni manuali</summary>
     <label>Strumento <select name="instrument"></select></label>
@@ -433,7 +435,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option><option value="ctrader">cTrader demo storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
     <label id="sim-lab-selector" hidden>Confronto Strategy Lab
-      <select name="lab"><option value="">Strategie o profili</option><option value="momentum">Momentum · confronto completo</option><option value="momentum-thresholds">Momentum · soglie 70 / 80 / 90</option><option value="momentum-risk">Momentum · profili di rischio</option><option value="momentum-costs">Momentum · stress dei costi</option><option value="momentum-parameters">Momentum · sensibilità al R/R</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option><option value="management">Gestione Fusion e Core Momentum</option><option value="margin">Limiti margine Fusion (30 / 50 / 70%)</option><option value="fusion-thresholds">Fusion e Core Momentum · soglie 70 / 80 / 90</option></select>
+      <select name="lab"><option value="">Strategie o profili</option><option value="original-risk">Original · rischio e margine</option><option value="momentum">Momentum · confronto completo</option><option value="momentum-thresholds">Momentum · soglie 70 / 80 / 90</option><option value="momentum-risk">Momentum · profili di rischio</option><option value="momentum-costs">Momentum · stress dei costi</option><option value="momentum-parameters">Momentum · sensibilità al R/R</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option><option value="management">Gestione Fusion e Core Momentum</option><option value="margin">Limiti margine Fusion (30 / 50 / 70%)</option><option value="fusion-thresholds">Fusion e Core Momentum · soglie 70 / 80 / 90</option></select>
     </label>
     <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta le strategie operative</span></label>
     <label id="sim-momentum-partials" hidden><span><input name="momentumPartials" type="checkbox"> Tre target sperimentali per Momentum Plus, Precision, Adaptive e Scalping</span></label>

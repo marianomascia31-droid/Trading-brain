@@ -1,9 +1,20 @@
 const DAY = 86_400_000;
 const BLOCK = 5, REPS = 999, MIN_DAYS = 30;
+const REVIEWED_START = Date.UTC(2026, 10, 19), REVIEWED_END = Date.UTC(2026, 11, 5);
 
-export function validationWindows({ start, end, evaluationStart, testDays = 30, outOfSampleOnly = false, excludeFusionSample = false }) {
+export function withoutReviewedSample(dataset) {
+  const clean = bar => bar.end <= REVIEWED_START || bar.t >= REVIEWED_END;
+  return { ...dataset, series: Object.fromEntries(Object.entries(dataset.series)
+    .map(([frame, bars]) => [frame, bars.filter(clean)])),
+    exclusions: dataset.exclusions?.filter(item => !item.bar || clean(item.bar)) };
+}
+
+export function validationWindows({ start, end, evaluationStart, testDays = 30, outOfSampleOnly = false, excludeFusionSample = false, excludeEntireReviewedSample = false }) {
   // 19 November–2 December 2026 is the already inspected sample reported by the user.
   const reviewedUntil = excludeFusionSample ? 5 : 3;
+  if (excludeEntireReviewedSample && start < REVIEWED_END && end > REVIEWED_START) {
+    throw new RangeError('Sviluppo e fuori campione devono escludere integralmente il 19 novembre–4 dicembre 2026 UTC');
+  }
   const overlapsReviewed = evaluationStart < Date.UTC(2026, 11, reviewedUntil) && end > Date.UTC(2026, 10, 19);
   if (!Number.isFinite(evaluationStart) || overlapsReviewed ||
       evaluationStart <= start || evaluationStart >= end ||

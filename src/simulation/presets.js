@@ -1,4 +1,5 @@
 import { capitalSettings } from '../capital/engine.js';
+import { ORIGINAL_RISK_LAB } from './lab.js';
 import { FUSION } from '../institutional/decision.js';
 
 export const QUICK_FUSION = Object.freeze({
@@ -25,3 +26,9 @@ export const quickMomentumCapital = () => {
   const model = quickFusionCapital();
   return capitalSettings({ ...model, daily: {}, marginLimitPercent: 70 });
 };
+
+export const QUICK_ORIGINAL_RISK = Object.freeze({ ...QUICK_MOMENTUM, lab: ORIGINAL_RISK_LAB });
+
+export const QUICK_ORIGINAL_HOLDOUT = Object.freeze({
+  ...QUICK_ORIGINAL_RISK, start: '2026-09-21', evaluationStart: '2026-10-05', end: '2026-11-18', validation: 'holdout'
+});

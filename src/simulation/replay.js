@@ -9,13 +9,13 @@ import { importedCalendarAt } from '../institutional/inputs.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
 import { CHART_LIMIT } from '../chart-viewport.js';
-import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, strategyExclusion } from './lab.js';
+import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, ORIGINAL_RISK_LAB, strategyExclusion } from './lab.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
 import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
 import { frames, GRACE, hasGap, inspectBars, MINUTE } from '../market.js';
 import { baselineFilters, baselineQualityGate, isBaseline, stopReferenceATR, weekendCutoff, weekendEntryAllowed } from './baseline-variants.js';
-import { compareOutOfSample, expandingSelection, validationWindows } from './validation.js';
+import { compareOutOfSample, expandingSelection, validationWindows, withoutReviewedSample } from './validation.js';
 import { dailyEquity, outcomeDiagnostics, recordEntry, signalDiagnostics, trackExcursion, tradeDiagnostics } from '../capital/diagnostics.js';
 import { marketContext } from '../intelligence/context.js';
 import { multiTimeframeContext } from '../multi-timeframe/analysis.js';
@@ -453,12 +453,16 @@ export function createSimulation(dataset, options) {
 }
 
 export function runValidation(dataset, options, onProgress) {
-  if (options.lab && !auditLabs.includes(options.lab) && !momentumLabs.includes(options.lab) || options.capitalComparison) {
+  const originalRisk = options.lab === ORIGINAL_RISK_LAB;
+  const fixedLab = originalRisk || auditLabs.includes(options.lab) || momentumLabs.includes(options.lab);
+  if (options.lab && !fixedLab || options.capitalComparison) {
     throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
   }
-  const windows = validationWindows({ ...options, ...options.validation, excludeFusionSample: auditLabs.includes(options.lab) || options.validation.excludeFusionSample });
-  const variants = [...new Set(['baseline', ...options.variants])];
-  const scenarios = auditLabs.includes(options.lab) || momentumLabs.includes(options.lab) ? labScenarios(options) : null;
+  const windows = validationWindows({ ...options, ...options.validation, excludeEntireReviewedSample: originalRisk,
+    excludeFusionSample: originalRisk || auditLabs.includes(options.lab) || options.validation.excludeFusionSample });
+  if (originalRisk) dataset = withoutReviewedSample(dataset);
+  const variants = originalRisk ? ['baseline'] : [...new Set(['baseline', ...options.variants])];
+  const scenarios = fixedLab ? labScenarios(options) : null;
   if (scenarios && !scenarios.some(item => item.variant === 'baseline')) {
     scenarios.unshift({ variant: 'baseline', scenarioKey: 'baseline', management: 'original' });
   }
@@ -510,7 +514,8 @@ export function runComparison(dataset, options, onProgress) {
     if (error) throw new RangeError(error);
   }
   const captured = new Set();
-  const momentumContextCache = momentumLabs.includes(options.lab) ? new Map() : undefined;
+  const compactCharts = momentumLabs.includes(options.lab) || options.lab === ORIGINAL_RISK_LAB;
+  const momentumContextCache = compactCharts ? new Map() : undefined;
   return variants.map((run, index) => {
     const variant = run.variant;
     const settings = { ...options, ...run };
@@ -523,7 +528,7 @@ export function runComparison(dataset, options, onProgress) {
     while (replay.step()) if (++count % 250 === 0) progress();
     progress();
     const report = replay.report();
-    if (momentumLabs.includes(options.lab)) report.equity = chartEquity(report.equity);
+    if (compactCharts) report.equity = chartEquity(report.equity);
     return report;
   });
 }

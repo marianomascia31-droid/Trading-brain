@@ -4,12 +4,12 @@ import { LIMIT_LABELS } from './request-queue.js';
 import { acquireSimulationHistory } from './acquire.js';
 import { historicalContextError, prepareHistoricalContext } from './historical-context.js';
 import { createBacktestZip, dailyCsv, summaryCsv, validationCsv } from './exports.js';
-import { QUICK_FUSION, QUICK_MOMENTUM, quickFusionCapital, quickMomentumCapital } from './presets.js';
+import { QUICK_FUSION, QUICK_MOMENTUM, QUICK_ORIGINAL_RISK, QUICK_ORIGINAL_HOLDOUT, quickFusionCapital, quickMomentumCapital } from './presets.js';
 import { createSetupControls } from '../institutional/setup-controls.js';
 import { importCalendar } from '../institutional/inputs.js';
 import { adaptiveSettings } from '../institutional/adaptive-risk.js';
 import { profitSettings } from '../institutional/profit.js';
-import { auditLabs, momentumLabs, momentumVariants, ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
+import { auditLabs, momentumLabs, momentumVariants, ORIGINAL_RISK_LAB, ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
 import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
 import { openingSettings } from '../price-action/opening-pulse.js';
@@ -25,7 +25,7 @@ import { riskSettings } from '../strategies/risk.js';
 import { createCapitalFields } from '../capital/panel.js';
 import { researchSettings } from '../capital/research.js';
 import { baselineFilters } from './baseline-variants.js';
-import { validationWindows } from './validation.js';
+import { validationWindows, withoutReviewedSample } from './validation.js';
 
 const DAY = frames.D1.ms;
 const title = Object.fromEntries(VARIANTS);
@@ -123,6 +123,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   for (const [name, value] of Object.entries(DEFAULT_COSTS)) inputs[name].value = value;
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
+  const quickButtons = ['sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout'].map($);
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
   const brokerCaches = new Map();
   let completedHistory = null, historyCache, cacheVolatile = false, pausedAcquisition = null, currentAcquisition = null;
@@ -152,7 +153,13 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       const fullFusion = inputs.lab.value === 'fusion' || auditLabs.includes(inputs.lab.value);
       const fusion = fullFusion || inputs.variant.value.startsWith(QUICK_FUSION.variant);
       const momentum = momentumLabs.includes(inputs.lab.value);
-      const strategy = fullFusion || momentum ? selection('lab') : selection('variant');
+      const originalRisk = inputs.lab.value === ORIGINAL_RISK_LAB;
+      const strategy = fullFusion || momentum || originalRisk ? selection('lab') : selection('variant');
+      if (originalRisk) {
+        summaryLine('Core Momentum Original · profili 1/2/3% × tetti di margine 30/50/70%. La configurazione scelta è il riferimento.', target);
+        if (inputs.validation.value) summaryLine('Fuori campione dal ' + day(inputs.evaluationStart.value) +
+          ' UTC · esclusione integrale 19/11–04/12/2026, compreso il warm-up.', target);
+      }
       if (momentum) summaryLine('Sei varianti e uno scenario di riferimento per ciascuna. Soglie, rischio (0,5–10%), costi e R/R minimo variano separatamente secondo il confronto scelto. Specifiche e costi sono ipotesi modificabili.', target);
       const count = inputs.variant.value === QUICK_FUSION.variant || fullFusion ? ' · ' + fusionSetups.read().length + '/6 setup attivi nella Fusion completa' : '';
       summaryLine(strategy + (fusion ? ' · ' + selection('fusionMode') + count : '') +
@@ -262,7 +269,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     currentAcquisition = null;
     clearCountdown();
     $('sim-start').disabled = false;
-    $('sim-quick-momentum').disabled = $('sim-quick-fusion').disabled = false;
+    for (const button of quickButtons) button.disabled = false;
     $('sim-cancel').hidden = true;
   }
   function selectedReport() {
@@ -597,13 +604,14 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-preflight').focus();
   };
 
-  $('sim-quick-momentum').onclick = () => {
+  function applyMomentumPreset(preset) {
     if (mode !== 'backtest' || running || worker) return;
-    for (const [name, value] of Object.entries(QUICK_MOMENTUM)) inputs[name].value = value;
+    for (const [name, value] of Object.entries(preset)) inputs[name].value = value;
     for (const name of ['latencyMinutes', 'paths', 'horizon', 'ruinPercent', 'losses', 'lossMultiple']) {
       inputs[name].value = inputs[name].defaultValue;
     }
-    inputs.validation.value = '';
+    inputs.validation.value = preset.validation ?? '';
+    $('sim-validation').open = Boolean(preset.validation);
     inputs.simCalendar.value = '';
     inputs.simPartials.checked = inputs.fusionMulti.checked = inputs.momentumPartials.checked = false;
     $('sim-capital-compare').checked = false;
@@ -613,7 +621,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-manual').open = false;
     refreshPreflight();
     $('sim-preflight').focus();
-  };
+  }
+  $('sim-quick-momentum').onclick = () => applyMomentumPreset(QUICK_MOMENTUM);
+  $('sim-quick-original-risk').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_RISK);
+  $('sim-quick-original-holdout').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_HOLDOUT);
 
   function renderValidation(result) {
     const box = $('sim-validation-results');
@@ -684,11 +695,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const advanced = capitalModel === 'advanced';
     const lab = mode === 'backtest' && !historicalStudy ? inputs.lab.value : '';
     const capitalComparison = !lab && mode === 'backtest' && advanced && $('sim-capital-compare').checked;
-    const variants = momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
+    const originalRisk = lab === ORIGINAL_RISK_LAB;
+    const variants = originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
     let costs, risk, capital, research, filters, validation, opening, fusion;
     try {
-      if (momentumLabs.includes(lab) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
+      if ((originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
       if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
@@ -714,11 +726,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       filters = baselineFilters({ minStopATR: Number(inputs.minStopATR.value), maxStopATR: Number(inputs.maxStopATR.value),
         maxSpreadStop: Number(inputs.maxSpreadPercent.value) / 100, latencyMinutes: Number(inputs.latencyMinutes.value) });
       if (mode === 'backtest' && inputs.validation.value) {
-        if (capitalComparison || lab && !auditLabs.includes(lab) && !momentumLabs.includes(lab)) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
+        if (capitalComparison || lab && !originalRisk && !auditLabs.includes(lab) && !momentumLabs.includes(lab)) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
         validation = { evaluationStart: Date.parse(inputs.evaluationStart.value + 'T00:00Z'),
-          testDays: Number(inputs.testDays.value), excludeFusionSample: auditLabs.includes(lab) || momentumLabs.includes(lab), outOfSampleOnly: inputs.validation.value === 'holdout' };
+          testDays: Number(inputs.testDays.value), excludeEntireReviewedSample: originalRisk, excludeFusionSample: auditLabs.includes(lab) || momentumLabs.includes(lab), outOfSampleOnly: inputs.validation.value === 'holdout' };
         validationWindows({ start: from, end, ...validation });
-        if (variants.every(id => id === 'baseline')) throw new Error('Scegli una variante da confrontare con la Baseline');
+        if (!originalRisk && variants.every(id => id === 'baseline')) throw new Error('Scegli una variante da confrontare con la Baseline');
       }
     } catch (error) {
       $('sim-manual').open = true;
@@ -752,7 +764,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     chosen = 0;
     pause();
     $('sim-start').disabled = true;
-    $('sim-quick-momentum').disabled = $('sim-quick-fusion').disabled = true;
+    for (const button of quickButtons) button.disabled = true;
     $('sim-cancel').textContent = source !== 'csv' ? 'Annulla acquisizione' : 'Annulla elaborazione';
     $('sim-cancel').hidden = false;
     $('sim-output').hidden = true;
@@ -787,6 +799,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
           onProgress: (...items) => { if (current === generation) acquisitionProgress(...items); } });
       }
       if (current !== generation) return;
+      if (options.validation?.excludeEntireReviewedSample) dataset = withoutReviewedSample(dataset);
       currentAcquisition = null;
       clearCountdown();
       if (!dataset.series[options.frame]?.some(bar => bar.end >= from && bar.end < end)) {
@@ -836,7 +849,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       if (current === generation) running = false;
       if (!worker && current === generation) {
         $('sim-start').disabled = false;
-        $('sim-quick-momentum').disabled = $('sim-quick-fusion').disabled = false;
+        for (const button of quickButtons) button.disabled = false;
         $('sim-cancel').hidden = true;
         controller = null;
       }
@@ -864,7 +877,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       $('sim-capital-compare-label').hidden = mode !== 'backtest';
       $('sim-validation').hidden = mode !== 'backtest';
       $('sim-lab-selector').hidden = mode !== 'backtest';
-      $('sim-quick-momentum').hidden = $('sim-quick-fusion').hidden = mode !== 'backtest';
+      for (const button of quickButtons) button.hidden = mode !== 'backtest';
       if (mode === 'replay') $('sim-manual').open = true;
       $('sim-export-history').hidden = $('sim-export-zip').hidden = mode !== 'backtest' || !completedHistory;
       refreshPreflight();

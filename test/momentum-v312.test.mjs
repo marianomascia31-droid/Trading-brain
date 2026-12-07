@@ -10,10 +10,10 @@ import { createMomentumAudit, momentumAuditCsv } from '../src/momentum/audit.js'
 import { createSimulation, runComparison, runValidation } from '../src/simulation/replay.js';
 import { labScenarios, momentumVariants } from '../src/simulation/lab.js';
 import { simulationFrames } from '../src/simulation/data.js';
-import { quickMomentumCapital } from '../src/simulation/presets.js';
+import { QUICK_ORIGINAL_HOLDOUT, QUICK_ORIGINAL_RISK, quickMomentumCapital } from '../src/simulation/presets.js';
 import { prepareProfit, profitBar } from '../src/institutional/profit.js';
 import { createBacktestZip } from '../src/simulation/exports.js';
-import { compareOutOfSample } from '../src/simulation/validation.js';
+import { compareOutOfSample, validationWindows, withoutReviewedSample } from '../src/simulation/validation.js';
 import { describeScanner } from '../src/live/scanner.js';
 
 const instrument = instrumentFor('XAU/USD'), step = 300_000, start = Date.parse('2026-03-16T00:00:00Z');
@@ -206,6 +206,40 @@ test('il walk-forward Momentum congela gli scenari e usa solo le finestre succes
   assert.ok(validation.training.every(item => item.end < validation.windows[0].start));
   assert.equal(validation.runs[1].windows[0].start, validation.windows[0].start);
   assert.equal(validation.comparison.rows[0].estimate, null);
+});
+
+test('il preset Original usa nove abbinamenti distinti di rischio e margine e conserva i parametri comuni', () => {
+  const scenarios = labScenarios({ ...QUICK_ORIGINAL_RISK, threshold: 80, capital });
+  assert.equal(scenarios.length, 9);
+  assert.equal(scenarios[0].scenarioKey, 'baseline');
+  const riskAndMargin = scenarios.map(row => {
+    const config = row.capital ?? capital;
+    assert.equal(row.variant, 'baseline');
+    assert.equal(row.threshold, 80);
+    assert.deepEqual(config.brokers, capital.brokers);
+    return config.profiles[config.profile] + '/' + config.marginLimitPercent;
+  });
+  assert.deepEqual([...riskAndMargin].sort(), ['1/30','1/50','1/70','2/30','2/50','2/70','3/30','3/50','3/70']);
+  assert.equal(labScenarios({ lab: 'momentum', threshold: 80, capital }).length, 82);
+});
+
+test('holdout Original esclude il campione osservato da sviluppo, valutazione e warm-up', () => {
+  const stamp = date => Date.parse(date + 'T00:00:00Z');
+  const { start, evaluationStart, end, lab } = QUICK_ORIGINAL_HOLDOUT;
+  const period = { start: stamp(start), evaluationStart: stamp(evaluationStart), end: stamp(end) + 86_400_000,
+    excludeEntireReviewedSample: true, outOfSampleOnly: true };
+  assert.deepEqual(validationWindows(period), [{ start: stamp(evaluationStart), end: stamp('2026-11-19') }]);
+  assert.throws(() => validationWindows({ ...period, end: stamp('2026-11-19') + 1 }), /integralmente/);
+  const dataset = { instrument, series: { M5: [
+    { t: stamp('2026-11-18'), end: stamp('2026-11-19') },
+    { t: stamp('2026-11-19'), end: stamp('2026-11-19') + step },
+    { t: stamp('2026-12-05') - step, end: stamp('2026-12-05') },
+    { t: stamp('2026-12-05'), end: stamp('2026-12-05') + step }
+  ] } };
+  assert.deepEqual(withoutReviewedSample(dataset).series.M5, [dataset.series.M5[0], dataset.series.M5[3]]);
+  assert.throws(() => runValidation(dataset, { lab, capital, frame: 'M5', variants: ['baseline'],
+    start: stamp('2026-11-19'), end: stamp('2026-12-06'), validation: { evaluationStart: stamp('2026-12-05') } }),
+  /integralmente/);
 });
 
 test('Strategy Lab e worker includono Momentum mantenendo gli ID esistenti', async t => {
