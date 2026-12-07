@@ -242,12 +242,12 @@ test('export OHLC cTrader e reimport senza ricostruire timestamp o candele', asy
 });
 
 test('Render può avviare il frontend e rispondere al health check prima dell’approvazione OAuth', async t => {
-  const env = { RENDER_EXTERNAL_URL: 'https://trading-demo.onrender.com', CTRADER_ENABLED: 'false' };
-  const effective = readSettings(env);
-  assert.equal(effective.redirect, 'https://trading-demo.onrender.com/api/broker/callback');
-  assert.equal(readSettings({ ...env, CTRADER_APP_ORIGIN: 'https://custom.example.test' }).origin, 'https://custom.example.test');
-  assert.throws(() => readSettings({ ...env, CTRADER_ENABLED: 'true' }), /incompleta/);
-  const server = createBrokerServer(effective, {
+  const env = { NODE_VERSION: '22', BIND: '0.0.0.0', CTRADER_ENABLED: 'false', PORT: '10000' };
+  const withoutOrigin = readSettings(env);
+  assert.deepEqual(withoutOrigin, { enabled: false });
+  assert.deepEqual(readSettings({ ...env, RENDER_EXTERNAL_URL: '' }), withoutOrigin);
+  assert.deepEqual(readSettings({ ...env, CTRADER_ENABLED: ' false ', CTRADER_APP_ORIGIN: 'invalid' }), withoutOrigin);
+  const server = createBrokerServer(withoutOrigin, {
     fetcher: () => assert.fail('L’API cTrader deve restare disattivata'),
     sessionFactory: () => assert.fail('Il gateway disattivato non può creare una sessione')
   });
@@ -263,6 +263,19 @@ test('Render può avviare il frontend e rispondere al health check prima dell’
   assert.deepEqual(await (await fetch(local + '/api/broker/status')).json(), {
     configured: false, connected: false, authorized: false
   });
-  assert.equal((await fetch(local + '/api/broker/connect', { method: 'POST', headers: { Origin: effective.origin } })).status, 503);
+  assert.equal((await fetch(local + '/api/broker/connect', { method: 'POST' })).status, 503);
   assert.equal((await fetch(local + '/api/broker/callback?code=fixture&state=fixture')).status, 503);
+});
+
+test('OAuth attivo continua a richiedere origine valida e credenziali', () => {
+  const env = {
+    RENDER_EXTERNAL_URL: 'https://trading-demo.onrender.com', CTRADER_ENABLED: 'true',
+    CTRADER_CLIENT_ID: 'fixture', CTRADER_CLIENT_SECRET: 'fixture', CTRADER_DEMO_ACCOUNTS: '101'
+  };
+  assert.equal(readSettings({ ...env, CTRADER_APP_ORIGIN: ' ' }).redirect, 'https://trading-demo.onrender.com/api/broker/callback');
+  assert.equal(readSettings({ ...env, CTRADER_APP_ORIGIN: 'https://custom.example.test' }).origin, 'https://custom.example.test');
+  assert.throws(() => readSettings({ ...env, RENDER_EXTERNAL_URL: '' }), /RENDER_EXTERNAL_URL/);
+  assert.throws(() => readSettings({ ...env, CTRADER_CLIENT_SECRET: '' }), /incompleta/);
+  assert.throws(() => readSettings({ ...env, CTRADER_APP_ORIGIN: 'https://sensitive@example.test/' }), error =>
+    error.message.includes('senza percorso o credenziali') && !error.message.includes('sensitive'));
 });

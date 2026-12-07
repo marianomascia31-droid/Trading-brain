@@ -15,24 +15,36 @@ const same = (left, right) => typeof left === 'string' && typeof right === 'stri
 const THIRTY_MINUTES = 1_800_000;
 const appRoot = fileURLToPath(new URL('../', import.meta.url));
 
+export class BrokerConfigurationError extends Error {}
+
 export function readSettings(env = process.env) {
-  const origin = new URL(env.CTRADER_APP_ORIGIN ?? env.RENDER_EXTERNAL_URL);
+  const enabled = env.CTRADER_ENABLED?.trim() ?? 'true';
+  if (!['true', 'false'].includes(enabled)) throw new BrokerConfigurationError('CTRADER_ENABLED deve essere true o false');
+  if (enabled === 'false') return { enabled: false };
+
+  const originValue = env.CTRADER_APP_ORIGIN?.trim() || env.RENDER_EXTERNAL_URL?.trim();
+  let origin;
+  try { origin = new URL(originValue); }
+  catch { throw new BrokerConfigurationError('CTRADER_APP_ORIGIN o RENDER_EXTERNAL_URL mancante o non valido'); }
   if (!(origin.protocol === 'https:' || origin.protocol === 'http:' && ['localhost','127.0.0.1'].includes(origin.hostname)) ||
-      origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password) throw new Error('Origine broker non valida');
-  const settings = { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback' };
-  const enabled = env.CTRADER_ENABLED ?? 'true';
-  if (!['true', 'false'].includes(enabled)) throw new Error('CTRADER_ENABLED deve essere true o false');
-  if (enabled === 'false') return { ...settings, enabled: false };
+      origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password) {
+    throw new BrokerConfigurationError('L’origine cTrader deve essere HTTPS, tranne in sviluppo locale, e senza percorso o credenziali');
+  }
   const allowed = new Set((env.CTRADER_DEMO_ACCOUNTS ?? '').split(',').map(value => integer(value.trim())).filter(value => value > 0));
-  if (!env.CTRADER_CLIENT_ID || !env.CTRADER_CLIENT_SECRET || !allowed.size) throw new Error('Configurazione cTrader incompleta');
-  const symbols = JSON.parse(env.CTRADER_SYMBOLS ?? '{}');
+  if (!env.CTRADER_CLIENT_ID?.trim() || !env.CTRADER_CLIENT_SECRET?.trim() || !allowed.size) {
+    throw new BrokerConfigurationError('Configurazione cTrader incompleta. Verifica CTRADER_CLIENT_ID, CTRADER_CLIENT_SECRET e CTRADER_DEMO_ACCOUNTS');
+  }
+  let symbols;
+  try { symbols = JSON.parse(env.CTRADER_SYMBOLS ?? '{}'); }
+  catch { throw new BrokerConfigurationError('CTRADER_SYMBOLS deve contenere JSON valido'); }
   if (!symbols || Array.isArray(symbols) || typeof symbols !== 'object' || Object.entries(symbols).some(([key, value]) => !Object.hasOwn(SYMBOLS, key) ||
-      typeof value !== 'string' || value.length > 60)) throw new Error('Mapping cTrader non valido');
-  return { ...settings, enabled: true,
+      typeof value !== 'string' || value.length > 60)) throw new BrokerConfigurationError('Mapping CTRADER_SYMBOLS non valido');
+  return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback', enabled: true,
     clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols };
 }
 
 export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot } = {}) {
+  const requestOrigin = settings.origin ?? 'http://localhost';
   const pending = new Map();
   let active;
   const cookiePrefix = settings.secure ? '__Host-' : '';
@@ -60,9 +72,9 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     let url;
-    try { url = new URL(req.url, settings.origin); }
+    try { url = new URL(req.url, requestOrigin); }
     catch { json(res, 400, { error: 'Richiesta non valida' }); return; }
-    if (url.origin !== settings.origin) { json(res, 400, { error: 'Richiesta non valida' }); return; }
+    if (url.origin !== requestOrigin) { json(res, 400, { error: 'Richiesta non valida' }); return; }
     try {
       if (url.pathname === '/healthz' && ['GET', 'HEAD'].includes(req.method)) {
         json(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });

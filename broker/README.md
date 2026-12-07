@@ -25,7 +25,7 @@ Il callback richiede la restituzione del parametro OAuth `state` e un cookie di 
 
 Scegli un **Web Service** con runtime **Node**, piano **Free** e ramo `feature/trading-brain-v3-core`. Lascia **Root Directory** vuoto, imposta **Build Command** a `node --check broker/start.js && node --check broker/server.js`, **Start Command** a `npm run broker:start` e **Health Check Path** a `/healthz`. Il gateway non ha dipendenze npm da installare.
 
-Imposta `NODE_VERSION=22`, `BIND=0.0.0.0` e, finché l’app cTrader attende approvazione, `CTRADER_ENABLED=false`. Render fornisce `PORT` e `RENDER_EXTERNAL_URL` automaticamente. Il servizio HTTPS risponde su `/healthz` anche con OAuth disattivato. `CTRADER_APP_ORIGIN` resta facoltativo su Render e prevale sull’URL automatico se usi un dominio personalizzato.
+Imposta `NODE_VERSION=22`, `BIND=0.0.0.0` e, finché l’app cTrader attende approvazione, `CTRADER_ENABLED=false`. Il gateway ascolta sulla `PORT` fornita da Render. Con OAuth disattivato, la pagina e `/healthz` funzionano anche senza `RENDER_EXTERNAL_URL`, `CTRADER_APP_ORIGIN` o credenziali. Quando attivi OAuth, l’origine proviene da `RENDER_EXTERNAL_URL` oppure da `CTRADER_APP_ORIGIN` se imposti un dominio personalizzato.
 
 Dopo l’approvazione, registra nel portale cTrader l’URL HTTPS effettivo del servizio seguito da `/api/broker/callback`. Inserisci `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET` e `CTRADER_DEMO_ACCOUNTS` nelle variabili del servizio, quindi imposta `CTRADER_ENABLED=true`. Usa gli ID conto Open API demo. Il browser accede al frontend sullo stesso indirizzo HTTPS del gateway. Il controllo `/healthz` verifica il processo HTTP. La connessione in uscita a Spotware sulla porta 5036 va verificata in una sessione demo.
 
