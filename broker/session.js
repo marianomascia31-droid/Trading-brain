@@ -1,0 +1,179 @@
+import { demoProtocol, PERIODS } from './protocol.js';
+import { decodeBars, integer, mapSymbols, money, PERIOD_MS, symbolDetails, updateQuote } from './model.js';
+
+const minute = 60_000;
+export async function exchangeToken(settings, params, fetcher = globalThis.fetch) {
+  const endpoint = new URL('https://openapi.ctrader.com/apps/token');
+  for (const [key, value] of Object.entries({ ...params, client_id: settings.clientId, client_secret: settings.clientSecret })) {
+    endpoint.searchParams.set(key, value);
+  }
+  let result;
+  try {
+    const response = await fetcher(endpoint, { signal: AbortSignal.timeout(10_000), redirect: 'error', headers: { Accept: 'application/json' } });
+    if (response.ok) result = await response.json();
+  } catch { /* Response, URL and credentials never leave this boundary. */ }
+  if (!result || result.errorCode || typeof result.accessToken !== 'string' || typeof result.refreshToken !== 'string' || !(Number(result.expiresIn) > 0)) {
+    throw new Error('Scambio OAuth cTrader non riuscito');
+  }
+  return { access: result.accessToken, refresh: result.refreshToken, expiry: Date.now() + Number(result.expiresIn) * 1000 };
+}
+
+export function demoAccounts(result, allowed) {
+  if (![0, '0', 'SCOPE_VIEW'].includes(result.permissionScope)) throw new Error('Autorizzazione cTrader in sola lettura non confermata');
+  return (result.ctidTraderAccount ?? []).filter(row => {
+    const id = integer(row.ctidTraderAccountId);
+    return id > 0 && (!Object.hasOwn(row, 'isLive') || row.isLive === false) && allowed.has(id);
+  }).map(row => ({ id: integer(row.ctidTraderAccountId), login: integer(row.traderLogin),
+    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80) }));
+}
+
+export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now } = {}) {
+  let tokens = credentials, chosen = null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
+  let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
+  let nextReconnect = 0, retry = 0, lastAccountRequest = null, accountJob, selecting = false;
+  const wire = protocol({
+    onSpot(event) {
+      if (!event || integer(event.ctidTraderAccountId) !== chosen) return;
+      const name = Object.keys(mapped).find(key => integer(mapped[key].symbolId) === integer(event.symbolId));
+      if (name) quotes[name] = updateQuote(quotes[name], event, now());
+    },
+    onDisconnect() {
+      active = false;
+      quotes = {};
+      if (!closed && !inFlight) schedule();
+    }
+  });
+  const accountPayload = () => ({ ctidTraderAccountId: chosen });
+  function schedule() {
+    if (closed || timer) return;
+    const wait = Math.min(60_000, 1000 * 2 ** Math.min(retry++, 6));
+    nextReconnect = now() + wait;
+    timer = setTimeout(() => { timer = null; void ready().catch(() => {}); }, wait);
+    timer.unref?.();
+  }
+  async function ready({ reset = false } = {}) {
+    if (closed) throw new Error('Sessione demo scaduta');
+    if (inFlight) return inFlight;
+    if (active && wire.connected && now() + minute < tokens.expiry) return;
+    if (timer) throw new Error('Riconnessione demo pianificata');
+    inFlight = Promise.resolve().then(async () => {
+      if (reset) wire.close();
+      if (now() + minute >= tokens.expiry) {
+        tokens = await exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: tokens.refresh }, fetcher);
+        wire.close();
+      }
+      await wire.connect();
+      await wire.ask('application', { clientId: settings.clientId, clientSecret: settings.clientSecret });
+      accounts = demoAccounts(await wire.ask('accounts', { accessToken: tokens.access }), settings.allowed);
+      if (chosen !== null) {
+        if (!accounts.some(account => account.id === chosen)) { chosen = null; throw new Error('Conto demo da selezionare'); }
+        await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
+        const catalog = await wire.ask('symbols', accountPayload());
+        mapped = mapSymbols(catalog.symbol ?? [], settings.symbols);
+        const ids = Object.values(mapped).map(row => integer(row.symbolId));
+        const assetsResult = await wire.ask('assets', accountPayload());
+        assets = new Map((assetsResult.asset ?? []).map(row => [integer(row.assetId), String(row.name).slice(0, 12)]));
+        symbols = {};
+        if (ids.length) {
+          const details = await wire.ask('symbol', { ...accountPayload(), symbolId: ids });
+          for (const [name, light] of Object.entries(mapped)) {
+            const row = (details.symbol ?? []).find(row => integer(row.symbolId) === integer(light.symbolId));
+            if (row) symbols[name] = symbolDetails(row, light, assets);
+          }
+          await wire.ask('spots', { ...accountPayload(), symbolId: ids, subscribeToSpotTimestamp: true });
+        }
+      }
+      active = true;
+      error = null;
+      retry = 0;
+      nextReconnect = 0;
+      age = now();
+    }).catch(failure => {
+      active = false;
+      error = failure.message;
+      wire.close();
+      throw failure;
+    }).finally(() => { inFlight = null; if (!active && !closed) schedule(); });
+    return inFlight;
+  }
+
+  async function accountSnapshot() {
+    if (chosen === null || !active) return;
+    if (accountJob) return accountJob;
+    if (lastAccountRequest !== null && lastAccountRequest > now() - 15_000) return;
+    lastAccountRequest = now();
+    accountJob = (async () => {
+      const account = chosen;
+      const { trader } = await wire.ask('trader', accountPayload());
+      if (!trader || chosen !== account) return;
+      const balance = money(trader.balance, trader.moneyDigits ?? 2);
+      let equity = null;
+      try {
+        const pnl = await wire.ask('pnl', accountPayload());
+        const values = (pnl.positionUnrealizedPnL ?? []).map(row => money(row.netUnrealizedPnL, pnl.moneyDigits));
+        if (balance !== null && values.every(value => value !== null)) equity = balance + values.reduce((a, b) => a + b, 0);
+      } catch { /* Account balances remain available independently. */ }
+      if (chosen !== account) return;
+      lastAccount = { balance, equity, currency: assets.get(integer(trader.depositAssetId)) ?? null,
+        leverage: integer(trader.leverageInCents) > 0 ? Number(trader.leverageInCents) / 100 : null, at: now() };
+    })().catch(() => {}).finally(() => { accountJob = null; });
+    return accountJob;
+  }
+  return {
+    async select(id) {
+      if (selecting) throw Object.assign(new Error('Cambio conto demo in corso'), { status: 409 });
+      selecting = true;
+      try {
+        await ready();
+        if (!accounts.some(account => account.id === id)) throw Object.assign(new Error('Conto demo non autorizzato'), { status: 403 });
+        if (id !== chosen) {
+          chosen = id;
+          active = false;
+          mapped = {};
+          symbols = {};
+          quotes = {};
+          lastAccount = null;
+          lastAccountRequest = null;
+          await ready({ reset: true });
+        }
+        await accountSnapshot();
+      } finally { selecting = false; }
+    },
+    async status() {
+      if (!active && !inFlight && !timer) { try { await ready(); } catch { /* Return the connection status. */ } }
+      if (active) void accountSnapshot();
+      return { connected: active, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
+        at: age || null, retryAt: nextReconnect || null, error };
+    },
+    async history(name, frame, before, from, limit, requestedAccount) {
+      await ready();
+      if (chosen === null || requestedAccount !== chosen) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
+      if (!Object.hasOwn(mapped, name) || !Object.hasOwn(PERIODS, frame)) throw new Error('Strumento o conto demo indisponibile');
+      const lower = from ?? Math.max(0, before - (limit + 8) * PERIOD_MS[frame] * 2);
+      const account = chosen, symbol = integer(mapped[name].symbolId);
+      const result = await wire.ask('bars', { ...accountPayload(), symbolId: symbol, period: PERIODS[frame],
+        toTimestamp: before - 1, fromTimestamp: lower, count: limit });
+      if (chosen !== account || integer(result.ctidTraderAccountId) !== account ||
+          (result.symbolId != null && integer(result.symbolId) !== symbol) ||
+          (integer(result.period) !== PERIODS[frame] && result.period !== frame)) throw new Error('Serie demo discordante');
+      return { bars: decodeBars(result.trendbar ?? [], frame, lower, before), more: result.hasMore === true };
+    },
+    async specification(name) {
+      await ready();
+      if (chosen === null || !Object.hasOwn(symbols, name)) throw new Error('Strumento demo indisponibile');
+      const account = chosen, spec = symbols[name], requests = [];
+      if (spec.leverageId) requests.push(wire.ask('leverage', { ...accountPayload(), leverageId: spec.leverageId })
+        .then(value => ['tiers', (value.leverage?.tiers ?? []).map(row => ({ usdUpTo: money(row.volume, 2), leverage: integer(row.leverage) }))]));
+      if (spec.minUnits) requests.push(wire.ask('margin', { ...accountPayload(),
+        symbolId: integer(mapped[name].symbolId), volume: [Math.round(spec.minUnits * 100)] })
+        .then(value => ['indicativeMargin', { lots: spec.minLot, currency: lastAccount?.currency ?? null,
+          buy: money(value.margin?.[0]?.buyMargin, value.moneyDigits ?? 2),
+          sell: money(value.margin?.[0]?.sellMargin, value.moneyDigits ?? 2) }]));
+      const results = await Promise.allSettled(requests);
+      if (account !== chosen) throw new Error('Conto demo cambiato');
+      return { ...spec, accountLeverage: lastAccount?.leverage ?? null,
+        ...Object.fromEntries(results.filter(item => item.status === 'fulfilled').map(item => item.value)) };
+    },
+    close() { closed = true; active = false; clearTimeout(timer); wire.close(); }
+  };
+}

@@ -17,7 +17,7 @@ function bucket(bar, instrument, target, hours) {
 }
 
 export function aggregateBars(instrument, source, target, bars, asOf) {
-  if (!SOURCES[target]?.includes(source)) return [];
+  if (instrument.brokerSource || !SOURCES[target]?.includes(source)) return [];
   const step = frames[source].ms, groups = new Map();
   let hours;
   for (const bar of bars) {

@@ -27,7 +27,7 @@ export function weekendCutoff(instrument, frame, time) {
   const weekday = new Date(day).getUTCDay();
   if (weekday < 1 || weekday > 5) return null;
   for (let offset = 1; weekday + offset <= 5; offset++) {
-    if (session(instrument.market, day + offset * frames.D1.ms)) return null;
+    if (session(instrument.market, day + offset * frames.D1.ms, instrument)) return null;
   }
   const step = frames[frame].ms;
   if (frame === 'D1') return hours.start;

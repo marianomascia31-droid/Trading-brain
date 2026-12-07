@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.10.5</title>
+<title>Trading Brain V3.11</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -175,6 +175,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 <div class="bar" id="tools">
   <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
 </div>
+<div id="broker-chart-quote" hidden></div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="decision-bar">
   <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum</option><option value="experimental">Multi-strategia sperimentale</option><option value="institutional-fusion">Institutional Fusion</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
@@ -338,7 +339,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <details><summary>Registro giornaliero</summary><ol id="paper-days"></ol></details>
   <form id="paper-form">
     <label><input id="paper-enabled" type="checkbox"> Attiva dimensionamento e limiti per nuovi ingressi</label>
-    <details><summary>Capitale, broker e limiti</summary><div id="paper-fields" class="capital-fields"></div></details>
+    <details><summary>Capitale, broker e limiti</summary><button id="paper-use-broker" type="button" hidden>Carica specifiche cTrader</button><div id="paper-fields" class="capital-fields"></div></details>
     <button>Salva</button> <button id="paper-close" type="button">Chiudi</button>
     <div id="paper-error" role="status"></div>
   </form>
@@ -400,6 +401,19 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     </form>
   </details>
 </section>
+<details id="broker-panel" class="view-panel">
+  <summary>Connessione broker</summary>
+  <div class="sim-options">
+    <label>Fonte dati attiva <select id="broker-source"><option value="twelve">Twelve Data</option><option value="ctrader" disabled>cTrader demo</option></select></label>
+    <button id="broker-connect" type="button">Connetti cTrader</button>
+    <label>Conto demo <select id="broker-account" disabled><option value="">Seleziona un conto demo</option></select></label>
+    <button id="broker-disconnect" type="button" disabled>Disconnetti cTrader</button>
+    <button id="broker-spec" type="button" disabled>Leggi specifiche dello strumento</button>
+  </div>
+  <p id="broker-state" role="status">Connessione demo assente</p>
+  <p id="broker-account-info"></p><p id="broker-prices"></p><p id="broker-spec-info"></p>
+  <p id="broker-diagnostics"></p>
+</details>
 <section id="simulation" hidden aria-label="Simulazione storica">
   <p id="sim-live-status" role="status"></p>
   <form id="simulation-form">
@@ -414,7 +428,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label id="sim-opening-settings" hidden>Limite Opening Pulse <input name="dailyLimit" type="number" step="1" min="1" max="100" value="1"></label>
     <label>Dal giorno (UTC) <input name="start" type="date" required></label>
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
-    <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option></select></label>
+    <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option><option value="ctrader">cTrader demo storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
     <label id="sim-lab-selector" hidden>Confronto Strategy Lab
       <select name="lab"><option value="">Strategie o profili</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option><option value="management">Gestione Fusion e Core Momentum</option><option value="margin">Limiti margine Fusion (30 / 50 / 70%)</option><option value="fusion-thresholds">Fusion e Core Momentum · soglie 70 / 80 / 90</option></select>
@@ -447,7 +461,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <details id="sim-advanced-config">
       <summary>Conto EUR, specifiche broker e limiti</summary>
       <label id="sim-capital-compare-label" hidden><span><input id="sim-capital-compare" type="checkbox"> Confronta i profili per la strategia selezionata</span></label>
-      <div id="sim-capital-fields" class="capital-fields"></div>
+      <button id="sim-use-broker" type="button" hidden>Carica specifiche cTrader</button><p id="sim-broker-feedback" role="status"></p><div id="sim-capital-fields" class="capital-fields"></div>
       <details>
         <summary>Stress e simulazioni Monte Carlo</summary>
         <div class="sim-options">
@@ -503,7 +517,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <button id="sim-cancel" type="button" hidden>Annulla</button>
     <button id="sim-resume" type="button" hidden>Riprendi acquisizione</button>
   </form>
-  <section id="sim-acquisition" aria-label="Acquisizione Twelve Data" hidden>
+  <section id="sim-acquisition" aria-label="Acquisizione dello storico" hidden>
     <label for="sim-acquisition-progress" id="sim-acquisition-label">Verifica della cache OHLC</label>
     <progress id="sim-acquisition-progress" max="100" value="0"></progress>
     <div id="sim-acquisition-wait" role="timer"></div>

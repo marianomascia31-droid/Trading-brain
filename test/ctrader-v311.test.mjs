@@ -1,0 +1,242 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { DEMO_ENDPOINT, demoProtocol, PERIODS } from '../broker/protocol.js';
+import { decodeBars, mapSymbols, PERIOD_MS, symbolDetails, updateQuote } from '../broker/model.js';
+import { createDemoSession, demoAccounts } from '../broker/session.js';
+import { createBrokerServer, readSettings } from '../broker/server.js';
+import { createBrokerClient } from '../src/broker/client.js';
+import { brokerBarStatus, brokerWindows } from '../src/broker/calendar.js';
+import { hasGap, inspectBars } from '../src/market.js';
+
+const settings = readSettings({
+  CTRADER_APP_ORIGIN: 'https://trading.example.test',
+  CTRADER_CLIENT_ID: 'fixture-client', CTRADER_CLIENT_SECRET: 'fixture-private',
+  CTRADER_DEMO_ACCOUNTS: '101,102'
+});
+const base = Date.parse('2026-03-16T13:30:00Z');
+const minute = 60_000;
+const raw = { utcTimestampInMinutes: base / minute, low: '200000000',
+  deltaOpen: 40_000, deltaHigh: 80_000, deltaClose: 60_000, volume: '12' };
+const light = { symbolId: 7, symbolName: 'XAUUSD', quoteAssetId: 1 };
+const schedule = { scheduleTimeZone: 'America/New_York', schedule: [{ startSecond: 120600, endSecond: 147600 }],
+  symbolId: 7, digits: 2, lotSize: '10000', minVolume: '100', stepVolume: '100', leverageId: 11,
+  commissionType: 'USD_PER_LOT', preciseTradingCommissionRate: '300000000' };
+
+test('trendbar cTrader in UTC, scala prezzi, volumi, duplicati e sei timeframe', () => {
+  for (const [frame, period] of Object.entries(PERIODS)) {
+    assert.ok(period > 0);
+    const [bar] = decodeBars([raw, raw], frame, base, base + 1);
+    assert.deepEqual(bar, { t: base, sourceAt: base, end: base + PERIOD_MS[frame], l: 2000, o: 2000.4,
+      h: 2000.8, c: 2000.6, volume: 12 });
+    assert.equal(decodeBars([raw], frame, base - minute, base).length, 0);
+  }
+  assert.throws(() => decodeBars([raw, { ...raw, deltaClose: 0 }], 'M5', base, base + 1), /conflitto/);
+  assert.throws(() => decodeBars([{ ...raw, deltaHigh: 0 }], 'M5', base, base + 1), /incoerente/);
+});
+
+test('catalogo demo, scala dei lotti e quotazioni con lati asincroni', () => {
+  assert.deepEqual(mapSymbols([light, { ...light, symbolId: 8, symbolName: 'GOLD' }]), {});
+  assert.equal(mapSymbols([light, { ...light, symbolId: 8, symbolName: 'GOLD' }], { 'XAU/USD': 'GOLD' })['XAU/USD'].symbolId, 8);
+  const spec = symbolDetails(schedule, light, new Map([[1, 'USD']]));
+  assert.deepEqual([spec.contractSize, spec.minLot, spec.lotStep, spec.tickSize, spec.quoteCurrency], [100, 0.01, 0.01, 0.01, 'USD']);
+  assert.equal(spec.leverageId, 11);
+  const bid = updateQuote(null, { bid: '200040000', timestamp: base }, base + 3);
+  assert.equal(bid.at, undefined);
+  const quote = updateQuote(bid, { ask: '200060000', timestamp: base + 2 }, base + 7);
+  assert.equal(quote.at, base);
+  assert.equal(quote.latencyMs, 5);
+  assert.ok(Math.abs(quote.spread - 0.2) < 1e-10);
+  assert.deepEqual(updateQuote(quote, { bid: '300000000', timestamp: base + 3 }, base + 4), quote);
+  assert.deepEqual(updateQuote(quote, { bid: '200040000' }, base + 4), quote);
+});
+
+test('calendario cTrader gestisce ora legale e festività e impedisce uso anticipato', () => {
+  const holiday = Date.parse('2026-03-16T00:00:00Z') / 86_400_000;
+  const spec = symbolDetails({ ...schedule, holiday: [{ scheduleTimeZone: 'America/New_York',
+    holidayDate: holiday, startSecond: 36000, endSecond: 39600 }] }, light, new Map());
+  const instrument = { brokerSource: 'ctrader', brokerCalendar: spec.calendar };
+  const time = value => Date.parse(value);
+  assert.equal(brokerWindows(spec.calendar, time('2026-03-02T00:00Z'), time('2026-03-03T00:00Z'))[0].start, time('2026-03-02T14:30Z'));
+  assert.equal(brokerWindows(spec.calendar, time('2026-03-09T00:00Z'), time('2026-03-10T00:00Z'))[0].start, base - 7 * 86_400_000);
+  assert.equal(hasGap(instrument, time('2026-03-16T14:00Z'), time('2026-03-16T15:00Z')), false);
+  assert.match(brokerBarStatus(instrument, 'M15', { t: base - 5 * minute, end: base + 10 * minute }), /cavallo/);
+  const bars = decodeBars([raw], 'M5', base, base + 1);
+  assert.equal(inspectBars(instrument, 'M5', bars, bars[0].end).confirmed.length, 0);
+  assert.equal(inspectBars(instrument, 'M5', bars, bars[0].end + minute).confirmed.length, 1);
+});
+
+test('sessione Open API limita conti demo e associa le letture al conto selezionato', async () => {
+  const accounts = { permissionScope: 'SCOPE_VIEW', ctidTraderAccount: [
+    { ctidTraderAccountId: 101 }, { ctidTraderAccountId: 102, isLive: true }, { ctidTraderAccountId: 103 }
+  ] };
+  assert.deepEqual(demoAccounts(accounts, settings.allowed).map(row => row.id), [101]);
+  assert.throws(() => demoAccounts({ ...accounts, permissionScope: 'SCOPE_TRADE' }, settings.allowed), /sola lettura/);
+  const calls = [];
+  let spot;
+  const demo = createDemoSession(settings, { access: 'fixture', expiry: base + 10 * minute }, { now: () => base + 100,
+    protocol({ onSpot, onDisconnect }) {
+      spot = onSpot;
+      return { connected: true, connect() {}, close() { onDisconnect(); },
+        async ask(operation, args) {
+          calls.push([operation, args.ctidTraderAccountId]);
+          return {
+            accounts, symbols: { symbol: [light] }, assets: { asset: [{ assetId: 1, name: 'USD' }] },
+            symbol: { symbol: [schedule] }, trader: { trader: { balance: 100000, depositAssetId: 1, leverageInCents: 2000 } },
+            pnl: { moneyDigits: 2, positionUnrealizedPnL: [{ netUnrealizedPnL: -450 }] },
+            leverage: { leverage: { tiers: [{ volume: 100_000, leverage: 20 }] } },
+            margin: { moneyDigits: 2, margin: [{ buyMargin: 300, sellMargin: 320 }] },
+            bars: { ctidTraderAccountId: 101, symbolId: 7, period: 'M5', trendbar: [raw] }
+          }[operation];
+        }
+      };
+    }
+  });
+  try {
+    await demo.status();
+    await assert.rejects(() => demo.select(102), { status: 403 });
+    await demo.select(101);
+    spot({ ctidTraderAccountId: 102, symbolId: 7, bid: 200040000, ask: 200060000, timestamp: base });
+    assert.deepEqual((await demo.status()).quotes, {});
+    spot({ ctidTraderAccountId: 101, symbolId: 7, bid: 200040000, ask: 200060000, timestamp: base });
+    const status = await demo.status();
+    assert.equal(status.quotes['XAU/USD'].at, base);
+    assert.deepEqual(status.account, { balance: 1000, equity: 995.5, currency: 'USD', leverage: 20, at: base + 100 });
+    assert.equal((await demo.specification('XAU/USD')).indicativeMargin.buy, 3);
+    await assert.rejects(() => demo.history('XAU/USD', 'M5', base + 1, base, 1, 102), { status: 403 });
+    assert.equal((await demo.history('XAU/USD', 'M5', base + 1, base, 1, 101)).bars.length, 1);
+    assert.equal(calls.filter(([op]) => op === 'bars').length, 1);
+    assert.equal(calls.some(([, id]) => id === 102), false);
+  } finally { demo.close(); }
+});
+
+test('protocollo WebSocket demo fisso e nessun messaggio di trading', async () => {
+  let socket;
+  class FixtureSocket extends EventTarget {
+    readyState = 0;
+    constructor(url) {
+      super();
+      socket = this;
+      assert.equal(url, DEMO_ENDPOINT);
+      queueMicrotask(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); });
+    }
+    send(content) {
+      const value = JSON.parse(content);
+      assert.equal(value.payloadType, 2114);
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ payloadType: 2115,
+        clientMsgId: value.clientMsgId, payload: { symbol: [] } }) }));
+    }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  }
+  const wire = demoProtocol({ WebSocket: FixtureSocket });
+  await assert.rejects(() => wire.ask('order', {}), /non consentito/);
+  assert.equal(socket, undefined);
+  assert.deepEqual(await wire.ask('symbols', {}), { symbol: [] });
+  wire.close();
+  assert.equal(wire.connected, false);
+});
+
+test('gateway OAuth controlla origine, stato monouso, sessione e perimetro di sola lettura', async t => {
+  let exchanges = 0;
+  const server = createBrokerServer(settings, {
+    fetcher: async endpoint => {
+      exchanges++;
+      assert.equal(endpoint.origin, 'https://openapi.ctrader.com');
+      assert.equal(endpoint.searchParams.get('client_secret'), settings.clientSecret);
+      return Response.json({ accessToken: 'fixture-token', refreshToken: 'fixture-refresh', expiresIn: 1000 });
+    },
+    sessionFactory: () => ({
+      status: () => ({ connected: true }), select: () => {}, close() {},
+      history: (symbol, frame, before, from, limit, account) => ({ symbol, frame, limit, account, bars: [] })
+    })
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const local = 'http://127.0.0.1:' + server.address().port;
+  const api = (path, options = {}) => fetch(local + '/api/broker/' + path, { redirect: 'manual', ...options });
+  assert.equal((await api('connect', { method: 'POST' })).status, 403);
+  const response = await api('connect', { method: 'POST', headers: { Origin: settings.origin } });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Lax; Max-Age=300; Secure/);
+  const oauthCookie = response.headers.getSetCookie()[0].split(';')[0];
+  const { authorize } = await response.json();
+  const url = new URL(authorize), state = url.searchParams.get('state');
+  assert.equal(url.searchParams.get('scope'), 'accounts');
+  assert.equal(url.searchParams.get('redirect_uri'), settings.redirect);
+  assert.ok(!authorize.includes(settings.clientSecret));
+  assert.equal((await api('callback?code=fixture&state=' + state)).headers.get('location'), '/?broker=denied');
+  assert.equal((await api('callback?code=fixture', { headers: { Cookie: oauthCookie } })).headers.get('location'), '/?broker=denied');
+  assert.equal(exchanges, 0);
+  const callback = await api('callback?code=fixture&state=' + state, { headers: { Cookie: oauthCookie } });
+  assert.equal(callback.headers.get('location'), '/?broker=connected');
+  assert.equal(exchanges, 1);
+  const Cookie = callback.headers.getSetCookie().find(value => value.startsWith('__Host-tb_broker=')).split(';')[0];
+  assert.equal((await api('callback?code=fixture&state=' + state, { headers: { Cookie: oauthCookie } })).headers.get('location'), '/?broker=denied');
+  assert.equal((await api('status', { headers: { Cookie } })).headers.get('cache-control'), 'no-store');
+  assert.equal((await api('bars?symbol=XAU%2FUSD&frame=M1&limit=2')).status, 401);
+  assert.equal((await api('bars?symbol=XAU%2FUSD&frame=M1&limit=2', { headers: { Cookie } })).status, 400);
+  const data = await (await api('bars?symbol=XAU%2FUSD&frame=M1&limit=2&account=101', { headers: { Cookie } })).json();
+  assert.deepEqual(data, { symbol: 'XAU/USD', frame: 'M1', limit: 2, account: 101, bars: [] });
+  assert.equal((await api('order', { method: 'POST', headers: { Cookie, Origin: settings.origin } })).status, 404);
+  assert.equal((await fetch(local + '/broker/start.js')).status, 404);
+});
+
+test('adapter separa candele fuori seduta, quote obsolete e rate limit HTTP', async () => {
+  const instrument = { id: 'XAU/USD', brokerAccount: 101, brokerCalendar: symbolDetails(schedule, light, new Map()).calendar };
+  const earlier = { ...raw, utcTimestampInMinutes: raw.utcTimestampInMinutes - 180 };
+  const client = createBrokerClient(async path => {
+    assert.match(path, /account=101/);
+    return Response.json({ bars: decodeBars([earlier, raw], 'M5', 0, base + 1) });
+  });
+  const reply = await client.read({ instrument, frame: 'M5', limit: 2, now: () => base + minute });
+  assert.equal(reply.bars.length, 1);
+  assert.equal(reply.displayBars.length, 2);
+  assert.equal(reply.displayBars[0].displayOnly, true);
+  const limited = createBrokerClient(async () => Response.json({ error: 'Limite' }, { status: 429, headers: { 'Retry-After': '8' } }));
+  await assert.rejects(() => limited.status(), { limit: 'ctrader-rate', retryAfterMs: 8000 });
+});
+
+test('coda storica cTrader distanzia le richieste e propaga il limite del provider', async () => {
+  const sent = [];
+  class LimitedSocket extends EventTarget {
+    readyState = 0;
+    constructor() {
+      super();
+      queueMicrotask(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); });
+    }
+    send(content) {
+      sent.push(Date.now());
+      const { clientMsgId } = JSON.parse(content);
+      const data = sent.length === 2 ? { payloadType: 2142, payload: { errorCode: 'REQUEST_FREQUENCY_EXCEEDED', retryAfter: 30 } } :
+        { payloadType: 2138, payload: {} };
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ ...data, clientMsgId }) }));
+    }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  }
+  const wire = demoProtocol({ WebSocket: LimitedSocket });
+  try {
+    assert.deepEqual(await wire.ask('bars', {}), {});
+    await assert.rejects(() => wire.ask('bars', {}), error => error.status === 429 && error.retryAt - Date.now() >= 29000);
+    assert.ok(sent[1] - sent[0] >= 240);
+    await assert.rejects(() => wire.ask('bars', {}), { status: 429 });
+    assert.equal(sent.length, 2);
+  } finally { wire.close(); }
+});
+
+test('export OHLC cTrader e reimport senza ricostruire timestamp o candele', async () => {
+  const { historyCsv } = await import('../src/simulation/history.js');
+  const { historyUsesBroker, importCsv } = await import('../src/simulation/data.js');
+  const { aggregateBars } = await import('../src/multi-timeframe/aggregation.js');
+  const instrument = { id: 'XAU/USD', brokerSource: 'ctrader', brokerCalendar: symbolDetails(schedule, light, new Map()).calendar };
+  const series = decodeBars([raw], 'M5', base, base + 1);
+  const dataset = { instrument, source: 'cTrader demo (OHLC provider) storico', series: { M5: series } };
+  const csv = historyCsv(dataset, { start: base, end: base + 15 * minute, frames: ['M5'] });
+  assert.equal(historyUsesBroker(csv), true);
+  assert.deepEqual(importCsv(csv, instrument, 'M5', base + 20 * minute).series.M5.map(({ availableAt, ...bar }) => bar), series);
+  const contiguous = [0, 1, 2].map(i => {
+    const t = base + 5 * minute * i;
+    return { ...series[0], t, end: t + 5 * minute, availableAt: t + 6 * minute };
+  });
+  assert.deepEqual(aggregateBars(instrument, 'M5', 'M15', contiguous, base + 20 * minute), []);
+});

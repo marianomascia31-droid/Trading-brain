@@ -63,7 +63,7 @@ export function measureSessions(bars, instrument, frame, asOf) {
   if (!current) return { currentTradingDay: null, previousTradingDay: null, named: [] };
   const day = nyDate(current.end - 1);
   let previous;
-  for (let back = 1; back <= 8 && !previous; back++) previous = session(instrument.market, day - back * DAY);
+  for (let back = 1; back <= 8 && !previous; back++) previous = session(instrument.market, day - back * DAY, instrument);
   const named = definitions.map(definition => {
     const today = windows(definition, current).map(hours => range(bars, hours, asOf, frame !== 'D1'));
     const yesterday = previous ? windows(definition, previous).map(hours => range(bars, hours, asOf, frame !== 'D1')) : [];

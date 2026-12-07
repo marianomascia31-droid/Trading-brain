@@ -349,3 +349,7 @@ Per queste politiche R è la distanza iniziale tra open teorico e stop. Lo stop 
 Il limite percentuale del margine usa il collaterale disponibile all’ingresso, rispettando il limite monetario e il lotto minimo. **Limiti margine Fusion** confronta 30%, 50%, 70% e il caso senza un tetto percentuale aggiuntivo. **Fusion e Core Momentum · soglie 70 / 80 / 90** conserva gli stessi costi e confronta le soglie come scenari distinti.
 
 Con **Sviluppo e validazione fuori campione**, le stesse configurazioni prestabilite girano su finestre distinte. I confronti Fusion fuori campione escludono il periodo osservato 19 novembre–4 dicembre 2026. Lo ZIP aggiunge un CSV fuori campione se si usa la validazione. `insufficient=true` indica meno di 30 chiusure nella singola riga. Anche con 30 o più operazioni la validità statistica richiede copertura, un campione indipendente e il controllo dei confronti multipli.
+
+## V3.11 · cTrader Data Engine (ramo feature)
+
+Core Momentum resta la strategia iniziale. Il menu live permette di selezionare anche le strategie operative individualmente e conserva il decisore multi-strategia. Le regole esistenti restano identiche. Il provider cTrader è facoltativo e usa un gateway privato con OAuth demo in sola lettura. La configurazione e i controlli per una prima verifica reale sono descritti in [Connessione cTrader](broker/README.md).

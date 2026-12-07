@@ -1,3 +1,4 @@
+import { brokerBarStatus } from '../broker/calendar.js';
 import { SETUPS } from '../institutional/setups.js';
 import { FUSION } from '../institutional/decision.js';
 import { STUDY_IDS } from '../price-action/modules.js';
@@ -51,6 +52,18 @@ function csvRow(line, separator) {
   return values;
 }
 
+export function historyUsesBroker(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const separator = lines[0].includes(';') ? ';' : ',';
+  const header = csvRow(lines[0], separator).map(item => item.toLowerCase());
+  const source = header.indexOf('source'), record = header.indexOf('record');
+  if (source < 0 || record < 0) return false;
+  return lines.slice(1).some(line => {
+    const row = csvRow(line, separator);
+    return row[record] === 'input' && /^cTrader demo/i.test(row[source]);
+  });
+}
+
 export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim());
   if (lines.length < 2) throw new Error('CSV vuoto o senza dati');
@@ -60,6 +73,7 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   if (new Set(header).size !== header.length || ![timestamp, 'open', 'high', 'low', 'close'].every(name => header.includes(name))) {
     throw new Error('Colonne richieste: timestamp, open, high, low, close');
   }
+  const canonicalBroker = instrument.brokerSource && header.includes('end_utc') && header.includes('record');
   const input = new Map(), availability = new Map(), quotes = new Map(), exclusions = [];
   for (const [i, line] of lines.slice(1).entries()) {
     const values = csvRow(line, separator);
@@ -71,7 +85,7 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
     if (frame !== 'M1' && !Object.hasOwn(frames, frame)) throw new Error('Timeframe non valido alla riga ' + (i + 2));
     if (row.symbol && row.symbol !== instrument.id) throw new Error('Strumento diverso alla riga ' + (i + 2));
     const providerTime = row.provider_timestamp || row[timestamp];
-    const stamp = parseTimestamp(providerTime, frame === 'D1');
+    const stamp = parseTimestamp(providerTime, frame === 'D1' && !canonicalBroker);
     const key = frame + '|' + stamp;
     const arrival = row.available_at ? parseTimestamp(row.available_at) : null;
     if (availability.has(key) && arrival !== availability.get(key)) throw new Error('Disponibilità discordante per la stessa candela');
@@ -92,7 +106,18 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   }
   const series = {}, warnings = [];
   for (const [frame, rows] of input) {
-    const { bars, displayBars, validation } = frame === 'M1' ? { bars: normalizeOpeningMinutes(rows, now) } :
+    const brokerRows = canonicalBroker ? rows.map(row => {
+      const t = parseTimestamp(row.datetime), end = parseTimestamp(row.end_utc);
+      const [o, h, l, c] = ['open', 'high', 'low', 'close'].map(key => Number(row[key]));
+      const bar = { t, sourceAt: t, end, o, h, l, c, ...(row.volume && Number.isFinite(Number(row.volume)) ? { volume: Number(row.volume) } : {}) };
+      if (end - t !== simulationFrameSize(frame) || ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
+          l > Math.min(o, c) || h < Math.max(o, c) || brokerBarStatus(instrument, frame, bar)) throw new Error('Barra cTrader incompatibile con il calendario corrente');
+      return bar;
+    }).sort((a, b) => a.t - b.t) : null;
+    if (brokerRows?.some((bar, i) => i && (brokerRows[i - 1].t === bar.t || brokerRows[i - 1].end > bar.t))) {
+      throw new Error('Barre cTrader duplicate o sovrapposte');
+    }
+    const { bars, displayBars, validation } = brokerRows ? { bars: brokerRows } : frame === 'M1' ? { bars: normalizeOpeningMinutes(rows, now) } :
       classifyFeedBars(rows, instrument, frame, now);
     if (validation?.rejected) throw new Error(frame + ': ' + Object.keys(validation.reasons).join(', '));
     if (validation?.displayOnly) warnings.push(frame + ': ' + validation.displayOnly + ' barre incompatibili escluse');
@@ -109,7 +134,7 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
       return { ...bar, availableAt, ...quotes.get(frame + '|' + bar.sourceAt) };
     }).filter(Boolean);
   }
-  return { instrument, series, warnings, exclusions, source: 'CSV' };
+  return { instrument, series, warnings, exclusions, source: canonicalBroker ? 'cTrader demo (CSV)' : 'CSV' };
 }
 
 export async function fetchHistory(adapter, instrument, framesNeeded, { start, end, now = Date.now, signal, onProgress, warmupFrom = {}, onQuota }) {

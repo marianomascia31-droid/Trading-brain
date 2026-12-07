@@ -2,7 +2,7 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.10.5';
+export const APP_VERSION = '3.11.0';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
@@ -12,7 +12,7 @@ const text = (tag, value) => {
 };
 
 function connection({ hasKey, online, pending, selected, monitor, budget, now, failure }) {
-  if (!hasKey) return 'Chiave da inserire';
+  if (!hasKey) return 'Fonte da collegare';
   if (!online) return 'Offline · dati dalla cache';
   if (pending) return 'Richiesta in corso';
   if (budget.blockedUntil > now) return (budget.providerLimit === 'provider-day' ? 'Quota giornaliera di Twelve Data' : 'Limite richieste di Twelve Data') +
@@ -31,7 +31,7 @@ function aggregation(entry, info) {
   return source + (proofs.length ? ' · ' + proofs.join(' / ') : ' · nessuna verifica locale');
 }
 
-export function renderDiagnostics(panel, { monitor, selected, operational, apiBudget, hasKey, online, pending, failure, isolated }) {
+export function renderDiagnostics(panel, { monitor, selected, operational, apiBudget, hasKey, online, pending, failure, isolated, provider = 'Twelve Data' }) {
   if (!panel.open) return;
   const now = Math.max(Date.now(), monitor?.asOf ?? 0);
   const budget = budgetStatus(apiBudget ?? createBudget(), now);
@@ -46,9 +46,10 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
     items.push(row);
   };
   add('Versione', 'Trading Brain ' + APP_VERSION + (isolated ? ' · anteprima isolata' : ''));
-  add('Connessione Twelve Data', connection({ monitor, selected, hasKey, online, pending, budget, now, failure }));
+  add('Connessione ' + provider, connection({ monitor, selected, hasKey, online, pending, budget, now, failure }));
   add('Ultima candela ricevuta ' + selected, range(lastReceived) + (lastReceived?.displayOnly ? ' · solo grafico' : ''));
   add('Ultima candela confermata ' + selected, range(lastConfirmed));
+  if (provider === 'Twelve Data') {
   add('Richieste conteggiate', budget.usedMinute + '/' + budget.perMinute + ' nell’ultimo minuto · ' +
     budget.usedDay + '/' + budget.perDay + ' nelle ultime 24 ore');
   add('Budget residuo', Math.max(0, budget.perMinute - budget.usedMinute) + ' al minuto · ' +
@@ -56,6 +57,7 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
     Math.max(0, budget.perDay - budget.reserve - budget.usedDay) + ' per l’analisi');
   if (budget.minuteRenewAt || budget.dayRenewAt) add('Rinnovo budget app', 'Minuto ' + date(budget.minuteRenewAt) +
     ' · 24 ore ' + date(budget.dayRenewAt));
+  } else add('Limiti fonte', 'cTrader demo tramite backend');
   const list = text('ul', '');
   for (const frame of FRAME_ORDER) {
     const info = monitor && dataStatus(monitor, frame, now);

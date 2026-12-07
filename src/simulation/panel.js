@@ -15,7 +15,7 @@ import { openingSettings } from '../price-action/opening-pulse.js';
 import { renderPriceStudy } from '../price-action/panel.js';
 import { createChart } from '../chart.js';
 import { frames, instrumentFor, instruments } from '../market.js';
-import { ALL_VARIANTS as VARIANTS, importCsv, simulationFrames } from './data.js';
+import { ALL_VARIANTS as VARIANTS, historyUsesBroker, importCsv, simulationFrames } from './data.js';
 import { historyCsv } from './history.js';
 import { capitalSettings, PROFILES, SIZING_MODES } from '../capital/engine.js';
 import { createSimulation } from './replay.js';
@@ -99,7 +99,7 @@ function comparisonTable(results) {
   return table;
 }
 
-export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
+export function createSimulationPanel(panel, { adapter, hasKey, openHistory, broker }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
   const capitalFields = createCapitalFields($('sim-capital-fields'));
@@ -122,6 +122,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
+  const brokerCaches = new Map();
   let completedHistory = null, historyCache, cacheVolatile = false, pausedAcquisition = null, currentAcquisition = null;
   let quotaTimer = null;
   let controller = null, generation = 0, lastReportAt = 0, chartKey = '', config = null;
@@ -135,7 +136,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
     $('sim-standard-fields').disabled = advanced || study;
     $('sim-standard-config').hidden = advanced || study;
     $('sim-advanced-config').hidden = !advanced || study;
-    $('sim-reuse-label').hidden = inputs.source.value !== 'twelve';
+    $('sim-reuse-label').hidden = inputs.source.value === 'csv';
+    $('sim-use-broker').hidden = inputs.source.value !== 'ctrader' || !advanced;
     const target = $('sim-config-summary');
     target.replaceChildren();
     if (mode === 'backtest') {
@@ -233,7 +235,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
       quotaTimer = setInterval(countdown, 1000);
     }
   }
-  async function getHistoryCache() {
+  async function getHistoryCache(account) {
+    if (account) {
+      if (!brokerCaches.has(account)) brokerCaches.set(account, broker.openHistory(account));
+      try { return await brokerCaches.get(account); }
+      catch (error) { brokerCaches.delete(account); throw error; }
+    }
     if (!historyCache) historyCache = Promise.resolve().then(() => openHistory()).catch(() => {
       cacheVolatile = true;
       return memoryHistoryCache();
@@ -530,6 +537,20 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
     $('sim-opening-settings').hidden = inputs.dailyLimit.disabled = inputs.variant.value !== 'opening-pulse';
     $('sim-study-status').hidden = !isPriceStudy(inputs.variant.value);
   };
+  $('sim-use-broker').onclick = async () => {
+    const button = $('sim-use-broker'), instrument = inputs.instrument.value, account = broker?.account();
+    button.disabled = true;
+    try {
+      if (!account || !broker.instrument(instrument)) throw new Error('Seleziona un conto demo e uno strumento disponibile');
+      const spec = await broker.client.specification(instrument);
+      if (broker.account() !== account || inputs.instrument.value !== instrument || inputs.source.value !== 'ctrader') {
+        throw new Error('Fonte o strumento cambiato');
+      }
+      $('sim-broker-feedback').textContent = capitalFields.applyBroker(spec, broker.quote(instrument));
+      refreshPreflight();
+    } catch (error) { $('sim-broker-feedback').textContent = error.message; }
+    finally { button.disabled = false; }
+  };
   inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
   inputs.variant.onchange();
   refreshPreflight();
@@ -615,7 +636,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
     if (running || worker) return;
     const from = Date.parse(inputs.start.value + 'T00:00Z');
     const end = Date.parse(inputs.end.value + 'T00:00Z') + DAY;
-    const instrument = instrumentFor(inputs.instrument.value);
+    const source = inputs.source.value;
+    const baseInstrument = instrumentFor(inputs.instrument.value);
+    const account = source === 'ctrader' || source === 'csv' && baseInstrument?.brokerOnly ? broker?.account() : null;
+    const instrument = account ? broker.instrument(inputs.instrument.value) : baseInstrument;
     const historicalStudy = isPriceStudy(inputs.variant.value);
     const capitalModel = historicalStudy ? 'observational' : inputs.capitalModel.value;
     const advanced = capitalModel === 'advanced';
@@ -628,6 +652,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
       if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
+      if (source === 'ctrader' && !(account && instrument?.brokerCalendar)) throw new Error('Collega un conto demo con strumento e calendario disponibili');
+      if (source === 'twelve' && baseInstrument?.brokerOnly) throw new Error('CFD cTrader: seleziona cTrader demo come fonte');
       if (!instrument || !(from < end)) throw new Error('Intervallo date non valido');
       if (inputs.variant.value === 'opening-pulse') opening = openingSettings({ dailyLimit: Number(inputs.dailyLimit.value) });
       if (advanced) {
@@ -662,19 +688,19 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
     }
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
       historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
-    void run({ instrument, options, mode, source: inputs.source.value, macroFile: inputs.simCalendar.files[0],
+    void run({ instrument, options, mode, source, account, macroFile: inputs.simCalendar.files[0],
       file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked });
   };
 
   async function run(task) {
     stopTask();
-    const current = generation, { instrument, options, source, macroFile, file, reuse } = task;
+    const current = generation, { instrument, options, source, account, macroFile, file, reuse } = task;
     const { start: from, end, fusion } = options;
     config = { instrument, frame: options.frame };
     pausedAcquisition = null;
-    currentAcquisition = source === 'twelve' ? task : null;
+    currentAcquisition = source !== 'csv' ? task : null;
     $('sim-resume').hidden = true;
-    $('sim-acquisition').hidden = source !== 'twelve';
+    $('sim-acquisition').hidden = source === 'csv';
     $('sim-acquisition-progress').value = 0;
     $('sim-acquisition-label').textContent = 'Verifica della cache OHLC';
     $('sim-acquisition-diagnostics').textContent = '';
@@ -687,7 +713,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
     pause();
     $('sim-start').disabled = true;
     $('sim-quick-fusion').disabled = true;
-    $('sim-cancel').textContent = source === 'twelve' ? 'Annulla acquisizione' : 'Annulla elaborazione';
+    $('sim-cancel').textContent = source !== 'csv' ? 'Annulla acquisizione' : 'Annulla elaborazione';
     $('sim-cancel').hidden = false;
     $('sim-output').hidden = true;
     controller = new AbortController();
@@ -699,11 +725,21 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
       let dataset;
       if (source === 'csv') {
         if (!file || file.size > 12_000_000) throw new Error('Scegli un CSV fino a 12 MB');
-        dataset = importCsv(await file.text(), instrument, options.frame);
+        const content = await file.text();
+        const brokerHistory = instrument.brokerOnly || historyUsesBroker(content);
+        const csvInstrument = brokerHistory ? broker?.instrument(instrument.id) : instrument;
+        if (brokerHistory && !(broker?.account() && csvInstrument?.brokerCalendar)) {
+          throw new Error('Ricollega il conto cTrader con lo strumento e il calendario per importare questo CSV');
+        }
+        dataset = importCsv(content, csvInstrument, options.frame);
       } else {
-        const cache = await getHistoryCache();
+        if (source === 'ctrader' && broker.account() !== account) throw new Error('Conto demo cambiato. Avvia un nuovo backtest.');
+        const cache = await getHistoryCache(account);
         if (cacheVolatile) $('sim-acquisition-diagnostics').textContent = 'IndexedDB non disponibile · cache valida in questa pagina';
-        const authorized = { read: request => {
+        const authorized = source === 'ctrader' ? { sourceName: 'cTrader demo (OHLC provider)', read: request => {
+          if (broker.account() !== account) throw new Error('Conto demo cambiato');
+          return broker.client.read(request);
+        } } : { read: request => {
           if (!hasKey()) throw new Error('Configura la chiave Twelve Data nella vista Mercato live');
           return adapter.read(request);
         } };
@@ -763,6 +799,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
     }
   }
   return {
+    invalidateBroker() {
+      if (currentAcquisition?.source === 'ctrader') { stopTask(); status('Acquisizione interrotta: conto demo cambiato'); }
+    },
     select(next) {
       if (mode !== next) {
         if (currentAcquisition) pausedAcquisition = currentAcquisition;

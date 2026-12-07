@@ -1,8 +1,11 @@
-const BUILD_VERSION = '3.10.5';
+const BUILD_VERSION = '3.11.0';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
   './src/app.js',
+  './src/broker/calendar.js',
+  './src/broker/client.js',
+  './src/broker/panel.js',
   './src/capital/daily.js',
   './src/capital/diagnostics.js',
   './src/capital/engine.js',

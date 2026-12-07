@@ -1,9 +1,10 @@
 {
   "name": "trading-brain",
-  "version": "3.10.5",
+  "version": "3.11.0",
   "private": true,
   "type": "module",
   "scripts": {
+    "broker:start": "node broker/start.js",
     "test": "node --test",
     "preview:package": "node scripts/package-preview.mjs"
   }
