@@ -1,3 +1,4 @@
+import { MANAGEMENT } from './management.js';
 import { FUSION_VARIANTS } from './data.js';
 import { FUSION } from '../institutional/decision.js';
 const COST_FIELDS = ['spreadBps', 'slippageBps', 'commissionBps', 'commissionFixed', 'overnightBps'];
@@ -7,8 +8,21 @@ function scale(config, fields, factor) {
   return { ...config, ...Object.fromEntries(fields.filter(key => config?.[key] != null).map(key => [key, config[key] * factor])) };
 }
 
+export const auditLabs = ['management', 'margin', 'fusion-thresholds'];
+
 export function labScenarios(options) {
   const { lab, variant = options.variants?.[0] } = options;
+  if (lab === 'management') return [{ variant: 'baseline', scenarioKey: 'baseline', management: 'original' },
+    ...Object.entries(MANAGEMENT).map(([management, labLabel]) =>
+      ({ variant: FUSION, management, labLabel, scenarioKey: FUSION + '@' + management }))];
+  if (lab === 'margin') return [0, 30, 50, 70].map(marginLimitPercent => ({
+    variant: FUSION, scenarioKey: FUSION + '@margin-' + marginLimitPercent, management: 'original',
+    capital: { ...options.capital, marginLimitPercent },
+    labLabel: marginLimitPercent ? 'Margine ≤ ' + marginLimitPercent + '%' : 'Margine senza limite aggiuntivo'
+  }));
+  if (lab === 'fusion-thresholds') return ['baseline', FUSION].flatMap(id => [70, 80, 90].map(threshold => ({
+    variant: id, threshold, management: 'original', scenarioKey: id + '@' + threshold, labLabel: 'Soglia ' + threshold
+  })));
   if (lab === 'thresholds') return [70, 80, 90].map(threshold => ({ variant, threshold, labLabel: 'Soglia ' + threshold }));
   if (lab === 'fusion') return [FUSION, ...FUSION_VARIANTS.map(([id]) => id)].map(id =>
     ({ variant: id, labLabel: id === FUSION ? 'Selezione configurata' : 'Setup isolato' }));
@@ -44,7 +58,7 @@ export function strategyExclusion(counts, { id, status, reason }) {
 }
 
 export const FUNNEL_TOTALS = ['evaluations', 'patterns', 'triggers', 'eligible', 'signals', 'entries', 'closed', 'cancelled', 'unfilled'];
-const FUNNEL_BREAKDOWN = ['satisfied', 'missing', 'patternTypes', 'blocks', 'scores', 'contributions', 'cancellationReasons', 'lifecycle', 'constraints'];
+const FUNNEL_BREAKDOWN = ['satisfied', 'missing', 'patternTypes', 'blocks', 'scores', 'contributions', 'cancellationReasons', 'lifecycle', 'constraints', 'triggerDispositions', 'triggerRegimes', 'triggerReasons'];
 const sum = (object, key, quantity = 1) => { object[key] = (object[key] ?? 0) + quantity; };
 
 export function createFunnel() {
@@ -79,6 +93,12 @@ export function createFunnel() {
       const row = get(id);
       if (state === 'confirmed') row.triggers++;
       else sum(row.lifecycle, reason);
+    },
+    disposition(id, outcome, regimes, reason) {
+      const row = get(id);
+      sum(row.triggerDispositions, outcome);
+      if (regimes) sum(row.triggerRegimes, regimes);
+      if (reason) sum(row.triggerReasons, outcome + ' · ' + reason);
     },
     execution(id, stage, reason) {
       const row = get(id);

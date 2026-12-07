@@ -7,7 +7,7 @@ const price = value => Number.isFinite(value) && value > 0 ? value : null;
 export function estimatePaperTrade(paper, position) {
   if (!paper?.enabled) return { reason: 'Configurare il capitale paper per stimare il rischio in euro' };
   const { risk, reference, direction, atr } = position;
-  const { free, balance } = capitalStatus(paper.book, paper.settings.brokers[position.instrument]);
+  const { free, balance } = capitalStatus(paper.book, paper.settings.brokers[position.instrument], undefined, undefined, paper.settings.marginLimitPercent);
   const proposed = { ...position, entry: { price: reference, at: position.signalAt }, stop: risk?.stop ?? reference - direction * 1.5 * atr };
   const result = sizeCapitalPosition(proposed, paper.settings, free, balance);
   return result.trade ?? result;

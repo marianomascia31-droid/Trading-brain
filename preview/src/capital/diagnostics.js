@@ -28,7 +28,10 @@ export function trackExcursion(snapshot, position, bar, closed = false) {
   const prices = closed ? (position.exit.at === bar.t ? [position.exit.price] : [bar.o, position.exit.price]) : [bar.h, bar.l];
   for (const price of prices) {
     const move = position.direction * (price - position.entry.price);
-    excursion.favorable = Math.max(excursion.favorable, move);
+    if (move > excursion.favorable) {
+      excursion.favorable = move;
+      excursion.favorableCandleAt = bar.t;
+    }
     excursion.adverse = Math.max(excursion.adverse, -move);
   }
 }
@@ -36,6 +39,7 @@ export function trackExcursion(snapshot, position, bar, closed = false) {
 export function tradeDiagnostics(snapshot, trade) {
   const distance = Math.abs(trade.entryRaw - trade.initialStop);
   return { ...snapshot.signal, entrySession: snapshot.entrySession, entryRegime: snapshot.entryRegime,
+    mfeCandleAt: snapshot.excursion?.favorableCandleAt ?? null,
     mfe: snapshot.excursion?.favorable ?? null, mae: snapshot.excursion?.adverse ?? null,
     mfeR: distance > 0 ? (snapshot.excursion?.favorable ?? 0) / distance : null,
     maeR: distance > 0 ? (snapshot.excursion?.adverse ?? 0) / distance : null,

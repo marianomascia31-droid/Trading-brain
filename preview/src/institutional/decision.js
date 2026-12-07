@@ -142,7 +142,7 @@ export function evaluateFusion(state, snapshot, { mode = 'structure', at, settin
     const paper = paperAllocationSettings(account.settings, guard), spec = paper.brokers[snapshot.instrument];
     const blocked = dailyBlock(account.book.days[dayKey(at)], paper.daily);
     if (blocked) return deny(4, blocked);
-    const funds = capitalStatus(account.book, spec);
+    const funds = capitalStatus(account.book, spec, undefined, undefined, paper.marginLimitPercent);
     const testPosition = { ...chosen, instrument: snapshot.instrument, entry: { at, price: chosen.reference },
       stop: chosen.risk.stop, setup: { ...chosen, riskFactor: adjustment.multiplier } };
     const plan = sizeCapitalPosition(testPosition, paper, funds.free, funds.balance,

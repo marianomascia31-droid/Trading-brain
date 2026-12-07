@@ -1,3 +1,4 @@
+import { managementPlan } from './management.js';
 import { historicalContextError, ingestHistorical, prepareHistoricalContext } from './historical-context.js';
 import { contextAvailability } from '../multi-timeframe/availability.js';
 import { enabledFusionSetups } from '../institutional/setups.js';
@@ -6,7 +7,7 @@ import { importedCalendarAt } from '../institutional/inputs.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
 import { CHART_LIMIT } from '../chart-viewport.js';
-import { countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, strategyExclusion } from './lab.js';
+import { auditLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, strategyExclusion } from './lab.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
 import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
@@ -43,6 +44,13 @@ export function createSimulation(dataset, options) {
   const starting = capital?.initial ?? costs.capital;
   if (capital && !capital.brokers[instrument.id]) throw new RangeError('Specifiche broker richieste per ' + instrument.id);
   const fusionOptions = options.fusion ?? {};
+  const planProfit = options.management ? managementPlan(options.management) : fusionOptions.profit;
+  const regimePair = snapshot => {
+    const { roles, frames } = snapshot ?? {};
+    const guide = frames?.[roles.structure]?.context?.regime;
+    const trigger = frames?.[roles.trigger ?? roles.setup]?.context?.regime;
+    return guide && trigger ? guide + ' / ' + trigger : null;
+  };
   const isolated = fusionVariantSetup(variant);
   const fusionOnly = variant === FUSION || Boolean(isolated);
   const usesFusion = fusionOnly || variant === 'multi' && fusionOptions.multi;
@@ -94,7 +102,7 @@ export function createSimulation(dataset, options) {
       if (event.at >= start) total++;
     }
   }
-  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts;
+  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts, regimes, entryCancellations;
   function reset() {
     state = initialState();
     configure(state, { enabled: true, threshold }, start - 1);
@@ -113,6 +121,8 @@ export function createSimulation(dataset, options) {
     snapshots = new Map();
     observedDays = {};
     decisionChecks = 0;
+    regimes = {};
+    entryCancellations = [];
     contexts = { valid: 0, neutral: 0, conflict: 0, missing: 0, warming: 0, degraded: 0, evaluated: 0 };
     studies = studyMode ? createPriceStudy() : null;
     study = null;
@@ -188,18 +198,27 @@ export function createSimulation(dataset, options) {
       study = priceStudyContext(studies, variant, instrument, at, studyOptions);
       for (const row of study.windows ?? []) if (row.open <= at && row.expires > start) openings.set(row.key, row);
     }
+    const triggers = [];
+    let entryCheck, evaluatedFusion, evaluatedRegimes, signalledSetup;
     if (usesFusion && !gapLocked) {
       observeFusion(fusionModel, instrument, accepted, at, context(), setupSettings, (_candle, patterns, outcomes) => {
         if (!visible) return;
         for (const { key, name } of patterns) funnel.pattern(FUSION + '/' + key, name);
-        for (const item of outcomes) funnel.transition(FUSION + '/' + item.key, item.state, item.reason);
+        for (const item of outcomes) {
+          funnel.transition(FUSION + '/' + item.key, item.state, item.reason);
+          if (item.state === 'confirmed') triggers.push(item);
+        }
       });
     }
     const filled = position => {
       executions.entries++;
       funnel.execution(strategyKey(position), 'entries');
     };
-    const cancelled = (position, reason) => {
+    const cancelled = (position, reason, candle) => {
+      if (candle) entryCancellations.push({ setup: strategyKey(position), signalAt: position.signalAt,
+        reference: position.reference, attemptAt: candle.t, open: candle.o, stop: position.stop,
+        target: position.target, anchor: position.risk?.anchor, minimumRR: position.risk?.minimumRR,
+        executionRR: position.executionRR, reason });
       executions.cancelled++;
       funnel.execution(strategyKey(position), 'cancelled', reason);
     };
@@ -207,9 +226,11 @@ export function createSimulation(dataset, options) {
       processBatch(state, {
         instrument, frame, strategy, bars: accepted, observedAt: at, entryAfter: start - 1, allowEntries: visible,
         entryDecision: experimental ? (_bar, time) => {
-          const settings = { ...risk, minimumScore: threshold };
+          const settings = { ...risk, ...(options.management ? { trailingATR: 0 } : {}), minimumScore: threshold };
           const current = getSnapshot();
           const availability = contextAvailability(current, time);
+          evaluatedRegimes = regimePair(current);
+          if (evaluatedRegimes) countEntryCheck(regimes, evaluatedRegimes);
           contexts.evaluated++;
           contexts[availability.kind]++;
           if (availability.kind === 'valid' || availability.kind === 'neutral') decisionChecks++;
@@ -222,16 +243,18 @@ export function createSimulation(dataset, options) {
               currencies: instrument.id === 'EUR/USD' ? ['USD', 'EUR'] : ['USD'] },
             account: book ? { enabled: true, settings: capital, book } : null, requireAccount: true,
             spreadTicks: quote(_bar).spreadTicks ?? broker?.spreadTicks, tickSize: broker?.tickSize, quoteToEur: _bar.quoteToEur, diagnostics: true });
+          evaluatedFusion = fusion;
           return ordinary ? mergeFusion(ordinary, fusion) : fusion;
         } : undefined,
         onEntryCheck: visible ? code => {
+          entryCheck = code;
           countEntryCheck(entryChecks, code);
           if (!experimental && ['warmup', 'threshold', 'filter', 'entered'].includes(code)) {
             funnel.decision({ id: variant, ...(code === 'entered' ? { eligible: true } :
               { block: code, reason: ENTRY_CHECKS[code] }) });
           }
         } : undefined,
-        onCancel: position => cancelled(position, position.cancelReason),
+        onCancel: (position, candle) => cancelled(position, position.cancelReason, candle),
         onDecision: decision => {
           if (visible) {
             for (const row of decision.strategies ?? []) {
@@ -262,6 +285,7 @@ export function createSimulation(dataset, options) {
           return cutoff !== null && candle.t >= cutoff ? 'PRE_WEEKEND' : null;
         } : undefined,
         onSignal: (signal, position) => {
+          signalledSetup = position.setup?.setupId;
           executions.signals++;
           funnel.execution(strategyKey(position), 'signals');
           snapshots.set(position.id, signalDiagnostics(signal, position, context()?.regime));
@@ -277,12 +301,12 @@ export function createSimulation(dataset, options) {
               result.trade.regime = snapshot.signal.signalRegime;
               filled(position);
               position.capitalStatus = 'allocated';
-              const profit = prepareProfit(position, result.trade, fusionOptions.profit);
+              const profit = prepareProfit(position, result.trade, planProfit);
               if (profit) position.profit = profit;
             } else {
               position.capitalStatus = 'denied';
               position.capitalReason = result.reason;
-              cancelled(position, result.reason);
+              cancelled(position, result.reason, candle);
             }
             return true; // Keep the technical sequence identical across risk profiles.
           }
@@ -296,7 +320,7 @@ export function createSimulation(dataset, options) {
           const technical = context();
           const pivot = position.direction > 0 ? technical?.structure.internal.low : technical?.structure.internal.high;
           const result = profitBar(position, trade, quote(candle), observedAt, { delay: decisionDelay, reliable,
-            confirmedATR: technical?.volatility.atr, swing: pivot?.price, abnormal: technical?.volatility.abnormal, exit: evaluateExit });
+            confirmedATR: technical?.volatility.atr, swing: options.management === 'structure' && pivot?.broken ? null : pivot?.price, abnormal: technical?.volatility.abnormal, exit: evaluateExit });
           for (const fill of result.fills) settleCapitalPartial(book, position.id, fill, quote(candle));
           return result.exit;
         },
@@ -308,7 +332,12 @@ export function createSimulation(dataset, options) {
               reason: position.exit.reason, observedAt } : null;
           if (closed) {
             funnel.execution(strategyKey(position), 'closed');
-            Object.assign(closed, tradeDiagnostics(snapshot, closed));
+            Object.assign(closed, tradeDiagnostics(snapshot, closed), {
+              setupId: position.setup?.setupId, target: position.target, exitStop: position.stop,
+              management: options.management ?? (position.profit ? 'configured' : 'original'),
+              finalTargetLabel: position.profit?.plan.partialsEnabled && position.exit.reason.startsWith('TARGET') ? 'TP' + position.profit.targets.length : null,
+              managementEvents: position.profit?.audit ?? []
+            });
             if (!book) {
               trades.push(closed);
               balance += closed.net;
@@ -327,6 +356,14 @@ export function createSimulation(dataset, options) {
       }
       for (const position of state.operations.slice(newOperationIndex)) snapshots.delete(position.id);
     } else if (visible && gapLocked) countEntryCheck(entryChecks, 'feed');
+    for (const item of triggers) {
+      const detail = evaluatedFusion?.setupDiagnostics?.find(row => row.key === item.key);
+      const block = detail?.block === 'conflict' ?
+        (evaluatedFusion.stages[0].status === 'blocked' ? 'conflict-mtf' : 'conflict-setup') : detail?.block;
+      const outcome = item.confirmedAt !== bar.end ? 'pubblicazione multipla: trigger non corrente' :
+        item.key === signalledSetup ? 'segnale' : block || (detail?.eligible ? 'precedence' : entryCheck || 'not-evaluated');
+      funnel.disposition(FUSION + '/' + item.key, outcome, evaluatedRegimes, block ? detail.reason : null);
+    }
     if (!visible) return false;
     seen.push(...accepted);
     if (!gapLocked) equity.push({ at, capital: book ? capitalStatus(book).equity :
@@ -350,7 +387,7 @@ export function createSimulation(dataset, options) {
     const analysis = lightweight ? null : { ...outcomeDiagnostics(closed, Object.keys(observedDays)),
       equityDays: dailyEquity(equity, starting) };
     const details = book ? { currency: 'EUR', capitalProfile: options.capitalLabel ?? capital.profile,
-      peakMargin: book.peakMargin, denied: book.denied, denials: { ...book.denials }, lastCapitalReason: state.positions[instrument.id]?.capitalReason ?? null,
+      peakMargin: book.peakMargin, peakMarginPercent: book.peakMarginPercent ?? 0, marginLimitPercent: capital.marginLimitPercent, denied: book.denied, denials: { ...book.denials }, lastCapitalReason: state.positions[instrument.id]?.capitalReason ?? null,
       ...(lightweight ? {} : { daily: dailySummary(book, capital.daily),
         research: options.researchEnabled === false ? null : riskResearch(closed, capital, options.research,
           Boolean(gapLocked || gaps || missing.length || warnings.length || !coverageComplete)) }) } : {};
@@ -365,6 +402,8 @@ export function createSimulation(dataset, options) {
       executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
       ...(!lightweight && history ? { history } : {}),
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),
+      scenarioKey: options.scenarioKey, segment: options.segment, regimePairs: { ...regimes }, ...(!lightweight ? { entryCancellations: [...entryCancellations] } : {}),
+      management: options.management ?? (planProfit?.enabled ? 'configured' : 'original'),
       ...(usesFusion ? { fusion: { mode: fusionOptions.mode ?? 'structure', enabled: fusionEnabled, decision: previous?.fusion ?? previous,
         activeZones: fusionModel.analysis.zones.filter(row => row.status === 'active').length } } : {}),
       ...(!lightweight ? { entryChecks: { ...entryChecks }, entryReasons: structuredClone(entryReasons), funnel: funnel.report(unfilled) } : {}), ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
@@ -385,25 +424,32 @@ export function createSimulation(dataset, options) {
 }
 
 export function runValidation(dataset, options, onProgress) {
-  if (options.lab || options.capitalComparison) throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
-  const windows = validationWindows({ ...options, ...options.validation });
+  if (options.lab && !auditLabs.includes(options.lab) || options.capitalComparison) {
+    throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
+  }
+  const windows = validationWindows({ ...options, ...options.validation, excludeFusionSample: auditLabs.includes(options.lab) || options.validation.excludeFusionSample });
   const variants = [...new Set(['baseline', ...options.variants])];
-  const base = { ...options, capitalComparison: false, validation: null, researchEnabled: false };
-  const training = runComparison(dataset, { ...base, variants, end: windows[0].start - 1 }, onProgress);
-  const runs = variants.map(variant => ({ variant, windows: [] }));
+  const scenarios = auditLabs.includes(options.lab) ? labScenarios(options) : null;
+  if (scenarios && !scenarios.some(item => item.variant === 'baseline')) {
+    scenarios.unshift({ variant: 'baseline', scenarioKey: 'baseline', management: 'original' });
+  }
+  const base = { ...options, scenarios, capitalComparison: false, validation: null, researchEnabled: false };
+  const training = runComparison(dataset, { ...base, variants, segment: 'development', end: windows[0].start - 1 }, onProgress);
+  const runs = training.map(row => ({ variant: row.scenarioKey ?? row.variant, strategy: row.variant, label: row.labLabel, windows: [] }));
   for (const window of windows) {
-    const reports = runComparison(dataset, { ...base, ...window, end: window.end - 1, variants }, onProgress);
+    const reports = runComparison(dataset, { ...base, ...window, end: window.end - 1, variants, segment: 'out-of-sample' }, onProgress);
     reports.forEach((item, index) => {
       const { equity, trades, ...statistics } = item;
       runs[index].windows.push(statistics);
     });
   }
-  return { training, windows, runs, comparison: compareOutOfSample(runs),
-    selection: options.validation.outOfSampleOnly ? null : expandingSelection(training, runs, windows) };
+  const reference = options.lab === 'fusion-thresholds' ? 'baseline@80' : 'baseline';
+  return { training, windows, runs, comparison: compareOutOfSample(runs, reference),
+    selection: options.validation.outOfSampleOnly || scenarios ? null : expandingSelection(training, runs, windows) };
 }
 
 export function runComparison(dataset, options, onProgress) {
-  const variants = labScenarios(options) ?? (options.capitalComparison && options.capital ?
+  const variants = options.scenarios ?? labScenarios(options) ?? (options.capitalComparison && options.capital ?
     capitalScenarios(capitalSettings(options.capital)).map(item => ({
       variant: options.variant ?? options.variants[0], capital: item.settings, capitalLabel: item.label
     })) : options.variants.map(variant => ({ variant })));

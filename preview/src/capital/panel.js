@@ -44,6 +44,7 @@ export function createCapitalFields(container) {
   field(account, 'mode', 'Dimensionamento', null, Object.entries(SIZING_MODES));
   field(account, 'profile', 'Profilo', null, Object.entries(PROFILES).map(([id, value]) => [id, value.name]));
   field(account, 'cashRisk', 'Rischio fisso / tetto automatico €', 'number');
+  field(account, 'marginLimitPercent', 'Limite margine (% del collaterale, 0 = disattivato)', 'number');
   field(account, 'fixedLots', 'Lotto fisso', 'number');
   field(account, 'compound', 'Capitalizzazione composta', 'checkbox');
   const rates = group('Rischio per profilo (%)');
@@ -61,8 +62,8 @@ export function createCapitalFields(container) {
   field(daily, 'stopAtTarget', 'Sospendi nuovi ingressi al raggiungimento dell’obiettivo', 'checkbox');
   const number = id => fields[id].value === '' ? NaN : Number(fields[id].value);
   function load(settings = capitalSettings(), instrument, locked = false) {
-    const { initial, mode, profile, cashRisk, fixedLots, compound, profiles, brokers, daily } = settings;
-    for (const [key, value] of Object.entries({ initial, mode, profile, cashRisk, fixedLots,
+    const { initial, mode, profile, cashRisk, fixedLots, marginLimitPercent = 0, compound, profiles, brokers, daily } = settings;
+    for (const [key, value] of Object.entries({ initial, mode, profile, cashRisk, fixedLots, marginLimitPercent,
       ...DEFAULT_BROKER, ...brokers[instrument], ...daily })) fields[key].value = value;
     for (const [id, value] of Object.entries({ ...capitalSettings().profiles, ...profiles })) fields['rate-' + id].value = value;
     fields.compound.checked = compound !== false;
@@ -74,7 +75,7 @@ export function createCapitalFields(container) {
   function read(instrument, brokers = {}) {
     return capitalSettings({
       initial: number('initial'), mode: fields.mode.value, profile: fields.profile.value,
-      cashRisk: number('cashRisk'), fixedLots: number('fixedLots'), compound: fields.compound.checked,
+      cashRisk: number('cashRisk'), marginLimitPercent: number('marginLimitPercent'), fixedLots: number('fixedLots'), compound: fields.compound.checked,
       profiles: Object.fromEntries(Object.keys(PROFILES).map(id => [id, number('rate-' + id)])),
       daily: { target: number('target'), lossLimit: number('lossLimit'), maxTrades: number('maxTrades'),
         stopAtTarget: fields.stopAtTarget.checked },
