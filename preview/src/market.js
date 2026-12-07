@@ -1,3 +1,4 @@
+import { brokerWindows } from './broker/calendar.js';
 export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -7,7 +8,8 @@ export const instruments = [
   { id: 'XAU/USD', name: 'Oro', label: 'XAU/USD · metallo spot', market: 'metal', digits: 2 },
   { id: 'SPY', name: 'S&P 500', label: 'SPY · ETF USA', market: 'etf', digits: 2 },
   { id: 'QQQ', name: 'Nasdaq 100', label: 'QQQ · ETF USA', market: 'etf', digits: 2 },
-  { id: 'EUR/USD', name: 'EUR/USD', label: 'EUR/USD · forex spot', market: 'fx', digits: 5 }
+  { id: 'EUR/USD', name: 'EUR/USD', label: 'EUR/USD · forex spot', market: 'fx', digits: 5 },
+  ...['USA500', 'US100', 'US30', 'GER40'].map(id => ({ id, name: id, label: id + ' · CFD demo', market: 'cfd', digits: 2, brokerOnly: true }))
 ];
 export const frames = {
   M5: { api: '5min', ms: 5 * MINUTE },
@@ -59,7 +61,11 @@ function goodFriday(year) {
   const m = h + l - 7 * Math.floor((a + 11 * h + 22 * l) / 451) + 114;
   return Date.UTC(year, Math.floor(m / 31) - 1, m % 31 - 1);
 }
-export function session(market, day) {
+export function session(market, day, instrument) {
+  if (instrument?.brokerSource) {
+    const rows = brokerWindows(instrument.brokerCalendar, day, day + DAY);
+    return rows.length ? { start: Math.max(day, rows[0].start), end: Math.min(day + DAY, rows.at(-1).end) } : null;
+  }
   const key = market + '|' + day;
   const hours = sessionCache.has(key) ? sessionCache.get(key) :
     cacheValue(sessionCache, key, calculateSession(market, day), 1024);
@@ -103,6 +109,7 @@ export function parseTimestamp(value, daily = false) {
   return daily ? wallTime : instant;
 }
 export function tradingSession(instrument, time) {
+  if (instrument.brokerSource) return brokerWindows(instrument.brokerCalendar, time, time + 1)[0];
   const day = nyDate(time);
   return [session(instrument.market, day), session(instrument.market, day + DAY)]
     .find(item => item && time >= item.start && time < item.end);
@@ -215,6 +222,10 @@ export const sameBar = (a, b) => ['t', 'end', 'o', 'h', 'l', 'c'].every(key => a
 export function hasGap(instrument, left, right) {
   if (right < left) return true;
   if (right === left) return false;
+  if (instrument.brokerSource) {
+    if (!instrument.brokerCalendar || right - left > 370 * DAY) return true;
+    return brokerWindows(instrument.brokerCalendar, left, right).length > 0;
+  }
   const first = nyDate(left), last = nyDate(right) + DAY;
   if ((last - first) / DAY > 370) return true;
   for (let day = first; day <= last; day += DAY) {
@@ -231,7 +242,18 @@ export function inspectBars(instrument, frame, bars, now) {
   const next = bars.find(bar => !bar.displayOnly && bar.t > latest.t);
   const day = nyDate(latest.end);
   let expectedEnd = next?.end;
-  if (!expectedEnd) {
+  if (!expectedEnd && instrument.brokerSource) {
+    const duration = frames[frame]?.ms ?? MINUTE;
+    const coarse = ['H1', 'H4', 'D1'].includes(frame);
+    for (const window of brokerWindows(instrument.brokerCalendar, latest.end, latest.end + 8 * DAY)) {
+      const first = Math.max(latest.end, window.start);
+      const start = (coarse ? Math.floor : Math.ceil)(first / duration) * duration;
+      if (start + duration > latest.end && (coarse ? start < window.end : start + duration <= window.end)) {
+        expectedEnd = start + duration;
+        break;
+      }
+    }
+  } else if (!expectedEnd) {
     for (let offset = 0; offset < 8; offset++) {
       const hours = session(instrument.market, day + offset * DAY);
       if (!hours || hours.end <= latest.end) continue;

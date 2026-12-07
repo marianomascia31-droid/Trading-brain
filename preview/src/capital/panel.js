@@ -82,6 +82,21 @@ export function createCapitalFields(container) {
       brokers: { ...brokers, [instrument]: Object.fromEntries(Object.keys(brokerLabels).map(key => [key, number(key)])) }
     });
   }
+  function applyBroker(spec, quote) {
+    const { contractSize, minLot, lotStep, tickSize } = spec;
+    if (![contractSize, minLot, lotStep, tickSize].every(value => Number.isFinite(value) && value > 0)) {
+      throw new Error('Dati cTrader incompleti per contratto, lotto o precisione');
+    }
+    const values = { contractSize, minLot, lotStep, tickSize, tickValue: 0 };
+    if (!spec.leverageId && spec.accountLeverage > 0) values.leverage = spec.accountLeverage;
+    if (quote?.at >= Date.now() - 15_000 && Number.isFinite(quote.spread) && quote.spread >= 0) {
+      values.spreadTicks = Number((quote.spread / tickSize).toFixed(6));
+    }
+    for (const [key, value] of Object.entries(values)) fields[key].value = value;
+    return 'Applicati contratto, lotti e precisione cTrader. Verifica cambio EUR, costi e leva prima di salvare.' +
+      (spec.leverageId ? ' Lo strumento ha leva a fasce: il simulatore usa la leva che imposti.' : '') +
+      (Object.hasOwn(values, 'spreadTicks') ? ' Spread dalla quotazione corrente come ipotesi.' : '');
+  }
   load();
-  return { load, read };
+  return { load, read, applyBroker };
 }

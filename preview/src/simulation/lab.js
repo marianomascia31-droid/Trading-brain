@@ -1,3 +1,5 @@
+import { MOMENTUM } from '../momentum/variants.js';
+import { PROFILES } from '../capital/engine.js';
 import { MANAGEMENT } from './management.js';
 import { FUSION_VARIANTS } from './data.js';
 import { FUSION } from '../institutional/decision.js';
@@ -8,10 +10,63 @@ function scale(config, fields, factor) {
   return { ...config, ...Object.fromEntries(fields.filter(key => config?.[key] != null).map(key => [key, config[key] * factor])) };
 }
 
+export const ORIGINAL_RISK_LAB = 'original-risk';
 export const auditLabs = ['management', 'margin', 'fusion-thresholds'];
+export const momentumLabs = ['momentum', 'momentum-thresholds', 'momentum-risk', 'momentum-costs', 'momentum-parameters'];
+export const momentumVariants = ['baseline', ...Object.keys(MOMENTUM)];
+const riskProfiles = ['conservative', 'moderate', 'dynamic', 'aggressive', 'scalping', 'stress'];
+
+function momentumScenarios(options) {
+  const { lab, capital } = options;
+  if (!capital) throw new RangeError('Il confronto Momentum richiede capitale avanzato EUR');
+  const axes = lab === 'momentum' ? ['base', 'thresholds', 'risk', 'costs', 'parameters'] : ['base', lab.slice('momentum-'.length)];
+  return momentumVariants.flatMap(variant => {
+    const threshold = options.threshold ?? 80;
+    const plan = { variant, threshold, scenarioKey: variant, ...(variant === 'baseline' ? { management: 'original' } : {}) };
+    return [plan, ...axes.flatMap(axis => {
+      if (axis === 'thresholds') return [70, 80, 90].filter(value => value !== threshold).map(value => ({
+        ...plan, threshold: value, scenarioKey: variant + '@threshold-' + value, labLabel: 'Soglia ' + value
+      }));
+      if (axis === 'risk') return riskProfiles.map(profile => {
+        const { percent } = PROFILES[profile];
+        return { ...plan, scenarioKey: variant + '@risk-' + percent, labLabel: 'Rischio ' + percent + '%',
+          capital: { ...capital, mode: 'percent', profile, profiles: { ...capital.profiles, [profile]: percent } } };
+      });
+      if (axis === 'parameters' && variant !== 'baseline') return [1.75, 2].map(value => ({
+        ...plan, momentumMinimumRR: value, scenarioKey: variant + '@rr-' + value, labLabel: 'R/R minimo ' + value
+      }));
+      if (axis === 'costs') return [.5, 1.5, 2].map(factor => ({
+        ...plan, scenarioKey: variant + '@costs-' + factor, labLabel: 'Attriti ×' + factor, costMultiplier: factor,
+        capital: { ...capital, brokers: Object.fromEntries(Object.entries(capital.brokers).map(([id, spec]) =>
+          [id, scale(spec, ['spreadTicks', 'commissionPerLot', 'slippageTicks'], factor)])) }
+      }));
+      return [];
+    })];
+  });
+}
+
+function originalRiskScenarios({ capital, threshold = 80 }) {
+  if (!capital) throw new RangeError('Il confronto Original richiede capitale avanzato EUR');
+  const base = { variant: 'baseline', threshold, management: 'original' };
+  const scenarios = [{ ...base, scenarioKey: 'baseline', labLabel: 'Configurazione scelta' }];
+  const currentRisk = capital.mode === 'percent' ? capital.profiles[capital.profile] : null;
+  for (const profile of ['moderate', 'dynamic', 'aggressive']) {
+    const { percent } = PROFILES[profile];
+    for (const marginLimitPercent of [30, 50, 70]) {
+      if (currentRisk === percent && capital.marginLimitPercent === marginLimitPercent) continue;
+      scenarios.push({ ...base, scenarioKey: 'baseline@risk-' + percent + '-margin-' + marginLimitPercent,
+        labLabel: 'Rischio ' + percent + '% · margine ≤ ' + marginLimitPercent + '%',
+        capital: { ...capital, mode: 'percent', profile, marginLimitPercent,
+          profiles: { ...capital.profiles, [profile]: percent } } });
+    }
+  }
+  return scenarios;
+}
 
 export function labScenarios(options) {
   const { lab, variant = options.variants?.[0] } = options;
+  if (lab === ORIGINAL_RISK_LAB) return originalRiskScenarios(options);
+  if (momentumLabs.includes(lab)) return momentumScenarios(options);
   if (lab === 'management') return [{ variant: 'baseline', scenarioKey: 'baseline', management: 'original' },
     ...Object.entries(MANAGEMENT).map(([management, labLabel]) =>
       ({ variant: FUSION, management, labLabel, scenarioKey: FUSION + '@' + management }))];

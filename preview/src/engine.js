@@ -113,6 +113,14 @@ export function processBatch(state, {
     const check = onEntryCheck && bar.t === last.t && bar.end > entryAfter ? code => onEntryCheck(code, bar) : null;
     if (position?.frame === frame) {
       check?.('position');
+      if (position.status === 'pending' && Number.isFinite(position.setup?.expiresAt) && bar.t >= position.setup.expiresAt) {
+        position.status = 'cancelled';
+        position.cancelReason = 'Segnale Momentum scaduto';
+        onCancel?.(position, bar, observedAt);
+        state.operations.push(position);
+        delete state.positions[id];
+        continue;
+      }
       if (position.status === 'pending' && bar.t >= position.signalAt + decisionDelay) {
         fillEntry(position, bar);
         if (position.status === 'open' && onFill?.(position, bar, observedAt) === false) {

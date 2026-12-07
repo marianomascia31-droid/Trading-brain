@@ -1,9 +1,20 @@
 const DAY = 86_400_000;
 const BLOCK = 5, REPS = 999, MIN_DAYS = 30;
+const REVIEWED_START = Date.UTC(2026, 10, 19), REVIEWED_END = Date.UTC(2026, 11, 5);
 
-export function validationWindows({ start, end, evaluationStart, testDays = 30, outOfSampleOnly = false, excludeFusionSample = false }) {
+export function withoutReviewedSample(dataset) {
+  const clean = bar => bar.end <= REVIEWED_START || bar.t >= REVIEWED_END;
+  return { ...dataset, series: Object.fromEntries(Object.entries(dataset.series)
+    .map(([frame, bars]) => [frame, bars.filter(clean)])),
+    exclusions: dataset.exclusions?.filter(item => !item.bar || clean(item.bar)) };
+}
+
+export function validationWindows({ start, end, evaluationStart, testDays = 30, outOfSampleOnly = false, excludeFusionSample = false, excludeEntireReviewedSample = false }) {
   // 19 November–2 December 2026 is the already inspected sample reported by the user.
   const reviewedUntil = excludeFusionSample ? 5 : 3;
+  if (excludeEntireReviewedSample && start < REVIEWED_END && end > REVIEWED_START) {
+    throw new RangeError('Sviluppo e fuori campione devono escludere integralmente il 19 novembre–4 dicembre 2026 UTC');
+  }
   const overlapsReviewed = evaluationStart < Date.UTC(2026, 11, reviewedUntil) && end > Date.UTC(2026, 10, 19);
   if (!Number.isFinite(evaluationStart) || overlapsReviewed ||
       evaluationStart <= start || evaluationStart >= end ||
@@ -41,17 +52,19 @@ function bootstrap(values) {
     p: (extreme + 1) / (REPS + 1) };
 }
 
-export function compareOutOfSample(runs, reference = 'baseline') {
+export function compareOutOfSample(runs, reference = 'baseline', referenceFor) {
   const baseline = runs.find(row => row.variant === reference);
   if (!baseline) throw new RangeError('Baseline di riferimento assente');
   const rows = runs.filter(row => row !== baseline).map(run => {
     if (run.windows.length && run.windows.every(item => item.analysisOnly)) {
       return { variant: run.variant, days: 0, trades: 0, complete: false, estimate: null, holmP: null, analysisOnly: true };
     }
+    const pairedReference = referenceFor ? runs.find(row => row.variant === referenceFor(run)) : baseline;
+    if (!pairedReference) throw new RangeError('Scenario di riferimento per il confronto assente');
     const daily = [];
     let complete = true, count = 0, referenceCount = 0;
     for (const [i, report] of run.windows.entries()) {
-      const other = baseline.windows[i];
+      const other = pairedReference.windows[i];
       if (!other || other.start !== report.start || other.end !== report.end) throw new RangeError('Finestre fuori campione discordanti');
       complete &&= [report, other].every(item => !item.gaps && !item.gapLocked &&
         item.decisionChecks > 0 && item.coverageComplete !== false && !item.warnings.length);
@@ -68,7 +81,7 @@ export function compareOutOfSample(runs, reference = 'baseline') {
       }
     }
     const enough = complete && count >= 30 && referenceCount >= 30;
-    return { variant: run.variant, days: daily.length, trades: count, complete,
+    return { variant: run.variant, ...(referenceFor ? { reference: pairedReference.variant } : {}), days: daily.length, trades: count, complete,
       estimate: enough ? bootstrap(daily.map(day => day.value)) : null, holmP: null };
   });
   const familySize = rows.filter(row => !row.analysisOnly).length;

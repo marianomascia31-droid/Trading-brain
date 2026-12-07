@@ -1,3 +1,5 @@
+import { momentumProfitPlan } from '../momentum/variants.js';
+import { partialLots } from '../institutional/profit.js';
 import { capitalStatus, sizeCapitalPosition, valueCapitalTrade } from '../capital/engine.js';
 import { rewardRisk } from '../strategies/risk.js';
 import { strategyLabel } from '../strategies/names.js';
@@ -13,6 +15,24 @@ export function estimatePaperTrade(paper, position) {
   return result.trade ?? result;
 }
 
+function projectTrade(trade, target, idea) {
+  const quote = { quoteToEur: trade.spec.quoteToEur, spreadTicks: trade.spec.spreadTicks };
+  const existing = idea.profit;
+  const plan = momentumProfitPlan(idea.setup ?? idea);
+  if (!plan) return valueCapitalTrade(trade, target, trade.entryAt, quote).net;
+  const prices = existing?.targets ?? idea.setup?.targets ?? idea.targets;
+  if (!prices?.length) return valueCapitalTrade(trade, target, trade.entryAt, quote).net;
+  const initialLots = existing?.baseLots ?? trade.lots;
+  let lots = trade.lots;
+  let net = (trade.partials ?? []).reduce((sum, fill) => sum + fill.net, 0);
+  for (let i = existing?.next ?? 0; i < prices.length - 1; i++) {
+    const size = partialLots({ ...trade, lots }, initialLots * plan.fractions[i]);
+    if (size > 0) net += valueCapitalTrade({ ...trade, lots: size }, prices[i], trade.entryAt, quote).net;
+    lots = Number((lots - size).toFixed(12));
+  }
+  return net + valueCapitalTrade({ ...trade, lots }, target, trade.entryAt, quote).net;
+}
+
 export function tradeTicket({ instrument, position, mark, setup, best, paper, fallbackName }) {
   const idea = position ?? (setup?.risk && setup.score != null ? { ...setup, instrument, signalAt: setup.observedAt } : null);
   const direction = idea?.direction ?? null;
@@ -25,14 +45,14 @@ export function tradeTicket({ instrument, position, mark, setup, best, paper, fa
   const estimate = !allocated && idea && !position?.entry && reference && stop && target ? estimatePaperTrade(paper, idea) : null;
   const trade = allocated ?? (estimate?.lots ? estimate : null);
   const entry = price(trade?.entryPrice ?? position?.capitalPlan?.entryPrice ?? position?.entry?.price);
-  const projected = trade && target ? valueCapitalTrade(trade, target, trade.entryAt, {
-    quoteToEur: trade.spec.quoteToEur, spreadTicks: trade.spec.spreadTicks
-  }).net : null;
-  const ratio = trade && trade.initialRisk > 0 && projected != null ?
-    (projected > 0 ? projected / trade.initialRisk : null) : rewardRisk(direction, entry ?? reference, stop, target);
+  const projected = trade && target ? projectTrade(trade, target, idea) : null;
+  const originalRisk = momentumProfitPlan(idea?.setup ?? idea) ? trade?.original?.initialRisk : null;
+  const initialRisk = originalRisk ?? trade?.initialRisk;
+  const ratio = trade && initialRisk > 0 && projected != null ?
+    (projected > 0 ? projected / initialRisk : null) : rewardRisk(direction, entry ?? reference, stop, target);
   return { name: strategyLabel(idea?.setup?.strategyId ?? setup?.strategyId ?? idea?.strategyId ?? fallbackName, idea?.setup?.name ?? fallbackName),
     type: position && mark ? mark.type : null, score: mark?.score ?? setup?.score ?? best?.score ?? null,
     reference, entry, stop, target, ratio, lots: trade?.lots ?? position?.capitalPlan?.lots ?? null,
-    risk: trade?.initialRisk ?? position?.capitalPlan?.initialRisk ?? null, projected,
+    risk: initialRisk ?? position?.capitalPlan?.initialRisk ?? null, projected,
     estimated: Boolean(trade && !allocated), issue: position?.capitalReason ?? estimate?.reason ?? null };
 }

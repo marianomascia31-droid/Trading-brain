@@ -155,16 +155,17 @@ export function createLivePanels(documentRoot, handlers) {
   }
 
   function renderScanner(root, options) {
-    const { selected, frame, radarFrame, experimental, now, monitoring, temporary, studyFor } = options;
+    const { selected, frame, radarFrame, experimental, now, monitoring, temporary, studyFor, quotes = {}, supported = () => true, source } = options;
     const quota = budgetStatus(root.apiBudget ?? createBudget(), now);
-    $('scanner-status').textContent = monitorLabel[monitoring.status] + ' · ' + quota.usedMinute + '/' + quota.perMinute +
+    $('scanner-status').textContent = source === 'ctrader' ? monitorLabel[monitoring.status] + ' · cTrader demo, limiti gestiti dal backend' :
+      monitorLabel[monitoring.status] + ' · ' + quota.usedMinute + '/' + quota.perMinute +
       ' al minuto · ' + quota.usedDay + '/' + quota.perDay + ' in 24 ore · riserva uscite ' + quota.reserve +
       (quota.blockedUntil > now ? ' · quota in pausa fino a ' + date(quota.blockedUntil) : '') +
       (monitoring.status === 'active' && monitoring.interrupted ? ' · ritardo di monitoraggio' : '');
     const box = $('scanner-cards'), open = new Set([...box.querySelectorAll('details[open]')].map(item => item.dataset.key));
     const scanner = scannerSettings(root.scanner);
     const symbols = new Set([selected, ...scanner.watch, ...Object.keys(root.positions)]);
-    box.replaceChildren(...[...symbols].map(id => {
+    box.replaceChildren(...[...symbols].filter(supported).map(id => {
       const info = describeScanner(root, id, id === selected ? frame : scanner.frame, radarFrame, experimental, now,
         id === selected || scanner.entries && scanner.watch.includes(id));
       const item = make('article', '');
@@ -175,6 +176,9 @@ export function createLivePanels(documentRoot, handlers) {
       make('p', 'Struttura ' + (translated[info.direction] ?? '—') + ' · regime ' + (translated[info.regime] ?? '—')),
       make('p', 'Strategie compatibili · ' + (info.compatible.join(', ') || '—')),
       make('p', 'Score tecnico ' + (info.score == null ? '—' : info.score + '/100') + ' · ' + strategyReason(info.reason)));
+      const quote = quotes[id];
+      if (quote?.at) item.append(make('p', 'Bid ' + price(id, quote.bid) + ' · Ask ' + price(id, quote.ask) +
+        ' · Spread ' + price(id, quote.spread) + (now - quote.at > 15_000 ? ' · obsoleto' : '')));
       if (info.position) item.append(make('p', 'Posizione ' + (info.position.entry ? 'aperta' : 'in attesa') +
         ' · ' + info.position.frame + (info.position.capitalStatus === 'denied' ? ' · simulazione tecnica senza allocazione' : '')));
       if (isPriceStudy(root.decisionMode)) {

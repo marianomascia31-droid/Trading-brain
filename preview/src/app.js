@@ -1,3 +1,6 @@
+import { MOMENTUM, evaluateMomentum, isMomentum, requiresMomentumGuide, momentumScheduledExit, momentumSpread } from './momentum/variants.js';
+import { createBrokerClient } from './broker/client.js';
+import { createBrokerPanel } from './broker/panel.js';
 import { createSetupControls } from './institutional/setup-controls.js';
 import { enabledFusionSetups, pruneFusionSetups } from './institutional/setups.js';
 import { createFusion, evaluateFusion, mergeFusion, observeFusion, FUSION, FUSION_MODES } from './institutional/decision.js';
@@ -56,21 +59,40 @@ const reason = {
   TARGET: 'Take profit', TARGET_GAP: 'Gap favorevole: fill al target',
   SCORE_OPPOSTO: 'Score opposto: fill all’apertura successiva',
   INVALIDAZIONE_STRUTTURALE: 'Invalidazione strutturale',
+  DURATA_MOMENTUM: 'Durata massima Momentum',
   CAMBIO_SCENARIO: 'Cambio di scenario confermato'
 };
-let state = initialState(), store, id = instruments[0].id, frame = 'M15';
+let state = initialState(), store, twelveStore, id = instruments[0].id, frame = 'M15';
 let key = platform.readKey(), storageError = '', viewSince = Date.now(), instrumentSince = viewSince, expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
 let scannerCursor = 0, openingCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
-const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => store);
-const feed = createFeed(budgetedAdapter);
+let marketSource = 'twelve', brokerStatus = {}, brokerAccount = null, switchingSource = 0;
+const brokerApi = createBrokerClient();
+const sourceReady = () => marketSource === 'twelve' ? Boolean(key) :
+  Boolean(brokerStatus.connected && brokerAccount && brokerStatus.selected === brokerAccount);
+function marketInstrument(symbol) {
+  const base = instrumentFor(symbol), spec = brokerStatus.symbols?.[symbol];
+  return base && spec && brokerStatus.selected ? { ...base, digits: spec.digits ?? base.digits, brokerSource: 'ctrader',
+    brokerAccount: brokerStatus.selected, brokerCalendar: spec.calendar } : null;
+}
+const currentInstrument = symbol => marketSource === 'ctrader' ? marketInstrument(symbol) ?? instrumentFor(symbol) : instrumentFor(symbol);
+const supported = symbol => marketSource === 'ctrader' ? Boolean(marketInstrument(symbol)?.brokerCalendar) : Boolean(instrumentFor(symbol) && !instrumentFor(symbol).brokerOnly);
+const liveQuotes = () => marketSource === 'ctrader' && sourceReady() ? brokerStatus.quotes ?? {} : {};
+const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => twelveStore ?? store);
+const feed = createFeed({ read: request => marketSource === 'ctrader' ? brokerApi.read(request) : budgetedAdapter.read(request) });
 const paperFields = createCapitalFields($('paper-fields'));
 const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
-const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && store), openHistory: platform.openHistory });
+const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && twelveStore), openHistory: platform.openHistory,
+  broker: { client: brokerApi, account: () => brokerStatus.connected ? brokerStatus.selected : null,
+    instrument: marketInstrument, quote: symbol => brokerStatus.quotes?.[symbol], openHistory: platform.openBrokerHistory } });
 let appMode = 'live', liveTab = 'chart';
 const inBacktest = () => appMode === 'backtest';
 const selected = () => seriesKey(id, frame);
-const isExperimental = root => ['experimental', FUSION].includes(root.decisionMode);
+const individual = root => strategies.some(entry => entry.id === root.decisionMode);
+const isExperimental = root => ['experimental', FUSION].includes(root.decisionMode) || individual(root);
+const enabledFor = root => individual(root) ? [root.decisionMode] : root.enabledStrategies;
+const usesTopDown = root => isExperimental(root) || requiresMomentumGuide(root.decisionMode);
+const usesDecision = root => isExperimental(root) || isMomentum(root.decisionMode);
 const usesFusion = root => root.decisionMode === FUSION || root.decisionMode === 'experimental' && root.fusionOptions?.multi;
 const effectiveRisk = root => riskSettings({ minimumScore: root.config.threshold, ...(root.experimentalRisk ?? {}) });
 const profileFor = root => ({ profile: root.multiProfile ?? 'intraday', roles: root.multiRoles?.[root.multiProfile ?? 'intraday'] });
@@ -82,6 +104,85 @@ const triggerFor = root => {
   const resolved = rolesFor(root);
   return resolved.trigger ?? resolved.setup;
 };
+const activeTrigger = root => root.decisionMode === 'momentum-scalping' ? 'M5' : usesTopDown(root) ? triggerFor(root) : null;
+function momentumAssessment(current, archive, interval, bar, at, snapshot, history) {
+  const technical = archive.series[interval].intelligence;
+  const context = () => technical.cursor && technical.observedAt <= at ? marketContext(technical, { asOf: at }) : null;
+  const spec = current.paperCapital?.settings.brokers[archive.instrument.id];
+  return evaluateMomentum({ variant: current.decisionMode, history, bar, at, frame: interval, threshold: current.config.threshold,
+    context, snapshot: requiresMomentumGuide(current.decisionMode) ? snapshot(profileFor(current)) : null,
+    spread: momentumSpread(spec, bar), spec, capitalAvailable: Boolean(spec && current.paperCapital?.enabled), partials: current.momentumPartials });
+}
+function renderBrokerQuote() {
+  const panel = $('broker-chart-quote'), quote = liveQuotes()[id];
+  panel.hidden = !quote?.at;
+  panel.textContent = quote?.at ?
+    'cTrader · Bid ' + format(id, quote.bid) + ' · Ask ' + format(id, quote.ask) +
+    ' · Spread ' + format(id, quote.spread) + (Date.now() - quote.at > 15_000 ? ' · obsoleto' : '') : '';
+}
+async function activateMarket(source) {
+  const sequence = ++switchingSource;
+  const account = source === 'ctrader' ? brokerStatus.selected : null;
+  if (source === 'ctrader' && !(account && brokerStatus.connected)) throw new Error('Seleziona un conto demo connesso');
+  const nextStore = source === 'ctrader' ? await platform.openBrokerState(account) : twelveStore;
+  if (!nextStore) throw new Error('Archivio locale della fonte non disponibile');
+  const next = await nextStore.read();
+  if (sequence !== switchingSource || source === 'ctrader' && account !== brokerStatus.selected) return;
+  credentialVersion++;
+  feed.invalidate();
+  simulator.invalidateBroker();
+  failures.clear();
+  pending.clear();
+  store = nextStore;
+  marketSource = source;
+  brokerAccount = account;
+  state = next;
+  id = next.view?.instrument && supported(next.view.instrument) ? next.view.instrument :
+    source === 'ctrader' ? Object.keys(brokerStatus.symbols ?? {}).find(supported) ?? 'XAU/USD' : 'XAU/USD';
+  frame = frames[next.view?.frame] ? next.view.frame : 'M15';
+  viewSince = instrumentSince = resumeAt = Date.now();
+  brokerPanel.setSource(source);
+  render();
+  void refresh();
+}
+const brokerPanel = createBrokerPanel($('broker-panel'), {
+  client: brokerApi, selectedInstrument: () => id,
+  onStatus(status) {
+    const previous = brokerStatus;
+    brokerStatus = status;
+    if (marketSource !== 'ctrader') return;
+    if (status.selected !== brokerAccount && status.selected && status.connected) {
+      void activateMarket('ctrader').catch(() => {});
+    } else if (status.connected !== previous.connected) {
+      if (!status.connected) { credentialVersion++; feed.invalidate(); }
+      void refresh();
+    }
+    renderBrokerQuote();
+    if (liveTab === 'scanner') renderLivePanels();
+  },
+  onSource: async source => {
+    try { await activateMarket(source); }
+    finally { brokerPanel.setSource(marketSource); }
+  },
+  onSelect: () => simulator.invalidateBroker(),
+  onDisconnect: async () => { simulator.invalidateBroker(); if (marketSource === 'ctrader') await activateMarket('twelve'); }
+});
+const brokerToggle = $('broker-panel');
+brokerToggle.addEventListener('toggle', () => { if (brokerToggle.open) void brokerPanel.refresh(); });
+setInterval(() => {
+  if (!document.hidden && (brokerToggle.open || marketSource === 'ctrader' || document.querySelector('#simulation-form [name=source]').value === 'ctrader')) {
+    void brokerPanel.refresh();
+  }
+}, 1200);
+const oauthReturn = new URL(location.href);
+if (oauthReturn.searchParams.has('broker')) {
+  const result = oauthReturn.searchParams.get('broker');
+  oauthReturn.searchParams.delete('broker');
+  globalThis.history.replaceState(null, '', oauthReturn);
+  brokerToggle.open = true;
+  if (result === 'denied') $('broker-diagnostics').textContent = 'Autorizzazione demo non riuscita. Ripeti il collegamento.';
+}
+
 function clearExperimentalSetups(root) {
   root.decisionSince = Date.now();
   root.decisions = {};
@@ -103,7 +204,7 @@ const livePanels = createLivePanels(document, {
 
 function reliableMark(root, trade, now) {
   const archive = root.multiTimeframe?.[trade.instrument];
-  if (!archive || !platform.online() || !key || !Number.isFinite(trade.markObservedAt)) return false;
+  if (!archive || !platform.online() || !sourceReady() || !Number.isFinite(trade.markObservedAt)) return false;
   const current = dataStatus(archive, trade.frame, Math.max(now, archive.asOf));
   return current.status === 'ready' && !current.stale && trade.markAt === current.lastCloseAt;
 }
@@ -122,11 +223,12 @@ function studyFor(root, symbol, at) {
 
 function renderLivePanels() {
   const now = Date.now();
-  const monitoring = monitoringStatus({ online: platform.online(), key, storage: store, hidden: !platform.visible(),
+  const monitoring = monitoringStatus({ online: platform.online(), key: sourceReady(), storage: store, hidden: !platform.visible(),
     now, lastCycle: state.monitoring?.lastCycle ?? null, previous: state.monitoring?.recovery });
   const historical = appMode !== 'live';
   if (!historical) livePanels.render(state, liveTab, {
     selected: id, frame, radarFrame: triggerFor(state), experimental: isExperimental(state), now, monitoring,
+    quotes: liveQuotes(), supported, source: marketSource,
     studyFor: symbol => studyFor(state, symbol, now), reasons: reason, reliable: trade => reliableMark(state, trade, now), temporary: monitoring.status !== 'active'
   });
   const positions = Object.keys(state.positions).length;
@@ -142,7 +244,7 @@ function node(tag, value) {
   return element;
 }
 function format(instrument, value) {
-  return value == null ? '—' : value.toFixed(instrumentFor(instrument).digits);
+  return value == null ? '—' : value.toFixed(currentInstrument(instrument)?.digits ?? 2);
 }
 function details(element, mark) {
   if (mark?.score == null) return;
@@ -191,7 +293,7 @@ function render() {
   renderLivePanels();
   if ($('paper-capital').open) drawPaperCapital();
   if (appMode !== 'live' || liveTab !== 'chart') return;
-  const instrument = instrumentFor(id), series = state.series[selected()], position = state.positions[id];
+  const instrument = currentInstrument(id), series = state.series[selected()], position = state.positions[id];
   const formatPrice = value => format(id, value);
   const history = series?.history ?? [];
   const provisional = series?.provisional;
@@ -200,7 +302,8 @@ function render() {
   const last = bars.at(-1), previous = bars.at(-2);
   const marks = state.signals.filter(item => item.instrument === id);
   $('name').textContent = instrument.name;
-  $('sub').textContent = instrument.label + ' · ' + frame;
+  $('sub').textContent = instrument.label + ' · ' + frame + (marketSource === 'ctrader' ? ' · cTrader demo' : '');
+  renderBrokerQuote();
   $('last').textContent = last ? formatPrice(last.c) : '—';
   const change = previous ? (last.c / previous.c - 1) * 100 : null;
   $('chg').textContent = change === null ? '' : (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
@@ -262,11 +365,14 @@ function render() {
   $('tools').querySelector('[data-t="thr"]').textContent = isExperimental(state) ?
     'Soglia exp. ' + effectiveRisk(state).minimumScore : 'Soglia ' + state.config.threshold;
   $('tools').querySelector('[data-t="thr"]').disabled = !store;
-  for (const button of $('dd').children) button.classList.toggle('on', button.dataset.id === id);
+  for (const button of $('dd').children) {
+    button.hidden = !supported(button.dataset.id);
+    button.classList.toggle('on', button.dataset.id === id);
+  }
   for (const button of $('tfs').children) button.classList.toggle('on', button.dataset.frame === frame);
 
   const info = series?.info;
-  const status = storageError || (!store ? 'Apertura archivio locale…' : !key ? 'Inserisci la chiave Twelve Data' :
+  const status = storageError || (!store ? 'Apertura archivio locale…' : !sourceReady() ? (marketSource === 'ctrader' ? 'Feed cTrader demo non disponibile' : 'Inserisci la chiave Twelve Data') :
     !platform.online() ? 'Offline · dati salvati' : !platform.visible() ? 'Pagina sospesa' : failures.get(selected()) ?? (pending.has(selected()) ? 'Aggiornamento…' :
       info?.message ?? 'In attesa del feed'));
   $('feed').textContent = status + ' · ultimo dato ricevuto ' + date(info?.updatedAt) +
@@ -275,25 +381,27 @@ function render() {
 
   const study = studyFor(state, id, Date.now());
   const experimental = isExperimental(state), activeSeries = state.multiTimeframe?.[id];
-  const result = experimental || study ? null : baseline.evaluate(history);
+  const decisionMode = usesDecision(state);
+  const decisionFrame = activeTrigger(state) ?? frame;
+  const result = decisionMode || study ? null : baseline.evaluate(history);
   const best = result && strongest(result);
   const mark = position && marks.find(item => item.positionId === position.id && item.type !== 'CLOSE');
-  const decision = experimental ? state.decisions?.[id] : null;
+  const decision = decisionMode ? state.decisions?.[id] : null;
   const evaluationTime = activeSeries && Math.max(Date.now(), activeSeries.asOf);
-  const triggerInfo = experimental && activeSeries ? dataStatus(activeSeries, triggerFor(state), evaluationTime) : null;
-  const roles = experimental && activeSeries ? rolesFor(state) : {};
+  const triggerInfo = decisionMode && activeSeries ? dataStatus(activeSeries, decisionFrame, evaluationTime) : null;
+  const roles = usesTopDown(state) && activeSeries ? rolesFor(state) : {};
   const missingRoles = Object.values(roles).filter(role => role && dataStatus(activeSeries, role, evaluationTime).status !== 'ready');
-  const usableDecision = triggerInfo?.status === 'ready' && !missingRoles.length && platform.online() && key &&
+  const usableDecision = triggerInfo?.status === 'ready' && !missingRoles.length && platform.online() && sourceReady() &&
     decision?.candleCloseAt === triggerInfo.lastCloseAt ? decision : null;
   const lastClose = !position && marks.at(-1)?.type === 'CLOSE' ? marks.at(-1) : null;
   const ticket = tradeTicket({ instrument: id, position, mark, setup: usableDecision?.setup, best, paper: state.paperCapital,
-    fallbackName: position ? 'baseline' : study?.id ?? (experimental ? 'Multi-strategia sperimentale' : 'baseline') });
+    fallbackName: position ? 'baseline' : study?.id ?? (individual(state) || isMomentum(state.decisionMode) ? state.decisionMode : experimental ? 'Multi-strategia sperimentale' : 'baseline') });
   const title = position ? (position.direction > 0 ? 'BUY' : 'SELL') :
     study ? 'Solo analisi' : !state.config.enabled ? 'Ingressi sospesi' :
       { forming: 'Setup in formazione', confirmed: 'Setup confermato', invalidated: 'Setup invalidato' }[usableDecision?.state] ?? 'NO TRADE';
   const fallbackReason = study ? 'Regole operative da definire e validare' : !state.config.enabled ? 'Paper trading · ingressi OFF' :
-    !key || !platform.online() || !info?.healthy ? status :
-      experimental ? state.series[seriesKey(id, triggerFor(state))]?.info?.cycle?.reason ?? 'In attesa del trigger multi-timeframe' :
+    !sourceReady() || !platform.online() || !info?.healthy ? status :
+      decisionMode ? state.series[seriesKey(id, decisionFrame)]?.info?.cycle?.reason ?? 'In attesa del trigger multi-timeframe' :
       best?.score < state.config.threshold ? 'Score tecnico sotto la soglia ' + state.config.threshold :
         'In attesa di una nuova candela confermata';
   const explanation = position?.exitIntent ? (reason[position.exitIntent.reason] ?? 'Uscita teorica') + ' · apertura in attesa' :
@@ -332,6 +440,11 @@ function render() {
     detail.replaceChildren(node('p', explanation), metrics);
     if (ticket.projected != null) detail.append(node('p', (ticket.estimated ? 'Stima al riferimento' : 'Stima al target') +
       ' · spread, slippage e commissioni inclusi · overnight escluso'));
+    const plan = position?.setup ?? usableDecision?.setup;
+    if (plan?.expiresAt) detail.append(node('p', 'Valido fino a ' + date(plan.expiresAt) + ' · ' + plan.invalidation));
+    if (!position?.profit && plan?.targets?.length > 1) {
+      detail.append(node('p', plan.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
+    }
     if (position?.profit) {
       const currentTrade = state.paperCapital?.book.open[position.id];
       detail.append(node('p', position.profit.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
@@ -366,15 +479,15 @@ function render() {
   if ($('ledger').open) drawLedger();
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
-    hasKey: Boolean(key), online: platform.online(), pending: pending.has(selected()),
+    hasKey: sourceReady(), provider: marketSource === 'ctrader' ? 'cTrader demo' : 'Twelve Data', online: platform.online(), pending: pending.has(selected()),
     failure: failures.get(selected()), isolated: isolatedPreview
   });
   if ($('decision-diagnostics').open) {
-    const trigger = experimental ? triggerFor(state) : frame;
+    const trigger = decisionFrame;
     const series = state.series[seriesKey(id, trigger)];
     const now = Math.max(Date.now(), activeSeries?.asOf ?? 0);
     renderDecisionDiagnostics($('decision-diagnostics-content'), {
-      frame: trigger, active: experimental, selected: frame, study: study?.id,
+      frame: trigger, active: decisionMode, selected: frame, study: study?.id,
       threshold: experimental ? effectiveRisk(state).minimumScore : state.config.threshold,
       cycle: series?.info?.cycle, decision,
       next: expectedTrigger(instrument, trigger, series?.history.at(-1)?.end, now),
@@ -388,14 +501,17 @@ function render() {
     const roles = state.multiRoles?.[profile];
     renderMultiPanel(panel, multi ? multiTimeframeContext(multi, now, { profile, roles }) : null,
       budgetStatus(state.apiBudget ?? createBudget(), now), profile, formatPrice,
-      !key ? 'Inserisci la chiave Twelve Data.' : !platform.online() ? 'Offline · contesto dalla cache.' : '');
+      !sourceReady() ? 'Fonte dati non collegata.' : !platform.online() ? 'Offline · contesto dalla cache.' : '');
   }
 }
 
 async function change(mutator) {
   if (!store) { storageError = 'Archivio locale non disponibile'; return; }
   try {
-    state = await store.update(mutator);
+    const activeStore = store;
+    const updated = await activeStore.update(mutator);
+    if (activeStore !== store) return;
+    state = updated;
     storageError = '';
   } catch {
     storageError = 'Errore archivio locale: decisione non salvata';
@@ -418,8 +534,7 @@ function emitLocalAlerts() {
 }
 
 function observedFeedFrame(root, symbol) {
-  return root.positions[symbol]?.frame ?? (isExperimental(root) ? triggerFor(root) :
-    symbol === id ? frame : root.scanner?.frame ?? 'M15');
+  return root.positions[symbol]?.frame ?? activeTrigger(root) ?? (symbol === id ? frame : root.scanner?.frame ?? 'M15');
 }
 
 function checkFeedAge(root, now, historical) {
@@ -456,7 +571,7 @@ function macroAlerts(current, now) {
 
 function decideMarket(current, instrument, snapshot, at, archive, previous) {
   const ordinary = current.decisionMode === FUSION ? null : evaluateDecision(snapshot, {
-    at, settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies, previous
+    at, settings: effectiveRisk(current), enabledStrategies: enabledFor(current), previous
   });
   if (!usesFusion(current)) return ordinary;
   const trigger = snapshot.roles.trigger ?? snapshot.roles.setup;
@@ -483,6 +598,21 @@ function updateScanner(current, archive, interval, at, symbol, snapshot) {
     storeStructureObservation(current, symbol, archive, at);
     return;
   }
+  if (isMomentum(current.decisionMode)) {
+    const trigger = activeTrigger(current) ?? (symbol === id ? frame : current.scanner?.frame ?? 'M15');
+    if (interval !== trigger) return;
+    const info = dataStatus(archive, trigger, at), previous = current.radar?.[symbol];
+    feedAlert(current, symbol, interval, info.status, info.message, at);
+    if (info.status !== 'ready' || at - info.lastCloseAt > ENTRY_AGE ||
+        previous?.frame === trigger && previous.candleCloseAt >= info.lastCloseAt) return;
+    const history = archive.series[trigger].intelligence.history, bar = history.at(-1);
+    if (!bar || bar.end <= (current.decisionSince ?? 0)) return;
+    const assessment = momentumAssessment(current, archive, trigger, bar, at, snapshot, history);
+    const observation = { ...assessment, frame: trigger, score: assessment.strategies[0]?.score,
+      regime: assessment.strategies[0]?.regime };
+    (current.radar ??= {})[symbol] = observation;
+    return;
+  }
   const radarFrame = triggerFor(current);
   const baselineFrame = symbol === id ? frame : current.scanner?.frame ?? 'M15';
   const info = dataStatus(archive, interval, at);
@@ -504,7 +634,7 @@ function updateScanner(current, archive, interval, at, symbol, snapshot) {
   const observation = usesFusion(current) ? { ...decideMarket(current, archive.instrument, context, at, archive, previous),
     frame: radarFrame, observedAt: at, candleCloseAt: triggerInfo.lastCloseAt, direction: context.direction,
     regime: context.frames[context.roles.structure]?.context?.regime } : radarObservation(context, previous, {
-    settings: effectiveRisk(current), enabledStrategies: current.enabledStrategies
+    settings: effectiveRisk(current), enabledStrategies: enabledFor(current)
   });
   if (!observation) return;
   (current.radar ??= {})[symbol] = observation;
@@ -541,7 +671,7 @@ async function refreshSeries(instrument, interval, priority, process) {
       }
       const snapshot = options => multiTimeframeContext(archive, asOf, options);
       const experimental = isExperimental(current);
-      const effectiveTrigger = operationalTrigger(current, symbol, id, frame, experimental ? triggerFor(current) : null,
+      const effectiveTrigger = operationalTrigger(current, symbol, id, frame, activeTrigger(current),
         !historical && platform.visible());
       const isTrigger = !isPriceStudy(current.decisionMode) && effectiveTrigger === interval;
       const activePosition = current.positions[symbol]?.frame === interval;
@@ -558,9 +688,11 @@ async function refreshSeries(instrument, interval, priority, process) {
       const scopeAt = symbol === id ? (experimental ? instrumentSince : viewSince) : current.scanner?.enabledAt ?? 0;
       processBatch(current, {
         instrument, frame: interval, ...batch,
-        entryAfter: Math.max(scopeAt, resumeAt, experimental ? current.decisionSince ?? 0 : 0),
+        entryAfter: Math.max(scopeAt, resumeAt, usesDecision(current) ? current.decisionSince ?? 0 : 0),
         allowEntries: isTrigger,
-        entryDecision: experimental ? (bar, at) => {
+        entryDecision: isMomentum(current.decisionMode) ? (bar, at) =>
+          momentumAssessment(current, archive, interval, bar, at, snapshot, current.series[series].history) :
+          experimental ? (bar, at) => {
           try {
             const assessment = snapshot(profileFor(current));
             const trigger = assessment.frames[interval]?.data;
@@ -577,6 +709,14 @@ async function refreshSeries(instrument, interval, priority, process) {
         onDecision: decision => { (current.decisions ??= {})[symbol] = decision; },
         contextForExit: position => snapshot({ profile: position.setup.profile, roles: position.setup.roles }),
         ...paper,
+        scheduledExit: momentumScheduledExit,
+        onFill: (position, bar, at) => {
+          if ((position.setup?.profitMode || position.setup?.strategyId === 'momentum-scalping') && !current.paperCapital?.enabled) {
+            position.cancelReason = 'Capitale avanzato disattivato prima dell’ingresso';
+            return false;
+          }
+          return paper.onFill?.(position, bar, at);
+        },
         onSignal: (signal, position, bar) => {
           paper.onSignal?.(signal, position, bar);
           tradeAlert(current, signal, position, estimatePaperTrade(current.paperCapital, position));
@@ -620,19 +760,20 @@ async function refreshSeries(instrument, interval, priority, process) {
 }
 
 async function refreshOpening() {
-  if (appMode !== 'live' || state.decisionMode !== 'opening-pulse' || !platform.visible() || !platform.online() || !key) return;
+  if (appMode !== 'live' || state.decisionMode !== 'opening-pulse' || !platform.visible() || !platform.online() || !sourceReady()) return;
   const now = Date.now();
   const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
-  if (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay - usage.reserve) return;
+  if (marketSource === 'twelve' && (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay - usage.reserve)) return;
   const symbols = [...new Set([id, ...(state.scanner?.watch ?? [])])];
   let selectedWindow, symbol;
   for (let attempt = 0; attempt < symbols.length; attempt++) {
     symbol = symbols[openingCursor++ % symbols.length];
-    selectedWindow = nextOpeningRequest(state.priceStudies?.[symbol]?.opening, instrumentFor(symbol), now);
+    if (!supported(symbol)) continue;
+    selectedWindow = nextOpeningRequest(state.priceStudies?.[symbol]?.opening, currentInstrument(symbol), now);
     if (selectedWindow) break;
   }
   if (!selectedWindow) return;
-  const instrument = instrumentFor(symbol), version = credentialVersion;
+  const instrument = currentInstrument(symbol), version = credentialVersion;
   let admitted = false;
   await change(current => {
     if (current.decisionMode !== 'opening-pulse' || version !== credentialVersion || inBacktest()) return;
@@ -650,7 +791,7 @@ async function refreshOpening() {
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let rows, error;
   try {
-    ({ bars: rows } = await budgetedAdapter.read({ instrument, frame: 'M1', limit: 6,
+    ({ bars: rows } = await (marketSource === 'ctrader' ? brokerApi : budgetedAdapter).read({ instrument, frame: 'M1', limit: 6,
       before: selectedWindow.open, now: Date.now, priority: 'analysis', signal: controller.signal }));
   } catch (failure) {
     const access = [401, 403, 404].includes(failure.status);
@@ -677,12 +818,15 @@ async function refresh() {
   try {
     do {
       rerun = false;
-      state = await store.read();
+      const activeStore = store;
+      const snapshot = await activeStore.read();
+      if (activeStore !== store) { rerun = true; continue; }
+      state = snapshot;
       render();
-      if (!key || !platform.online() || inBacktest()) break;
+      if (!sourceReady() || !platform.online() || inBacktest()) break;
       const historical = appMode !== 'live';
-      const plans = planLiveRequests({ root: state, selected: id, frame, trigger: isExperimental(state) ? triggerFor(state) : null,
-        roles: rolesFor(state), visible: platform.visible(), historical, cursor: scannerCursor });
+      const plans = planLiveRequests({ root: state, selected: id, frame, trigger: activeTrigger(state),
+        roles: state.decisionMode === 'momentum-scalping' ? { setup: 'M5' } : rolesFor(state), visible: platform.visible(), historical, cursor: scannerCursor });
       scannerCursor = plans.next;
       if (platform.visible() && plans.rows.length) await change(current => {
         const now = Date.now(), monitoring = current.monitoring ??= {};
@@ -698,7 +842,8 @@ async function refresh() {
       let openingChecked = false;
       for (const task of plans.rows) {
         const { instrument, frame: interval, priority, process } = task;
-        if (!platform.online() || !key || inBacktest()) break;
+        if (activeStore !== store || !platform.online() || !sourceReady() || inBacktest()) break;
+        if (!supported(instrument)) continue;
         // A screen transition can happen while a request is in flight.
         if (historical !== (appMode !== 'live')) { rerun = true; break; }
         if (!platform.visible() && state.positions[instrument]?.frame !== interval) continue;
@@ -716,9 +861,9 @@ async function refresh() {
         const canUseReserve = operational && error?.kind === 'budget' && error.priority === 'analysis';
         if (error?.retryAt > now && !canUseReserve) continue;
         const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
-        if (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay) break;
-        if (!operational && usage.usedDay >= usage.perDay - usage.reserve) continue;
-        await refreshSeries(instrumentFor(instrument), interval, priority, process);
+        if (marketSource === 'twelve' && (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay)) break;
+        if (marketSource === 'twelve' && !operational && usage.usedDay >= usage.perDay - usage.reserve) continue;
+        await refreshSeries(currentInstrument(instrument), interval, priority, process);
       }
       if (!openingChecked && !inBacktest()) await refreshOpening();
       emitLocalAlerts();
@@ -737,6 +882,8 @@ for (const item of instruments) {
   button.append(node('b', item.name), node('span', item.label));
   $('dd').append(button);
 }
+for (const [mode, label] of Object.entries(MOMENTUM)) $('decision-mode').add(new Option(label + ' · sperimentale', mode));
+for (const entry of strategies) $('decision-mode').add(new Option(strategyLabel(entry.id, entry.name) + ' · individuale', entry.id));
 for (const interval of frameList) {
   const button = node('button', interval);
   button.dataset.frame = interval;
@@ -744,6 +891,7 @@ for (const interval of frameList) {
 }
 
 function select(instrument, interval) {
+  if (!supported(instrument)) return;
   if (id === instrument && frame === interval) return;
   if (instrument !== id) instrumentSince = Date.now();
   id = instrument;
@@ -753,7 +901,7 @@ function select(instrument, interval) {
   void change(current => {
     current.view = { instrument, frame: interval };
     storeStructureObservation(current, instrument, current.multiTimeframe?.[instrument], Date.now());
-    if (current.series[seriesKey(instrument, interval)]) intelligenceSeries(current, instrumentFor(instrument), interval);
+    if (current.series[seriesKey(instrument, interval)]) intelligenceSeries(current, currentInstrument(instrument), interval);
   });
   void refresh();
 }
@@ -1087,7 +1235,7 @@ function resumeMonitoring() {
 }
 platform.lifecycle({ pause: suspendMonitoring, resume: resumeMonitoring, offline() {
   suspendMonitoring();
-  if (key) void change(current => {
+  if (sourceReady()) void change(current => {
     const now = Date.now();
     for (const symbol of new Set([id, ...(current.scanner?.watch ?? []), ...Object.keys(current.positions)])) {
       feedAlert(current, symbol, current.positions[symbol]?.frame ?? (isExperimental(current) ? triggerFor(current) : frame),
@@ -1096,7 +1244,7 @@ platform.lifecycle({ pause: suspendMonitoring, resume: resumeMonitoring, offline
   });
 } });
 try {
-  store = await platform.openState();
+  twelveStore = store = await platform.openState();
   state = await store.read();
   const previousSessionError = entry => entry.error?.message === 'Candela fuori dalla sessione supportata';
   const cachedSeries = current => Object.values(current.multiTimeframe ?? {}).flatMap(item => Object.values(item.series));
@@ -1105,7 +1253,7 @@ try {
       for (const entry of cachedSeries(current).filter(previousSessionError)) entry.error = null;
     });
   }
-  if (instrumentFor(state.view?.instrument) && frames[state.view.frame]) {
+  if (instrumentFor(state.view?.instrument) && supported(state.view.instrument) && frames[state.view.frame]) {
     id = state.view.instrument;
     frame = state.view.frame;
   }
@@ -1152,10 +1300,23 @@ $('paper-capital-button').onclick = () => {
   $('paper-instrument').textContent = id;
   $('paper-error').textContent = '';
   $('paper-enabled').checked = Boolean(account?.enabled);
+  $('paper-momentum-partials').checked = Boolean(state.momentumPartials);
   const preferred = state.operatingProfiles?.[state.operatingProfile]?.risk;
   paperFields.load(account?.settings ?? capitalSettings({ profile: preferred }), id, Boolean(account?.book.trades.length || Object.keys(account?.book.open ?? {}).length));
+  $('paper-use-broker').hidden = marketSource !== 'ctrader';
   drawPaperCapital();
   $('paper-capital').showModal();
+};
+$('paper-use-broker').onclick = async () => {
+  const button = $('paper-use-broker'), account = brokerAccount, instrument = id;
+  button.disabled = true;
+  try {
+    if (!sourceReady() || marketSource !== 'ctrader') throw new Error('Collega e seleziona un conto demo');
+    const spec = await brokerApi.specification(instrument);
+    if (marketSource !== 'ctrader' || brokerStatus.selected !== account || id !== instrument) throw new Error('Fonte o strumento cambiato');
+    $('paper-error').textContent = paperFields.applyBroker(spec, liveQuotes()[instrument]);
+  } catch (error) { $('paper-error').textContent = error.message; }
+  finally { button.disabled = false; }
 };
 $('paper-close').onclick = () => $('paper-capital').close();
 $('paper-form').onsubmit = async event => {
@@ -1165,9 +1326,14 @@ $('paper-form').onsubmit = async event => {
   try {
     if (!store) throw new Error('Archivio locale non disponibile');
     const proposed = enabled ? paperFields.read(instrument) : null;
-    await change(current => configurePaperCapital(current, enabled, proposed && {
-      ...proposed, brokers: { ...current.paperCapital?.settings.brokers, ...proposed.brokers }
-    }));
+    await change(current => {
+      configurePaperCapital(current, enabled, proposed && {
+        ...proposed, brokers: { ...current.paperCapital?.settings.brokers, ...proposed.brokers }
+      });
+      const partials = $('paper-momentum-partials').checked;
+      if (Boolean(current.momentumPartials) !== partials) clearExperimentalSetups(current);
+      current.momentumPartials = partials;
+    });
     if (storageError) $('paper-error').textContent = storageError;
     else $('paper-capital').close();
   } catch (error) { $('paper-error').textContent = error.message; }

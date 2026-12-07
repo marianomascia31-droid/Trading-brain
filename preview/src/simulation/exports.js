@@ -1,3 +1,4 @@
+import { momentumAuditCsv } from '../momentum/audit.js';
 import { resultsCsv } from './performance.js';
 import { funnelCsv } from './lab.js';
 import { historyCsv } from './history.js';
@@ -31,9 +32,10 @@ export function dailyCsv(items) {
   const rows = items.flatMap(item => {
     const daily = new Map(item.daily?.days.map(day => [day.day, day]) ?? []);
     return (item.analysis?.days ?? []).map(day => [item.variant, item.capitalProfile, item.currency ?? 'USD',
-      day.day, day.net, daily.get(day.day)?.targetHit, daily.get(day.day)?.lossHit].map(quote).join(','));
+      day.day, day.net, daily.get(day.day)?.targetHit, daily.get(day.day)?.lossHit,
+      item.scenarioKey, item.labLabel, item.segment].map(quote).join(','));
   });
-  return ['variant,profile,currency,day,net,targetHit,lossHit', ...rows].join('\r\n') + '\r\n';
+  return ['variant,profile,currency,day,net,targetHit,lossHit,scenarioKey,labScenario,segment', ...rows].join('\r\n') + '\r\n';
 }
 
 export function validationCsv(result) {
@@ -45,9 +47,9 @@ export function validationCsv(result) {
       item.analysisOnly ? null : item.stats.returnPercent, item.analysisOnly ? null : item.stats.maxDrawdownPercent,
       item.analysisOnly ? null : item.stats.count, item.coverageComplete, item.gaps, item.gapLocked,
       result.selection?.[i].variant === run.variant, estimate?.days, estimate?.estimate?.mean,
-      ...(estimate?.estimate?.interval ?? [null, null]), estimate?.holmP].map(quote).join(',');
+      ...(estimate?.estimate?.interval ?? [null, null]), estimate?.holmP, estimate?.reference ?? result.comparison.reference].map(quote).join(',');
   }));
-  return ['variant,strategy,scenario,analysisOnly,from,to,returnPercent,maxDrawdownPercent,trades,complete,gaps,gapLocked,walkSelected,pairedDays,meanDailyDifference,ciLow,ciHigh,holmP',
+  return ['variant,strategy,scenario,analysisOnly,from,to,returnPercent,maxDrawdownPercent,trades,complete,gaps,gapLocked,walkSelected,pairedDays,meanDailyDifference,ciLow,ciHigh,holmP,pairedReference',
     ...rows].join('\r\n') + '\r\n';
 }
 
@@ -58,6 +60,8 @@ export function createBacktestZip(reports, { dataset, bounds }, extraAudit = [],
     ['trading-brain-giornaliero.csv', '\uFEFF' + dailyCsv(reports)],
     ['trading-brain-storico-ohlc.csv', '\uFEFF' + historyCsv(dataset, bounds, [...reports, ...extraAudit])],
     ['trading-brain-funnel.csv', '\uFEFF' + funnelCsv(reports)],
+    ...([...reports, ...extraAudit].some(report => report.momentumAudit) ?
+      [['trading-brain-audit-momentum.csv', '\uFEFF' + momentumAuditCsv([...reports, ...extraAudit])]] : []),
     ...(validation ? [['trading-brain-fuori-campione.csv', '\uFEFF' + validationCsv(validation)]] : [])
   ]);
 }

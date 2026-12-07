@@ -17,6 +17,7 @@ export const LIMIT_LABELS = {
   'app-minute': 'Limite al minuto dell’app',
   'app-day': 'Quota giornaliera dell’app',
   'provider-rate': 'Limite richieste di Twelve Data',
+  'ctrader-rate': 'Limite richieste cTrader demo',
   'provider-day': 'Quota giornaliera di Twelve Data'
 };
 

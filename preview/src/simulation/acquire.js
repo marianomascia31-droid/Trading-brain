@@ -22,10 +22,10 @@ function waitForQuota(delay, signal) {
 export async function acquireSimulationHistory(adapter, instrument, options, { cached, cache, reuse = true, signal, now = Date.now, onProgress, queueOptions } = {}) {
   const { frame, start, end } = options;
   const required = simulationFrames(options);
-  const localTargets = required.filter(target => localHistoryPossible(frame, target));
+  const localTargets = required.filter(target => localHistoryPossible(frame, target, instrument));
   const warmup = Object.fromEntries(required.map(target => [target, historicalWarmup(instrument, target, start)]));
   const baseFrom = Math.min(warmup[frame], ...localTargets.map(target => warmup[target]));
-  const source = 'Twelve Data storico · disponibilità modellata';
+  const source = (adapter.sourceName ?? 'Twelve Data') + ' storico · disponibilità modellata';
   const dataset = { instrument, source, series: {}, warnings: [], exclusions: [], acquisition: {} };
   const queue = cache ? createHistoricalQueue(adapter, { now, ...queueOptions }) : null;
   let waited = false;

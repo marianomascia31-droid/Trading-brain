@@ -13,6 +13,8 @@ export function createBrowserPlatform(scope, browser = globalThis) {
   return {
     openState: () => openStore(browser.indexedDB, database),
     openHistory: () => openHistoryCache(browser.indexedDB, database + '-history'),
+    openBrokerState: account => openStore(browser.indexedDB, database + '-ctrader-demo-' + account),
+    openBrokerHistory: account => openHistoryCache(browser.indexedDB, database + '-ctrader-demo-' + account + '-history'),
     readKey() { try { return browser.localStorage.getItem(key) ?? ''; } catch { return ''; } },
     writeKey(value) {
       if (value) browser.localStorage.setItem(key, value);
