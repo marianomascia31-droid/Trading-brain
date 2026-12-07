@@ -330,11 +330,6 @@ function render() {
       if (fusion.setup.evidence.missing.length) rows.push(node('p', 'Mancanti · ' + fusion.setup.evidence.missing.join(', ')));
     }
     if (model) rows.push(node('p', 'Zone attive · ' + model.analysis.zones.filter(zone => zone.status === 'active').length));
-    const plan = position?.setup ?? usableDecision?.setup;
-    if (plan?.expiresAt) detail.append(node('p', 'Valido fino a ' + date(plan.expiresAt) + ' · ' + plan.invalidation));
-    if (!position?.profit && plan?.targets?.length > 1) {
-      detail.append(node('p', plan.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
-    }
     if (position?.profit) {
       const currentTrade = state.paperCapital?.book.open[position.id];
       rows.push(node('p', position.profit.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
