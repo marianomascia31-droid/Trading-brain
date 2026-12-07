@@ -1,6 +1,11 @@
 const DAY = 86_400_000;
 const BLOCK = 5, REPS = 999, MIN_DAYS = 30;
+const FIRST_AUDITED_DAY = Date.UTC(2026, 8, 21);
 const REVIEWED_START = Date.UTC(2026, 10, 19), REVIEWED_END = Date.UTC(2026, 11, 5);
+
+export function overlapsAuditArchive(windows) {
+  return windows.some(({ start, end }) => start < REVIEWED_END && end > FIRST_AUDITED_DAY);
+}
 
 export function withoutReviewedSample(dataset) {
   const clean = bar => bar.end <= REVIEWED_START || bar.t >= REVIEWED_END;
@@ -52,7 +57,7 @@ function bootstrap(values) {
     p: (extreme + 1) / (REPS + 1) };
 }
 
-export function compareOutOfSample(runs, reference = 'baseline', referenceFor) {
+export function compareOutOfSample(runs, reference = 'baseline', referenceFor, { descriptiveOnly = false } = {}) {
   const baseline = runs.find(row => row.variant === reference);
   if (!baseline) throw new RangeError('Baseline di riferimento assente');
   const rows = runs.filter(row => row !== baseline).map(run => {
@@ -80,7 +85,7 @@ export function compareOutOfSample(runs, reference = 'baseline', referenceFor) {
         else daily.push({ day, value });
       }
     }
-    const enough = complete && count >= 30 && referenceCount >= 30;
+    const enough = !descriptiveOnly && complete && count >= 30 && referenceCount >= 30;
     return { variant: run.variant, ...(referenceFor ? { reference: pairedReference.variant } : {}), days: daily.length, trades: count, complete,
       estimate: enough ? bootstrap(daily.map(day => day.value)) : null, holmP: null };
   });
@@ -92,7 +97,7 @@ export function compareOutOfSample(runs, reference = 'baseline', referenceFor) {
     adjusted = Math.max(adjusted, Math.min(1, row.estimate.p * (familySize - i)));
     row.holmP = adjusted;
   }
-  return { reference, blockDays: BLOCK, replicates: REPS, rows };
+  return { reference, blockDays: BLOCK, replicates: REPS, rows, ...(descriptiveOnly ? { descriptiveOnly: true } : {}) };
 }
 
 export function expandingSelection(training, runs, windows) {

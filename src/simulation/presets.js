@@ -1,5 +1,5 @@
 import { capitalSettings } from '../capital/engine.js';
-import { ORIGINAL_RISK_LAB } from './lab.js';
+import { GLOBAL_AUDIT_LAB, ORIGINAL_RISK_LAB } from './lab.js';
 import { FUSION } from '../institutional/decision.js';
 
 export const QUICK_FUSION = Object.freeze({
@@ -32,3 +32,5 @@ export const QUICK_ORIGINAL_RISK = Object.freeze({ ...QUICK_MOMENTUM, lab: ORIGI
 export const QUICK_ORIGINAL_HOLDOUT = Object.freeze({
   ...QUICK_ORIGINAL_RISK, start: '2026-09-21', evaluationStart: '2026-10-05', end: '2026-11-18', validation: 'holdout'
 });
+
+export const QUICK_GLOBAL_AUDIT = Object.freeze({ ...QUICK_ORIGINAL_HOLDOUT, lab: GLOBAL_AUDIT_LAB });

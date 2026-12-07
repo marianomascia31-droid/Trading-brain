@@ -2,7 +2,7 @@ import { baseline, strongest } from '../strategy.js';
 import { hasGap } from '../market.js';
 
 const count = (object, key) => { object[key] = (object[key] ?? 0) + 1; };
-const tally = () => ({ buy: {}, sell: {}, contributions: {}, regimes: {}, volatility: {}, patterns: {} });
+const tally = () => ({ buy: {}, sell: {}, contributions: {}, regimes: {}, volatility: {}, patterns: {}, patternRegimes: {} });
 const percentileBand = value => value == null ? 'indisponibile' : value < 20 ? '<20' : value >= 80 ? '≥80' : '20–79';
 
 export function createMomentumAudit(instrument, threshold) {
@@ -17,7 +17,9 @@ export function createMomentumAudit(instrument, threshold) {
     pending = pending.filter(item => {
       const reverted = item.direction * (bar.c - item.level) <= 0;
       if (reverted || --item.remaining === 0) {
-        count(values.patterns, item.type + (reverted ? ' · rientro entro 3 barre' : ' · tenuta per 3 barre'));
+        const outcome = reverted ? ' · rientro entro 3 barre' : ' · tenuta per 3 barre';
+        count(values.patterns, item.type + outcome);
+        count(values.patternRegimes, item.type + ' · ' + item.stratum + outcome);
         return false;
       }
       return true;
@@ -36,14 +38,15 @@ export function createMomentumAudit(instrument, threshold) {
     count(values.regimes, technical?.regime ?? 'unknown');
     count(values.volatility, percentileBand(technical?.volatility?.percentile));
     const prior = history.slice(-11, -1), direction = choice.direction;
+    const stratum = (direction > 0 ? 'BUY' : 'SELL') + ' / ' + (technical?.regime ?? 'unknown');
     if (choice.contributions.find(item => item.label === 'Breakout su 10 barre')?.points) {
       const level = direction > 0 ? Math.max(...prior.map(item => item.h)) : Math.min(...prior.map(item => item.l));
-      pending.push({ type: 'Breakout 10 barre', level, direction, remaining: 3 });
+      pending.push({ type: 'Breakout 10 barre', level, direction, stratum, remaining: 3 });
       count(values.patterns, 'Breakout 10 barre · eventi');
     }
     for (const event of technical?.structure.internal.breaks ?? []) {
       if (event.type !== 'CHoCH' || event.candleAt !== bar.t || (event.direction === 'up' ? 1 : -1) !== direction) continue;
-      pending.push({ type: 'Inversione CHoCH', level: event.price, direction, remaining: 3 });
+      pending.push({ type: 'Inversione CHoCH', level: event.price, direction, stratum, remaining: 3 });
       count(values.patterns, 'Inversione CHoCH · eventi');
     }
   }

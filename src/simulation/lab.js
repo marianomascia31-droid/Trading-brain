@@ -1,7 +1,8 @@
 import { MOMENTUM } from '../momentum/variants.js';
 import { PROFILES } from '../capital/engine.js';
 import { MANAGEMENT } from './management.js';
-import { FUSION_VARIANTS } from './data.js';
+import { ALL_VARIANTS, FUSION_VARIANTS } from './data.js';
+import { isPriceStudy } from '../price-action/modules.js';
 import { FUSION } from '../institutional/decision.js';
 const COST_FIELDS = ['spreadBps', 'slippageBps', 'commissionBps', 'commissionFixed', 'overnightBps'];
 const BROKER_COSTS = ['spreadTicks', 'slippageTicks', 'commissionPerLot', 'overnightBps'];
@@ -10,6 +11,8 @@ function scale(config, fields, factor) {
   return { ...config, ...Object.fromEntries(fields.filter(key => config?.[key] != null).map(key => [key, config[key] * factor])) };
 }
 
+export const GLOBAL_AUDIT_LAB = 'global-audit';
+export const globalAuditVariants = ALL_VARIANTS.map(([id]) => id).filter(id => !isPriceStudy(id));
 export const ORIGINAL_RISK_LAB = 'original-risk';
 export const auditLabs = ['management', 'margin', 'fusion-thresholds'];
 export const momentumLabs = ['momentum', 'momentum-thresholds', 'momentum-risk', 'momentum-costs', 'momentum-parameters'];
@@ -65,6 +68,11 @@ function originalRiskScenarios({ capital, threshold = 80 }) {
 
 export function labScenarios(options) {
   const { lab, variant = options.variants?.[0] } = options;
+  if (lab === GLOBAL_AUDIT_LAB) {
+    if (!options.capital) throw new RangeError('Il confronto globale richiede capitale avanzato EUR');
+    return globalAuditVariants.map(id => ({ variant: id, scenarioKey: id,
+      ...(id === 'baseline' ? { management: 'original' } : {}) }));
+  }
   if (lab === ORIGINAL_RISK_LAB) return originalRiskScenarios(options);
   if (momentumLabs.includes(lab)) return momentumScenarios(options);
   if (lab === 'management') return [{ variant: 'baseline', scenarioKey: 'baseline', management: 'original' },

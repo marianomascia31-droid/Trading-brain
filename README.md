@@ -357,3 +357,7 @@ Core Momentum resta la strategia iniziale. Il menu live permette di selezionare 
 ## V3.12 · Core Momentum Advanced
 
 Il ramo locale di revisione introduce cinque varianti sperimentali, un preset comparativo e l’audit della baseline. Regole, risultati sul campione di sviluppo e criteri fuori campione sono descritti nel [rapporto tecnico V3.12](docs/v3.12-core-momentum.md).
+
+## V3.12.1 · Quantitative Strategy Audit
+
+Il [rapporto tecnico V3.12.1](docs/v3.12.1-quantitative-audit.md) documenta la correzione degli export fuori campione, il confronto globale con capitale e costi comuni e le verifiche di stabilità per regime. La versione è predisposta per revisione e rimane inedita.

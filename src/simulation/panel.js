@@ -3,13 +3,13 @@ import { memoryHistoryCache } from './history-cache.js';
 import { LIMIT_LABELS } from './request-queue.js';
 import { acquireSimulationHistory } from './acquire.js';
 import { historicalContextError, prepareHistoricalContext } from './historical-context.js';
-import { createBacktestZip, dailyCsv, summaryCsv, validationCsv } from './exports.js';
-import { QUICK_FUSION, QUICK_MOMENTUM, QUICK_ORIGINAL_RISK, QUICK_ORIGINAL_HOLDOUT, quickFusionCapital, quickMomentumCapital } from './presets.js';
+import { createBacktestZip, dailyCsv, segmentReports, summaryCsv, validationCsv } from './exports.js';
+import { QUICK_FUSION, QUICK_GLOBAL_AUDIT, QUICK_MOMENTUM, QUICK_ORIGINAL_RISK, QUICK_ORIGINAL_HOLDOUT, quickFusionCapital, quickMomentumCapital } from './presets.js';
 import { createSetupControls } from '../institutional/setup-controls.js';
 import { importCalendar } from '../institutional/inputs.js';
 import { adaptiveSettings } from '../institutional/adaptive-risk.js';
 import { profitSettings } from '../institutional/profit.js';
-import { auditLabs, momentumLabs, momentumVariants, ORIGINAL_RISK_LAB, ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
+import { auditLabs, momentumLabs, momentumVariants, GLOBAL_AUDIT_LAB, globalAuditVariants, ORIGINAL_RISK_LAB, ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
 import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
 import { openingSettings } from '../price-action/opening-pulse.js';
@@ -32,7 +32,15 @@ const title = Object.fromEntries(VARIANTS);
 const number = (value, digits = 2) => value == null ? '—' :
   value.toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 title.baseline = 'Core Momentum Original';
-const resultLabel = result => title[result.variant] + ([result.capitalProfile, result.labLabel].filter(Boolean).map(label => ' · ' + label).join(''));
+const resultLabel = result => {
+  const segment = result.segment === 'development' ? 'Sviluppo' :
+    result.segment === 'out-of-sample' ? 'Fuori campione ' + dateValue(result.start) : '';
+  return [title[result.variant], result.capitalProfile, result.labLabel, segment].filter(Boolean).join(' · ');
+};
+const reportCurve = report => report?.equity ?? (report?.analysis?.equityDays?.length ? [
+  { at: report.start, capital: report.stats.initial },
+  ...report.analysis.equityDays.map(day => ({ at: day.closingAt, capital: day.closingEquity }))
+] : []);
 const percent = value => value == null ? '—' : number(value * 100) + '%';
 const when = time => new Date(time).toLocaleString('it-IT');
 const element = (tag, text) => {
@@ -89,9 +97,9 @@ function comparisonTable(results) {
   table.append(head);
   for (const report of results) {
     const s = report.stats;
-    const availability = report.analysisOnly ? STUDY_GATE : report.gapLocked ? 'Percorso incompleto' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
+    const availability = report.analysisOnly ? STUDY_GATE : report.unavailable ? 'Dati insufficienti' : report.gapLocked ? 'Percorso incompleto' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
     const row = element('tr', '');
-    const metrics = report.analysisOnly ? ['—', '—', '—'] : [[report.executions.signals, report.executions.entries, s.count].join(' · '),
+    const metrics = report.analysisOnly || report.unavailable ? ['—', '—', '—'] : [[report.executions.signals, report.executions.entries, s.count].join(' · '),
       number(s.profit) + ' / ' + number(s.maxDrawdownPercent) + '%', number(s.expectancy) + ' / ' + number(s.profitFactor)];
     for (const value of [resultLabel(report), ...metrics, availability]) {
       row.append(element('td', value));
@@ -123,7 +131,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   for (const [name, value] of Object.entries(DEFAULT_COSTS)) inputs[name].value = value;
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
-  const quickButtons = ['sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout'].map($);
+  const quickButtons = ['sim-quick-global', 'sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout'].map($);
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
   const brokerCaches = new Map();
   let completedHistory = null, historyCache, cacheVolatile = false, pausedAcquisition = null, currentAcquisition = null;
@@ -154,7 +162,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       const fusion = fullFusion || inputs.variant.value.startsWith(QUICK_FUSION.variant);
       const momentum = momentumLabs.includes(inputs.lab.value);
       const originalRisk = inputs.lab.value === ORIGINAL_RISK_LAB;
-      const strategy = fullFusion || momentum || originalRisk ? selection('lab') : selection('variant');
+      const global = inputs.lab.value === GLOBAL_AUDIT_LAB;
+      const strategy = fullFusion || momentum || originalRisk || global ? selection('lab') : selection('variant');
+      if (global) summaryLine(globalAuditVariants.length +
+        ' scenari operativi · capitale e costi comuni · riuso dello storico · confronto descrittivo.', target);
       if (originalRisk) {
         summaryLine('Core Momentum Original · profili 1/2/3% × tetti di margine 30/50/70%. La configurazione scelta è il riferimento.', target);
         if (inputs.validation.value) summaryLine('Fuori campione dal ' + day(inputs.evaluationStart.value) +
@@ -273,7 +284,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-cancel').hidden = true;
   }
   function selectedReport() {
-    return mode === 'backtest' ? reports[chosen] : replay?.report({ lightweight: true });
+    return mode === 'backtest' ? segmentReports(reports, validationResult)[chosen] : replay?.report({ lightweight: true });
   }
   function renderEntryAnalysis(report) {
     const target = $('sim-entry-analysis');
@@ -320,6 +331,13 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       drawEquity($('sim-equity'), []);
       return;
     }
+    if (report.unavailable) {
+      stats.replaceChildren(element('p', report.unavailable));
+      ledger.replaceChildren();
+      $('sim-groups').replaceChildren();
+      drawEquity($('sim-equity'), []);
+      return;
+    }
     if (report.analysisOnly) {
       stats.replaceChildren(element('p', STUDY_GATE));
       const context = element('div', '');
@@ -345,8 +363,18 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       ['Serie max vincite / perdite', s.maxWins + ' / ' + s.maxLosses], ['Posizioni aperte a fine periodo', s.openPositions]
     ];
     stats.replaceChildren(...values.map(([label, value]) => element('div', label + ' · ' + value)));
-    if (report.segment === 'development') stats.prepend(element('p', 'Campione di sviluppo · ' +
-      dateValue(report.start) + ' → ' + dateValue(report.end)));
+    if (report.segment) stats.prepend(element('p', (report.segment === 'development' ? 'Sviluppo' : 'Fuori campione') +
+      ' · ' + dateValue(report.start) + ' → ' + dateValue(report.end) +
+      (report.equity ? '' : ' · curva giornaliera')));
+    if (report.quantitativeAudit) {
+      const audit = element('details', '');
+      audit.append(element('summary', 'Audit quantitativo · suddivisione per regime al segnale'));
+      for (const row of report.quantitativeAudit.filter(item => item.dimension === 'regime al segnale')) {
+        audit.append(element('p', row.bucket + ' · n ' + row.count + ' · netto ' + number(row.net) +
+          ' · expectancy ' + number(row.expectancy) + ' · MFE/MAE ' + number(row.meanMFE_R) + '/' + number(row.meanMAE_R) + ' R'));
+      }
+      stats.append(audit);
+    }
     if (Object.keys(report.regimePairs ?? {}).length) {
       const regimes = element('details', '');
       regimes.append(element('summary', 'Regimi osservati in guida e trigger'),
@@ -484,9 +512,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       row.append(more);
       return row;
     }));
-    drawEquity($('sim-equity'), report.equity);
+    drawEquity($('sim-equity'), reportCurve(report));
   }
-  new ResizeObserver(() => drawEquity($('sim-equity'), selectedReport()?.equity ?? [])).observe($('sim-equity'));
+  new ResizeObserver(() => drawEquity($('sim-equity'), reportCurve(selectedReport()))).observe($('sim-equity'));
   function updateReplay(force = false) {
     const view = replay?.view() ?? { bars: [], marks: [], position: null, progress: 0, total: 0 };
     chart.render({ key: chartKey, frame: config?.frame, bars: view.bars, marks: view.marks, position: view.position,
@@ -528,29 +556,30 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     void run({ ...pausedAcquisition, reuse: true });
   };
   $('sim-result-select').onchange = event => { chosen = Number(event.target.value); showReport(selectedReport()); };
+  const exportReports = () => mode === 'backtest' ? segmentReports(reports, validationResult) : replay ? [replay.report()] : [];
   $('sim-export').onclick = () => {
-    const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
+    const items = exportReports();
     if (!items.length) return;
     download('trading-brain-operazioni.csv', resultsCsv(items));
   };
   $('sim-export-daily').onclick = () => {
-    const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
+    const items = exportReports();
     if (!items.length) return;
     download('trading-brain-giornaliero.csv', dailyCsv(items));
   };
   $('sim-export-summary').onclick = () => {
-    const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
+    const items = exportReports();
     if (items.length) download('trading-brain-riepilogo.csv', summaryCsv(items));
   };
   $('sim-export-funnel').onclick = () => {
-    const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
+    const items = exportReports();
     if (items.length) download('trading-brain-funnel.csv', funnelCsv(items));
   };
   const auditReports = () => validationResult?.runs.flatMap(run => run.windows) ?? [];
   $('sim-export-zip').onclick = () => {
     if (!completedHistory || mode !== 'backtest' || !reports.length) return;
     try {
-      saveFile('trading-brain-risultati.zip', createBacktestZip(reports, completedHistory, auditReports(), validationResult));
+      saveFile('trading-brain-risultati.zip', createBacktestZip(reports, completedHistory, [], validationResult));
     } catch (error) {
       status('Esportazione ZIP non riuscita · ' + error.message);
     }
@@ -626,6 +655,31 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   $('sim-quick-original-risk').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_RISK);
   $('sim-quick-original-holdout').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_HOLDOUT);
 
+  $('sim-quick-global').onclick = () => {
+    if (mode !== 'backtest' || running || worker) return;
+    const previous = completedHistory;
+    const preset = { ...QUICK_GLOBAL_AUDIT };
+    if (previous?.dataset.instrument.id === preset.instrument && previous.bounds.frames[0] === preset.frame) {
+      preset.start = dateValue(previous.bounds.start);
+      preset.end = dateValue(previous.bounds.end - 1);
+      preset.validation = previous.validation ? previous.validation.outOfSampleOnly ? 'holdout' : 'walk' : '';
+      if (previous.validation) {
+        preset.evaluationStart = dateValue(previous.validation.evaluationStart);
+        preset.testDays = previous.validation.testDays;
+      }
+    }
+    if (inputs.csv.files[0] && (inputs.source.value === 'csv' || previous?.source === 'csv')) preset.source = 'csv';
+    else if (previous?.source === 'ctrader' && broker?.account()) preset.source = 'ctrader';
+    applyMomentumPreset(preset);
+    inputs.reuseHistory.checked = true;
+    inputs.compare.checked = inputs.simRequireCalendar.checked = false;
+    inputs.fusionMode.value = 'structure';
+    inputs.simAdaptive.value = '';
+    fusionSetups.load();
+    refreshPreflight();
+    form.requestSubmit();
+  };
+
   function renderValidation(result) {
     const box = $('sim-validation-results');
     box.replaceChildren();
@@ -635,7 +689,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     section.open = true;
     section.append(element('summary', 'Fuori campione · ' + result.windows.length + ' finestre'),
       element('p', 'Regole fisse e capitale azzerato al valore iniziale a ogni finestra. ' +
-        'Bootstrap circolare di ' + test.blockDays + ' giorni, confronto con Baseline, correzione di Holm.'));
+        (test.descriptiveOnly ? 'Confronto retrospettivo descrittivo. Nessuna inferenza statistica su questi risultati.' :
+          'Bootstrap circolare di ' + test.blockDays + ' giorni, confronto con Baseline, correzione di Holm.')));
     const labelFor = id => {
       const row = result.runs.find(run => run.variant === id);
       return row ? title[row.strategy] + (row.label ? ' · ' + row.label : '') : title[id];
@@ -645,12 +700,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       item.append(element('summary', labelFor(row.variant) + ' · ' + row.days + ' giorni / ' + row.trades + ' operazioni'),
         element('p', row.estimate ? 'Differenza media al giorno ' + percent(row.estimate.mean) +
           ' · IC nominale 95% ' + row.estimate.interval.map(percent).join(' → ') +
-          ' · p Holm ' + number(row.holmP, 4) : row.analysisOnly ? STUDY_GATE : row.complete ? 'Campione insufficiente per inferenza.' :
+          ' · p Holm ' + number(row.holmP, 4) : row.analysisOnly ? STUDY_GATE : test.descriptiveOnly ? 'Stima inferenziale omessa.' : row.complete ? 'Campione insufficiente per inferenza.' :
           'Confronto incompleto per copertura o lacune.'));
       const candidate = result.runs.find(run => run.variant === row.variant);
-      const baseline = result.runs.find(run => run.variant === test.reference);
+      const baseline = result.runs.find(run => run.variant === (row.reference ?? test.reference));
       candidate.windows.forEach((value, i) => item.append(element('div', dateValue(result.windows[i].start) + ' → ' +
-        dateValue(result.windows[i].end - 1) + (value.analysisOnly ? ' · osservazioni ' + value.processed :
+        dateValue(result.windows[i].end - 1) + (value.unavailable || baseline.windows[i].unavailable ? ' · dati insufficienti' : value.analysisOnly ? ' · osservazioni ' + value.processed :
           ' · rendimento ' + number(value.stats.returnPercent) + '% · Core Momentum ' +
           number(baseline.windows[i].stats.returnPercent) + '%'))));
       section.append(item);
@@ -672,10 +727,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   }
 
   function renderComparison() {
-    $('sim-comparison').replaceChildren(comparisonTable(reports));
+    const all = segmentReports(reports, validationResult);
+    $('sim-comparison').replaceChildren(comparisonTable(all));
     const select = $('sim-result-select');
     select.replaceChildren();
-    options(select, reports.map((result, i) => [i, resultLabel(result)]));
+    options(select, all.map((result, i) => [i, resultLabel(result)]));
     renderValidation(validationResult);
     select.value = String(chosen);
     showReport(selectedReport());
@@ -696,11 +752,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const lab = mode === 'backtest' && !historicalStudy ? inputs.lab.value : '';
     const capitalComparison = !lab && mode === 'backtest' && advanced && $('sim-capital-compare').checked;
     const originalRisk = lab === ORIGINAL_RISK_LAB;
-    const variants = originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
+    const global = lab === GLOBAL_AUDIT_LAB;
+    const variants = global ? globalAuditVariants : originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
     let costs, risk, capital, research, filters, validation, opening, fusion;
     try {
-      if ((originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
+      if ((global || originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
       if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
@@ -726,7 +783,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       filters = baselineFilters({ minStopATR: Number(inputs.minStopATR.value), maxStopATR: Number(inputs.maxStopATR.value),
         maxSpreadStop: Number(inputs.maxSpreadPercent.value) / 100, latencyMinutes: Number(inputs.latencyMinutes.value) });
       if (mode === 'backtest' && inputs.validation.value) {
-        if (capitalComparison || lab && !originalRisk && !auditLabs.includes(lab) && !momentumLabs.includes(lab)) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
+        if (capitalComparison || lab && !global && !originalRisk && !auditLabs.includes(lab) && !momentumLabs.includes(lab)) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
         validation = { evaluationStart: Date.parse(inputs.evaluationStart.value + 'T00:00Z'),
           testDays: Number(inputs.testDays.value), excludeEntireReviewedSample: originalRisk, excludeFusionSample: auditLabs.includes(lab) || momentumLabs.includes(lab), outOfSampleOnly: inputs.validation.value === 'holdout' };
         validationWindows({ start: from, end, ...validation });
@@ -748,6 +805,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     stopTask();
     const current = generation, { instrument, options, source, account, macroFile, file, reuse } = task;
     const { start: from, end, fusion } = options;
+    const previous = completedHistory;
+    const sameHistory = options.lab === GLOBAL_AUDIT_LAB && previous?.source === source &&
+      previous.account === account && previous.file === file && previous.dataset.instrument.id === instrument.id &&
+      previous.bounds.start === from && previous.bounds.end === end && previous.bounds.frames[0] === options.frame;
     config = { instrument, frame: options.frame };
     pausedAcquisition = null;
     currentAcquisition = source !== 'csv' ? task : null;
@@ -775,7 +836,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
       const framesNeeded = simulationFrames(options);
       let dataset;
-      if (source === 'csv') {
+      const reusable = sameHistory && previous.dataset;
+      const plan = reusable && prepareHistoricalContext(reusable, options);
+      if (reusable && (source === 'csv' || !historicalContextError(plan, reusable, options))) {
+        dataset = reusable;
+        $('sim-acquisition-label').textContent = 'Storico già acquisito riutilizzato';
+      } else if (source === 'csv') {
         if (!file || file.size > 12_000_000) throw new Error('Scegli un CSV fino a 12 MB');
         const content = await file.text();
         const brokerHistory = instrument.brokerOnly || historyUsesBroker(content);
@@ -833,7 +899,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
             if (data.error) { status(data.error); return; }
             reports = data.results;
             validationResult = data.validation ?? null;
-            completedHistory = { dataset, bounds: { start: from, end, frames: framesNeeded } };
+            completedHistory = { dataset, bounds: { start: from, end, frames: framesNeeded },
+              source, account, file, validation: options.validation };
             $('sim-export-history').hidden = $('sim-export-zip').hidden = false;
             $('sim-output').hidden = false;
             const warnings = [...new Set(reports.flatMap(report => report.warnings))];

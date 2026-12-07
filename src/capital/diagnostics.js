@@ -1,5 +1,4 @@
 import { dayKey } from './daily.js';
-import { atr } from '../indicators.js';
 import { measureMomentum } from '../intelligence/momentum.js';
 import { measureVolatility } from '../intelligence/volatility.js';
 import { classifyRegime } from '../intelligence/regime.js';
@@ -14,8 +13,11 @@ export function signalDiagnostics(signal, position, regime) {
 
 export function recordEntry(snapshot, bar, instrument, frame, history) {
   const known = history.filter(row => (row.availableAt ?? row.end + GRACE) <= bar.t).slice(-300);
-  snapshot.signal.entryATR = atr(known).at(-1) ?? null;
-  snapshot.entryRegime = classifyRegime(measureMomentum(known), measureVolatility(known)).regime;
+  const volatility = measureVolatility(known);
+  snapshot.signal.entryATR = volatility.atr;
+  snapshot.signal.entryNATR = volatility.natr;
+  snapshot.signal.entryVolatilityPercentile = volatility.percentile;
+  snapshot.entryRegime = classifyRegime(measureMomentum(known), volatility).regime;
   snapshot.entrySession = measureSessions([], instrument, frame, bar.t).named.filter(session => session.active)
     .map(session => session.id).join('+') || 'fuori finestre';
 }
@@ -39,6 +41,7 @@ export function trackExcursion(snapshot, position, bar, closed = false) {
 export function tradeDiagnostics(snapshot, trade) {
   const distance = Math.abs(trade.entryRaw - trade.initialStop);
   return { ...snapshot.signal, entrySession: snapshot.entrySession, entryRegime: snapshot.entryRegime,
+    initialStopDistance: distance, initialStopATR: snapshot.signal.entryATR > 0 ? distance / snapshot.signal.entryATR : null,
     mfeCandleAt: snapshot.excursion?.favorableCandleAt ?? null,
     mfe: snapshot.excursion?.favorable ?? null, mae: snapshot.excursion?.adverse ?? null,
     mfeR: distance > 0 ? (snapshot.excursion?.favorable ?? 0) / distance : null,
@@ -48,12 +51,12 @@ export function tradeDiagnostics(snapshot, trade) {
 
 export function dailyEquity(points, initial) {
   const close = new Map();
-  for (const point of points.slice(1)) close.set(dayKey(point.at), point.capital);
+  for (const point of points.slice(1)) close.set(dayKey(point.at), point);
   let balance = initial;
-  return [...close].map(([day, equity]) => {
-    const net = equity - balance;
+  return [...close].map(([day, { capital: equity, at: closingAt }]) => {
+    const openingEquity = balance, net = equity - openingEquity;
     balance = equity;
-    return { day, net };
+    return { day, net, openingEquity, closingEquity: equity, closingAt };
   });
 }
 

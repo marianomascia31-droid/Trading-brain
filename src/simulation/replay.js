@@ -1,7 +1,8 @@
+import { quantitativeTradeAudit } from './quantitative-audit.js';
 import { createMomentumAudit } from '../momentum/audit.js';
 import { evaluateMomentum, isMomentum, requiresMomentumGuide, momentumFillIssue, momentumProfitPlan, momentumScheduledExit, momentumSpread } from '../momentum/variants.js';
 import { managementPlan } from './management.js';
-import { historicalContextError, ingestHistorical, prepareHistoricalContext } from './historical-context.js';
+import { historicalContextError, ingestHistorical, prepareHistoricalContext, requiresHistoricalContext } from './historical-context.js';
 import { contextAvailability } from '../multi-timeframe/availability.js';
 import { enabledFusionSetups } from '../institutional/setups.js';
 import { createFusion, evaluateFusion, mergeFusion, observeFusion, FUSION } from '../institutional/decision.js';
@@ -9,13 +10,13 @@ import { importedCalendarAt } from '../institutional/inputs.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
 import { CHART_LIMIT } from '../chart-viewport.js';
-import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, ORIGINAL_RISK_LAB, strategyExclusion } from './lab.js';
+import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, GLOBAL_AUDIT_LAB, ORIGINAL_RISK_LAB, strategyExclusion } from './lab.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
 import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
 import { frames, GRACE, hasGap, inspectBars, MINUTE } from '../market.js';
 import { baselineFilters, baselineQualityGate, isBaseline, stopReferenceATR, weekendCutoff, weekendEntryAllowed } from './baseline-variants.js';
-import { compareOutOfSample, expandingSelection, validationWindows, withoutReviewedSample } from './validation.js';
+import { compareOutOfSample, expandingSelection, overlapsAuditArchive, validationWindows, withoutReviewedSample } from './validation.js';
 import { dailyEquity, outcomeDiagnostics, recordEntry, signalDiagnostics, trackExcursion, tradeDiagnostics } from '../capital/diagnostics.js';
 import { marketContext } from '../intelligence/context.js';
 import { multiTimeframeContext } from '../multi-timeframe/analysis.js';
@@ -429,6 +430,12 @@ export function createSimulation(dataset, options) {
       executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
       ...(!lightweight && history ? { history } : {}),
       ...(!lightweight && coreAudit ? { momentumAudit: coreAudit.report(closed) } : {}),
+      ...(!lightweight && (coreAudit || options.lab === GLOBAL_AUDIT_LAB) ? { quantitativeAudit: quantitativeTradeAudit(closed) } : {}),
+      ...(!lightweight ? { executionAssumptions: capital ? {
+        initial: capital.initial, mode: capital.mode, riskPercent: capital.profiles[capital.profile],
+        compound: capital.compound, cashRisk: capital.cashRisk, fixedLots: capital.fixedLots,
+        marginLimitPercent: capital.marginLimitPercent, daily: capital.daily, broker: capital.brokers[instrument.id]
+      } : { ...costs } } : {}),
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),
       scenarioKey: options.scenarioKey, segment: options.segment, regimePairs: { ...regimes }, ...(!lightweight ? { entryCancellations: [...entryCancellations] } : {}),
       management: momentum ? variant === 'momentum-pro' ? 'pro' : options.momentumPartials ? 'partials' : 'original' :
@@ -454,7 +461,8 @@ export function createSimulation(dataset, options) {
 
 export function runValidation(dataset, options, onProgress) {
   const originalRisk = options.lab === ORIGINAL_RISK_LAB;
-  const fixedLab = originalRisk || auditLabs.includes(options.lab) || momentumLabs.includes(options.lab);
+  const global = options.lab === GLOBAL_AUDIT_LAB;
+  const fixedLab = global || originalRisk || auditLabs.includes(options.lab) || momentumLabs.includes(options.lab);
   if (options.lab && !fixedLab || options.capitalComparison) {
     throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
   }
@@ -472,8 +480,9 @@ export function runValidation(dataset, options, onProgress) {
   for (const window of windows) {
     const reports = runComparison(dataset, { ...base, ...window, end: window.end - 1, variants, segment: 'out-of-sample' }, onProgress);
     reports.forEach((item, index) => {
-      const { equity, trades, ...statistics } = item;
-      runs[index].windows.push(statistics);
+      // The time-series chart is redundant here. Keep closed trades and the daily equity already computed.
+      const { equity, ...report } = item;
+      runs[index].windows.push(report);
     });
   }
   const reference = options.lab === 'fusion-thresholds' ? 'baseline@80' : 'baseline';
@@ -481,8 +490,9 @@ export function runValidation(dataset, options, onProgress) {
     const suffix = run.variant.slice(run.strategy.length);
     return run.strategy !== 'baseline' && !suffix.startsWith('@rr-') ? 'baseline' + suffix : 'baseline';
   }) : undefined;
-  return { training, windows, runs, comparison: compareOutOfSample(runs, reference, matchedReference),
-    selection: options.validation.outOfSampleOnly || scenarios || variants.some(isMomentum) ? null : expandingSelection(training, runs, windows) };
+  const descriptiveOnly = global || overlapsAuditArchive(windows);
+  return { training, windows, runs, comparison: compareOutOfSample(runs, reference, matchedReference, { descriptiveOnly }),
+    selection: descriptiveOnly || options.validation.outOfSampleOnly || scenarios || variants.some(isMomentum) ? null : expandingSelection(training, runs, windows) };
 }
 
 function chartEquity(points) {
@@ -509,12 +519,11 @@ export function runComparison(dataset, options, onProgress) {
     })) : options.variants.map(variant => ({ variant })));
   const acquisition = { ...options, variants: variants.map(run => run.variant) };
   const historicalPlan = options.historical ? prepareHistoricalContext(dataset, acquisition) : null;
-  if (historicalPlan) {
-    const error = historicalContextError(historicalPlan, dataset, acquisition);
-    if (error) throw new RangeError(error);
-  }
+  const global = options.lab === GLOBAL_AUDIT_LAB;
+  const coverageError = historicalPlan ? historicalContextError(historicalPlan, dataset, acquisition) : null;
+  if (coverageError && !global) throw new RangeError(coverageError);
   const captured = new Set();
-  const compactCharts = momentumLabs.includes(options.lab) || options.lab === ORIGINAL_RISK_LAB;
+  const compactCharts = global || momentumLabs.includes(options.lab) || options.lab === ORIGINAL_RISK_LAB;
   const momentumContextCache = compactCharts ? new Map() : undefined;
   return variants.map((run, index) => {
     const variant = run.variant;
@@ -522,13 +531,19 @@ export function runComparison(dataset, options, onProgress) {
     const frames = simulationFrames({ profile: 'scalping', ...settings, variants: [variant] }).join('|');
     const captureHistory = Boolean(settings.captureHistory && !captured.has(frames));
     if (captureHistory) captured.add(frames);
-    const replay = createSimulation(dataset, { ...settings, captureHistory, historicalPlan, momentumContextCache });
+    const replay = createSimulation(dataset, { ...settings, captureHistory, historicalPlan,
+      momentumContextCache: !global || isBaseline(variant) || isMomentum(variant) ? momentumContextCache : undefined });
     let count = 0;
     const progress = () => onProgress?.(run.scenarioKey ?? variant, count, index + 1, variants.length);
     while (replay.step()) if (++count % 250 === 0) progress();
     progress();
     const report = replay.report();
     if (compactCharts) report.equity = chartEquity(report.equity);
+    if (global && coverageError && requiresHistoricalContext(variant)) {
+      report.unavailable = coverageError;
+      report.coverageComplete = false;
+      report.warnings.push(coverageError);
+    }
     return report;
   });
 }

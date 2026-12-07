@@ -31,15 +31,16 @@ export function historicalWarmup(instrument, timeframe, start) {
   throw new RangeError('Calendario insufficiente per calcolare il warm-up ' + timeframe);
 }
 
-function contextRequired(options) {
-  return options.variants.some(variant => !isBaseline(variant) && (!isMomentum(variant) || requiresMomentumGuide(variant)) && variant !== 'opening-pulse' && variant !== 'structure-flow');
+export function requiresHistoricalContext(variant) {
+  return !isBaseline(variant) && (!isMomentum(variant) || requiresMomentumGuide(variant)) &&
+    variant !== 'opening-pulse' && variant !== 'structure-flow';
 }
 
 export function prepareHistoricalContext(dataset, options) {
   const { instrument } = dataset;
   const { frame, start, end, profile = 'scalping' } = options;
   const required = simulationFrames({ ...options, profile });
-  const mtf = contextRequired(options) && Boolean(simulationRoles(frame, profile));
+  const mtf = options.variants.some(requiresHistoricalContext) && Boolean(simulationRoles(frame, profile));
   const stats = {}, series = {};
   for (const target of required) {
     const input = (dataset.series[target] ?? []).filter(bar => confirmed(bar, end));
@@ -88,7 +89,7 @@ export function prepareHistoricalContext(dataset, options) {
 }
 
 export function historicalContextError(plan, dataset, options) {
-  if (!plan.mtf && options.variants.some(variant => !isBaseline(variant) && (!isMomentum(variant) || requiresMomentumGuide(variant)) && variant !== 'opening-pulse' && variant !== 'structure-flow')) {
+  if (!plan.mtf && options.variants.some(requiresHistoricalContext)) {
     return 'Contesto storico non disponibile: D1 non ha un timeframe guida superiore';
   }
   if (!plan.mtf || plan.ready) return null;

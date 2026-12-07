@@ -91,10 +91,12 @@ export function resultsCsv(report) {
     'entrySpreadTicks', 'exitSpreadTicks', 'entryRate', 'exitRate', 'gross', 'friction', 'fees', 'overnight', 'net', 'r', 'reason',
     'partials', 'strategyVersion', 'signalAt', 'signalCandleAt', 'signalReference', 'score', 'contributions', 'signalATR', 'entryATR',
     'entrySession', 'entryRegime', 'durationMinutes', 'mfe', 'mae', 'mfeR', 'maeR',
-    'setupId', 'target', 'finalTargetLabel', 'exitStop', 'marginUtilizationAtEntry', 'mfeCandleAt', 'management', 'scenarioKey', 'segment', 'managementEvents'];
+    'setupId', 'target', 'finalTargetLabel', 'exitStop', 'marginUtilizationAtEntry', 'mfeCandleAt', 'management', 'scenarioKey', 'segment', 'managementEvents', 'fromUtc', 'toUtc', 'entryNATR', 'entryVolatilityPercentile', 'initialStopDistance', 'initialStopATR'];
   const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
-  return [columns.join(','), ...report.flatMap(({ variant, capitalProfile, labLabel, currency, scenarioKey, segment, trades }) => trades.map(trade => {
-    const row = { variant, capitalProfile, labScenario: labLabel, scenarioKey, segment, currency: currency ?? 'USD', ...trade,
+  return [columns.join(','), ...report.flatMap(({ variant, capitalProfile, labLabel, currency, scenarioKey, segment, start, end, trades = [] }) => trades.map(trade => {
+    const row = { variant, capitalProfile, labScenario: labLabel, scenarioKey, segment,
+      fromUtc: Number.isFinite(start) ? new Date(start).toISOString() : null,
+      toUtc: Number.isFinite(end) ? new Date(end).toISOString() : null, currency: currency ?? 'USD', ...trade,
       entrySpreadTicks: trade.spec?.spreadTicks, entryRate: trade.spec?.quoteToEur,
       contributions: trade.contributions ? JSON.stringify(trade.contributions) : null,
       managementEvents: trade.managementEvents?.length ? JSON.stringify(trade.managementEvents) : null,
