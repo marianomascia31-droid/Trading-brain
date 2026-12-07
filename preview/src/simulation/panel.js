@@ -1,3 +1,5 @@
+import { memoryHistoryCache } from './history-cache.js';
+import { LIMIT_LABELS } from './request-queue.js';
 import { acquireSimulationHistory } from './acquire.js';
 import { historicalContextError, prepareHistoricalContext } from './historical-context.js';
 import { createBacktestZip, dailyCsv, summaryCsv } from './exports.js';
@@ -98,7 +100,7 @@ function comparisonTable(results) {
   return table;
 }
 
-export function createSimulationPanel(panel, { adapter, hasKey }) {
+export function createSimulationPanel(panel, { adapter, hasKey, openHistory }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
   const capitalFields = createCapitalFields($('sim-capital-fields'));
@@ -121,7 +123,8 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
-  let loadedHistory = null, completedHistory = null;
+  let completedHistory = null, historyCache, cacheVolatile = false, pausedAcquisition = null, currentAcquisition = null;
+  let quotaTimer = null;
   let controller = null, generation = 0, lastReportAt = 0, chartKey = '', config = null;
   const standardCosts = () => simulationCosts(Object.fromEntries(Object.keys(DEFAULT_COSTS).map(key =>
     [key, inputs[key].value === '' ? NaN : Number(inputs[key].value)])));
@@ -198,11 +201,53 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     $('sim-play').disabled = !replay;
     $('sim-pause').disabled = true;
   }
+  function clearCountdown() {
+    clearInterval(quotaTimer);
+    quotaTimer = null;
+    $('sim-acquisition-wait').textContent = '';
+  }
+  function acquisitionProgress(frame, _page, _detail, event) {
+    clearCountdown();
+    $('sim-acquisition').hidden = false;
+    const bar = $('sim-acquisition-progress');
+    const label = $('sim-acquisition-label');
+    const messages = $('sim-acquisition-diagnostics');
+    if (event.phase === 'coverage' || event.phase === 'frame-complete' || event.phase === 'aggregate') {
+      bar.value = 100 * (event.completed + (event.phase === 'coverage' ? event.fraction : 0)) / event.total;
+      label.textContent = frame + ' · ' + event.bars + ' candele' +
+        (event.phase === 'aggregate' ? ' aggregate localmente' : event.cached ? ' dalla cache' : '');
+    } else if (event.phase === 'request') {
+      label.textContent = frame + ' · richiesta storica in corso';
+    } else if (event.phase === 'error') {
+      messages.textContent = frame + ' · ' + event.detail;
+    } else if (event.phase === 'waiting') {
+      const description = LIMIT_LABELS[event.limit] ?? 'Connessione o servizio temporaneamente non disponibile';
+      const text = event.detail && event.detail !== description ? ' · ' + event.detail : '';
+      messages.textContent = frame + ' · ' + description + text;
+      const countdown = () => {
+        const seconds = Math.max(0, Math.ceil((event.retryAt - Date.now()) / 1000));
+        const minutes = Math.floor(seconds / 60), remainder = String(seconds % 60).padStart(2, '0');
+        $('sim-acquisition-wait').textContent = 'Ripresa automatica tra ' + minutes + ':' + remainder;
+      };
+      countdown();
+      quotaTimer = setInterval(countdown, 1000);
+    }
+  }
+  async function getHistoryCache() {
+    if (!historyCache) historyCache = Promise.resolve().then(() => openHistory()).catch(() => {
+      cacheVolatile = true;
+      return memoryHistoryCache();
+    });
+    return historyCache;
+  }
   function stopTask() {
     generation++;
     controller?.abort();
     worker?.terminate();
     controller = worker = null;
+    running = false;
+    currentAcquisition = null;
+    clearCountdown();
     $('sim-start').disabled = false;
     $('sim-quick-fusion').disabled = false;
     $('sim-cancel').hidden = true;
@@ -413,7 +458,16 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
   $('sim-next').onclick = () => { pause(); if (replay) { replay.step(); updateReplay(true); } };
   $('sim-reset').onclick = () => { pause(); if (replay) { replay.reset(); updateReplay(true); } };
   $('replay-speed').onchange = () => { if (timer !== null) { pause(); play(); } };
-  $('sim-cancel').onclick = () => { stopTask(); status('Elaborazione annullata'); };
+  $('sim-cancel').onclick = () => {
+    pausedAcquisition = currentAcquisition;
+    stopTask();
+    $('sim-resume').hidden = !pausedAcquisition;
+    status(pausedAcquisition ? 'Acquisizione sospesa · le pagine completate sono conservate' : 'Elaborazione annullata');
+  };
+  $('sim-resume').onclick = () => {
+    if (pausedAcquisition?.mode !== mode || running || worker) return;
+    void run({ ...pausedAcquisition, reuse: true });
+  };
   $('sim-result-select').onchange = event => { chosen = Number(event.target.value); showReport(selectedReport()); };
   $('sim-export').onclick = () => {
     const items = mode === 'backtest' ? reports : replay ? [replay.report()] : [];
@@ -591,12 +645,24 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       status(error.message);
       return;
     }
-    stopTask();
-    const current = generation;
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
       historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion };
+    void run({ instrument, options, mode, source: inputs.source.value, macroFile: inputs.simCalendar.files[0],
+      file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked });
+  };
+
+  async function run(task) {
+    stopTask();
+    const current = generation, { instrument, options, source, macroFile, file, reuse } = task;
+    const { start: from, end, fusion } = options;
     config = { instrument, frame: options.frame };
-    const source = inputs.source.value;
+    pausedAcquisition = null;
+    currentAcquisition = source === 'twelve' ? task : null;
+    $('sim-resume').hidden = true;
+    $('sim-acquisition').hidden = source !== 'twelve';
+    $('sim-acquisition-progress').value = 0;
+    $('sim-acquisition-label').textContent = 'Verifica della cache OHLC';
+    $('sim-acquisition-diagnostics').textContent = '';
     running = true;
     completedHistory = null;
     replay = null;
@@ -606,33 +672,32 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     pause();
     $('sim-start').disabled = true;
     $('sim-quick-fusion').disabled = true;
+    $('sim-cancel').textContent = source === 'twelve' ? 'Annulla acquisizione' : 'Annulla elaborazione';
     $('sim-cancel').hidden = false;
     $('sim-output').hidden = true;
     controller = new AbortController();
+    const { signal } = controller;
     try {
-      const macroFile = inputs.simCalendar.files[0];
       if (macroFile?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
       const framesNeeded = simulationFrames(options);
-      const acquisition = JSON.stringify([instrument.id, from, end]);
       let dataset;
       if (source === 'csv') {
-        const file = inputs.csv.files[0];
         if (!file || file.size > 12_000_000) throw new Error('Scegli un CSV fino a 12 MB');
         dataset = importCsv(await file.text(), instrument, options.frame);
       } else {
-        const cached = inputs.reuseHistory.checked && loadedHistory?.key === acquisition ? loadedHistory.dataset : null;
-        dataset = await acquireSimulationHistory(adapter, instrument, options, { cached, signal: controller.signal,
-          onProgress: (frame, page, detail) => status('Twelve Data · ' + frame + ' · ' + (detail ?? 'pagina ' + page)) });
-        if (current === generation) {
-          const updated = Object.keys(dataset.acquisition);
-          const retained = dataset.exclusions.concat((cached?.exclusions ?? []).filter(item => !updated.includes(item.frame)));
-          const warnings = dataset.warnings.concat((cached?.warnings ?? []).filter(item => !updated.some(frame => item.startsWith(frame + ':'))));
-          loadedHistory = { key: acquisition, dataset: { ...dataset, warnings, exclusions: retained,
-            series: { ...cached?.series, ...dataset.series }, acquisition: { ...cached?.acquisition, ...dataset.acquisition } } };
-        }
+        const cache = await getHistoryCache();
+        if (cacheVolatile) $('sim-acquisition-diagnostics').textContent = 'IndexedDB non disponibile · cache valida in questa pagina';
+        const authorized = { read: request => {
+          if (!hasKey()) throw new Error('Configura la chiave Twelve Data nella vista Mercato live');
+          return adapter.read(request);
+        } };
+        dataset = await acquireSimulationHistory(authorized, instrument, options, { cache, reuse, signal,
+          onProgress: (...items) => { if (current === generation) acquisitionProgress(...items); } });
       }
       if (current !== generation) return;
+      currentAcquisition = null;
+      clearCountdown();
       if (!dataset.series[options.frame]?.some(bar => bar.end >= from && bar.end < end)) {
         throw new Error('Nessuna candela idonea del timeframe nel periodo' +
           (dataset.warnings.length ? ' · ' + dataset.warnings.join(' · ') : ''));
@@ -648,6 +713,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         $('sim-play').disabled = false;
         updateReplay(true);
       } else {
+        $('sim-cancel').textContent = 'Annulla elaborazione';
         status('Controllo preliminare della copertura causale · ' + framesNeeded.join(', '));
         worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
         worker.onerror = () => { stopTask(); status('Errore di avvio del backtester'); };
@@ -672,7 +738,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
     } catch (error) {
       if (current === generation) status(error.message);
     } finally {
-      running = false;
+      if (current === generation) running = false;
       if (!worker && current === generation) {
         $('sim-start').disabled = false;
         $('sim-quick-fusion').disabled = false;
@@ -680,10 +746,11 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
         controller = null;
       }
     }
-  };
+  }
   return {
     select(next) {
       if (mode !== next) {
+        if (currentAcquisition) pausedAcquisition = currentAcquisition;
         pause();
         stopTask();
       }
@@ -691,6 +758,7 @@ export function createSimulationPanel(panel, { adapter, hasKey }) {
       if (next === 'live') return;
       if (mode !== next) $('sim-output').hidden = true;
       mode = next;
+      $('sim-resume').hidden = pausedAcquisition?.mode !== mode;
       $('sim-replay').hidden = mode !== 'replay';
       $('sim-comparison').hidden = mode !== 'backtest';
       $('sim-result-select').hidden = mode !== 'backtest';

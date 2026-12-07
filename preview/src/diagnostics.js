@@ -2,7 +2,7 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.10.3';
+export const APP_VERSION = '3.10.4';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
@@ -15,7 +15,8 @@ function connection({ hasKey, online, pending, selected, monitor, budget, now, f
   if (!hasKey) return 'Chiave da inserire';
   if (!online) return 'Offline · dati dalla cache';
   if (pending) return 'Richiesta in corso';
-  if (budget.blockedUntil > now) return 'Quota Twelve Data in pausa fino a ' + date(budget.blockedUntil);
+  if (budget.blockedUntil > now) return (budget.providerLimit === 'provider-day' ? 'Quota giornaliera di Twelve Data' : 'Limite richieste di Twelve Data') +
+    ' · ripresa alle ' + date(budget.blockedUntil);
   const entry = monitor?.series[selected];
   if (failure || entry?.error && !entry.lastResponse) return failure ?? entry.error.message;
   return entry?.lastResponse ? 'Risposta Twelve Data ricevuta alle ' + date(entry.lastResponse.at) : 'In attesa di risposta';
@@ -53,6 +54,8 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
   add('Budget residuo', Math.max(0, budget.perMinute - budget.usedMinute) + ' al minuto · ' +
     Math.max(0, budget.perDay - budget.usedDay) + ' in 24 ore, di cui ' +
     Math.max(0, budget.perDay - budget.reserve - budget.usedDay) + ' per l’analisi');
+  if (budget.minuteRenewAt || budget.dayRenewAt) add('Rinnovo budget app', 'Minuto ' + date(budget.minuteRenewAt) +
+    ' · 24 ore ' + date(budget.dayRenewAt));
   const list = text('ul', '');
   for (const frame of FRAME_ORDER) {
     const info = monitor && dataStatus(monitor, frame, now);

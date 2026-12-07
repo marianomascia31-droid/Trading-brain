@@ -4,9 +4,15 @@ import { frames, hasGap, classifyFeedBars, seriesKey } from './market.js';
 const MAX_BARS = 5000;
 const errorOf = (kind, message, fields) => Object.assign(new Error(message), { kind, ...fields });
 const pageResult = result => Array.isArray(result) ? { bars: result, displayBars: result } : result;
+function providerLimit(description) {
+  const message = String(description ?? '');
+  if (/for (?:the |this |current )*minute|\bminute limit\b|attendi il prossimo minuto/i.test(message)) return 'provider-rate';
+  return /per day|for (?:the |this |current )*day|daily|\/day|\bday limit\b|giornal/i.test(message) ?
+    'provider-day' : 'provider-rate';
+}
 export function createTwelveDataAdapter(getKey, fetcher = globalThis.fetch) {
   return {
-    async read({ instrument, frame, limit, now, signal, before }) {
+    async read({ instrument, frame, limit, now, signal, before, from }) {
       const key = getKey();
       if (!key) throw new Error('Inserisci la chiave Twelve Data');
       const interval = frame === 'M1' ? '1min' : frames[frame].api;
@@ -16,6 +22,10 @@ export function createTwelveDataAdapter(getKey, fetcher = globalThis.fetch) {
       if (before != null) {
         const previous = new Date(before - 1000).toISOString();
         params.set('end_date', frame === 'D1' ? previous.slice(0, 10) : previous.slice(0, 19).replace('T', ' '));
+      }
+      if (from != null) {
+        const first = new Date(from).toISOString();
+        params.set('start_date', frame === 'D1' ? first.slice(0, 10) : first.slice(0, 19).replace('T', ' '));
       }
       if (instrument.market === 'etf') params.set('prepost', frame === 'M1' ? 'true' : 'false');
       let response, body;
@@ -28,18 +38,22 @@ export function createTwelveDataAdapter(getKey, fetcher = globalThis.fetch) {
       }
       const code = Number(body?.code) || response.status;
       const kind = response.ok ? 'api' : 'http';
-      const label = (response.ok ? 'API Twelve Data ' : 'HTTP ') + code + ' · ';
+      const httpStatus = response.status;
+      const label = (response.ok ? 'API Twelve Data ' + code :
+        'HTTP ' + httpStatus + (body?.code && code !== httpStatus ? ' · API Twelve Data ' + code : '')) + ' · ';
       if (code === 429 || response.status === 429) {
         const header = response.headers?.get('Retry-After');
         const delay = header == null ? NaN : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - now();
         throw errorOf(kind, label + 'limite richieste Twelve Data raggiunto', {
-          status: 429, retryAfterMs: Number.isFinite(delay) ? delay : undefined
+          status: 429, httpStatus, apiCode: body?.code ? code : null,
+          limit: providerLimit(body?.message),
+          retryAfterMs: Number.isFinite(delay) && delay > 0 ? delay : undefined
         });
       }
       if (!response.ok || body?.status === 'error') {
         const message = [401, 403, 404].includes(code) ?
           'Chiave, strumento o piano Twelve Data da verificare' : 'Twelve Data ha rifiutato la richiesta';
-        throw errorOf(kind, label + message, { status: code });
+        throw errorOf(kind, label + message, { status: code, httpStatus, apiCode: body?.code ? code : null });
       }
       if (body?.meta?.symbol !== instrument.id || body.meta.interval !== interval ||
           !Array.isArray(body.values) || !body.values.length) {

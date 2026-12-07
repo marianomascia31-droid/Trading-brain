@@ -9,7 +9,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.10.3</title>
+<title>Trading Brain V3.10.4</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -107,6 +107,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #sim-stats p{grid-column:1/-1;margin:0;color:var(--mu)}
 #sim-quick-fusion,#sim-export-zip{border-color:var(--cl);margin:8px 0}
 #sim-manual,#sim-preflight{min-width:0;margin:8px 0}
+#sim-acquisition progress{width:100%;accent-color:var(--cl)}
+#sim-acquisition{margin:8px 0}
 #sim-config-summary p{margin:6px 0;overflow-wrap:anywhere}
 #sim-comparison{overflow-x:auto;margin:8px 0}
 #sim-comparison table{border-collapse:collapse;font-size:13px;width:100%}
@@ -495,12 +497,19 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
         <label>Durata finestra walk-forward (giorni) <input name="testDays" type="number" value="30"></label>
       </div>
     </details>
-    <label id="sim-reuse-label"><span><input name="reuseHistory" type="checkbox" checked> Riusa lo storico acquisito in questa pagina</span></label>
+    <label id="sim-reuse-label"><span><input name="reuseHistory" type="checkbox" checked> Riusa lo storico salvato sul dispositivo</span></label>
     </details>
     <fieldset id="sim-preflight" tabindex="-1"><legend>Configurazione effettiva</legend><div id="sim-config-summary"></div></fieldset>
     <button id="sim-start">Prepara replay</button>
     <button id="sim-cancel" type="button" hidden>Annulla</button>
+    <button id="sim-resume" type="button" hidden>Riprendi acquisizione</button>
   </form>
+  <section id="sim-acquisition" aria-label="Acquisizione Twelve Data" hidden>
+    <label for="sim-acquisition-progress" id="sim-acquisition-label">Verifica della cache OHLC</label>
+    <progress id="sim-acquisition-progress" max="100" value="0"></progress>
+    <div id="sim-acquisition-wait" role="timer"></div>
+    <div id="sim-acquisition-diagnostics" role="status"></div>
+  </section>
   <div id="simulation-status" role="status"></div>
   <div id="sim-output" hidden>
     <div id="sim-replay">

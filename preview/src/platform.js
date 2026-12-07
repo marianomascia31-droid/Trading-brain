@@ -1,3 +1,4 @@
+import { openHistoryCache } from './simulation/history-cache.js';
 import { localAlertAdapter } from './live/alerts.js';
 import { openStore } from './storage.js';
 
@@ -11,6 +12,7 @@ export function createBrowserPlatform(scope, browser = globalThis) {
   const { database, key } = STORAGE_NAMES[scope];
   return {
     openState: () => openStore(browser.indexedDB, database),
+    openHistory: () => openHistoryCache(browser.indexedDB, database + '-history'),
     readKey() { try { return browser.localStorage.getItem(key) ?? ''; } catch { return ''; } },
     writeKey(value) {
       if (value) browser.localStorage.setItem(key, value);
