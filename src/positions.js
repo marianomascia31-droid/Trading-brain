@@ -8,7 +8,7 @@ export function fillEntry(position, bar) {
   position.target = plan?.target ?? bar.o + position.direction * 3 * position.atr;
   if (plan) {
     position.executionRR = rewardRisk(position.direction, bar.o, position.stop, position.target);
-    if (position.executionRR === null || position.executionRR < plan.minimumRR ||
+    if (position.executionRR === null || position.executionRR + (plan.rrTolerance ?? 0) < plan.minimumRR ||
         position.direction * (bar.o - plan.anchor) <= 0) {
       position.status = 'cancelled';
       position.cancelReason = 'Gap o rapporto rischio/rendimento non idoneo all’apertura teorica';

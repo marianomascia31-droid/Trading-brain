@@ -353,3 +353,7 @@ Con **Sviluppo e validazione fuori campione**, le stesse configurazioni prestabi
 ## V3.11 · cTrader Data Engine (ramo feature)
 
 Core Momentum resta la strategia iniziale. Il menu live permette di selezionare anche le strategie operative individualmente e conserva il decisore multi-strategia. Le regole esistenti restano identiche. Il provider cTrader è facoltativo e usa un gateway privato con OAuth demo in sola lettura. La configurazione e i controlli per una prima verifica reale sono descritti in [Connessione cTrader](broker/README.md).
+
+## V3.12 · Core Momentum Advanced
+
+Il ramo locale di revisione introduce cinque varianti sperimentali, un preset comparativo e l’audit della baseline. Regole, risultati sul campione di sviluppo e criteri fuori campione sono descritti nel [rapporto tecnico V3.12](docs/v3.12-core-momentum.md).

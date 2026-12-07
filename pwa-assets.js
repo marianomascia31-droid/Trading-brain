@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.11.0';
+const BUILD_VERSION = '3.12.0';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
@@ -46,6 +46,8 @@ const ASSETS = [
   './src/live/scheduler.js',
   './src/live/trade-ticket.js',
   './src/market.js',
+  './src/momentum/audit.js',
+  './src/momentum/variants.js',
   './src/multi-timeframe/aggregation.js',
   './src/multi-timeframe/analysis.js',
   './src/multi-timeframe/availability.js',

@@ -2,7 +2,7 @@ import { runComparison, runValidation } from './replay.js';
 
 self.addEventListener('message', ({ data }) => {
   try {
-    const progress = (variant, count) => self.postMessage({ progress: { variant, count } });
+    const progress = (variant, count, scenario, totalScenarios) => self.postMessage({ progress: { variant, count, scenario, totalScenarios } });
     if (data.options.validation) {
       const validation = runValidation(data.dataset, data.options, progress);
       self.postMessage({ results: validation.training, validation });

@@ -1,3 +1,4 @@
+import { isMomentum, requiresMomentumGuide } from '../momentum/variants.js';
 import { strategyLabel } from '../strategies/names.js';
 import { isPriceStudy } from '../price-action/modules.js';
 import { expectedTrigger } from '../decision-diagnostics.js';
@@ -28,7 +29,10 @@ export function baselineObservation(history, threshold) {
 export function describeScanner(root, id, frame, radarFrame, experimental, asOf, entryAllowed = true) {
   const instrument = instrumentFor(id);
   const archive = root.multiTimeframe?.[id];
-  const trigger = experimental ? radarFrame : frame;
+  const momentum = isMomentum(root.decisionMode);
+  if (root.decisionMode === 'momentum-scalping') radarFrame = 'M5';
+  else if (momentum && !requiresMomentumGuide(root.decisionMode)) radarFrame = frame;
+  const trigger = experimental || momentum ? radarFrame : frame;
   const now = Math.max(asOf, archive?.asOf ?? 0);
   const data = archive ? dataStatus(archive, trigger, now) : null;
   const display = archive?.series[trigger]?.display?.at(-1);
@@ -42,11 +46,12 @@ export function describeScanner(root, id, frame, radarFrame, experimental, asOf,
   const fallback = !radar && structuralFrame ? marketContext(archive.series[structuralFrame].intelligence, { asOf: now }) : null;
   const position = root.positions[id];
   const mark = root.signals.findLast(mark => mark.instrument === id);
-  const decision = isPriceStudy(root.decisionMode) ? null : experimental ? root.decisions?.[id] : root.baselineScan?.[seriesKey(id, frame)];
+  const decision = isPriceStudy(root.decisionMode) ? null : experimental || momentum ? root.decisions?.[id] ?? (momentum ? radar : null) : root.baselineScan?.[seriesKey(id, frame)];
   const decisionCurrent = decision && data?.lastCloseAt === decision.candleCloseAt ? decision : null;
   const study = isPriceStudy(root.decisionMode);
   const compatible = study ? [] : radar?.strategies.filter(row => row.compatible).map(row => strategyLabel(row.id, row.name)) ?? [];
-  if (!study && !experimental && data?.status === 'ready') compatible.unshift(strategyLabel('baseline'));
+  if (momentum && data?.status === 'ready') compatible.unshift(strategyLabel(root.decisionMode));
+  if (!study && !experimental && !momentum && data?.status === 'ready') compatible.unshift(strategyLabel('baseline'));
   const markCurrent = mark && (position?.id === mark.positionId ||
     mark.type === 'CLOSE' && mark.frame === trigger && mark.candleCloseAt === data?.lastCloseAt);
   const price = data?.lastPrice ?? display?.c ?? null;

@@ -1,3 +1,4 @@
+import { isMomentum, momentumFillIssue, momentumProfitPlan } from '../momentum/variants.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
 import { allocateCapital, capitalSettings, createCapitalBook, markCapital, settleCapital, settleCapitalPartial } from './engine.js';
@@ -30,6 +31,9 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
     onFill(position, bar, observedAt) {
       if (!paper.enabled) return;
       const settings = paperAllocationSettings(paper.settings, root.riskGuard);
+      const spec = settings.brokers[position.instrument];
+      const issue = momentumFillIssue(position, bar.spreadTicks ?? spec?.spreadTicks, spec, bar.quoteToEur);
+      if (issue) { position.cancelReason = issue; return false; }
       const result = allocateCapital(paper.book, position, observedAt, settings, bar,
         trade => assessAllocation(paper.book, trade, root.riskGuard, observedAt, reliable));
       position.capitalStatus = result.trade ? 'allocated' : 'denied';
@@ -40,7 +44,9 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
           recordEntry(snapshot, bar, instrument, frame, root.series[seriesKey(instrument.id, frame)]?.history ?? []);
         }
         const { lots, margin, entryPrice, initialRisk } = result.trade;
-        const profit = prepareProfit(position, result.trade, root.fusionOptions?.profit);
+        const strategy = position.setup?.strategyId;
+        const profit = prepareProfit(position, result.trade,
+          isMomentum(strategy) ? momentumProfitPlan(position.setup) : root.fusionOptions?.profit);
         if (profit) position.profit = profit;
         position.capitalPlan = { lots, margin, entryPrice, initialRisk };
       } else position.capitalReason = result.reason;
@@ -50,7 +56,8 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
       const trade = paper.book.open[position.id];
       if (!trade) return evaluateExit();
       const last = context?.();
-      const swing = (position.direction > 0 ? last?.structure?.internal.low : last?.structure?.internal.high)?.price;
+      const pivot = position.direction > 0 ? last?.structure?.internal.low : last?.structure?.internal.high;
+      const swing = position.setup?.strategyId === 'momentum-pro' && pivot?.broken ? null : pivot?.price;
       const bars = root.series[seriesKey(position.instrument, position.frame)]?.history.slice(-300) ?? [];
       const result = profitBar(position, trade, bar, observedAt, { delay: decisionDelay, confirmedATR: atr(bars).at(-1),
         swing: last?.lastBar?.end <= bar.end ? swing : null, abnormal: last?.lastBar?.end === bar.end && last.volatility.abnormal, reliable: healthy, exit: evaluateExit });

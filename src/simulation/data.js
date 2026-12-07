@@ -1,3 +1,4 @@
+import { MOMENTUM, isMomentum, requiresMomentumGuide } from '../momentum/variants.js';
 import { brokerBarStatus } from '../broker/calendar.js';
 import { SETUPS } from '../institutional/setups.js';
 import { FUSION } from '../institutional/decision.js';
@@ -16,7 +17,7 @@ export const FUSION_VARIANTS = Object.entries(SETUPS).map(([id, setup]) => [FUSI
 export const fusionVariantSetup = variant => Object.hasOwn(SETUPS, variant?.slice(FUSION.length + 1)) &&
   variant.startsWith(FUSION + '/') ? variant.slice(FUSION.length + 1) : null;
 
-export const ALL_VARIANTS = [...VARIANTS, ...BASELINE_VARIANTS, [FUSION, 'Institutional Fusion'], ...FUSION_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
+export const ALL_VARIANTS = [...VARIANTS, ...Object.entries(MOMENTUM), ...BASELINE_VARIANTS, [FUSION, 'Institutional Fusion'], ...FUSION_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
   .map(([id, label]) => [id, variantLabel(id, label)]);
 export const simulationFrameSize = frame => frame === 'M1' ? MINUTE : frames[frame].ms;
 
@@ -32,7 +33,7 @@ export function simulationRoles(frame, profile) {
 }
 
 export function simulationFrames({ frame, profile, variants }) {
-  const roles = variants.some(variant => !isBaseline(variant) && variant !== 'opening-pulse') ? simulationRoles(frame, profile) : null;
+  const roles = variants.some(variant => !isBaseline(variant) && variant !== 'opening-pulse' && (!isMomentum(variant) || requiresMomentumGuide(variant))) ? simulationRoles(frame, profile) : null;
   return [...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean), ...(variants.includes('opening-pulse') ? ['M1'] : [])])];
 }
 

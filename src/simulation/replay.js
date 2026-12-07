@@ -1,3 +1,5 @@
+import { createMomentumAudit } from '../momentum/audit.js';
+import { evaluateMomentum, isMomentum, requiresMomentumGuide, momentumFillIssue, momentumProfitPlan, momentumScheduledExit, momentumSpread } from '../momentum/variants.js';
 import { managementPlan } from './management.js';
 import { historicalContextError, ingestHistorical, prepareHistoricalContext } from './historical-context.js';
 import { contextAvailability } from '../multi-timeframe/availability.js';
@@ -7,7 +9,7 @@ import { importedCalendarAt } from '../institutional/inputs.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
 import { CHART_LIMIT } from '../chart-viewport.js';
-import { auditLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, strategyExclusion } from './lab.js';
+import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, strategyExclusion } from './lab.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
 import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
@@ -44,7 +46,8 @@ export function createSimulation(dataset, options) {
   const starting = capital?.initial ?? costs.capital;
   if (capital && !capital.brokers[instrument.id]) throw new RangeError('Specifiche broker richieste per ' + instrument.id);
   const fusionOptions = options.fusion ?? {};
-  const planProfit = options.management ? managementPlan(options.management) : fusionOptions.profit;
+  const momentum = isMomentum(variant);
+  const planProfit = momentum ? undefined : options.management ? managementPlan(options.management) : fusionOptions.profit;
   const regimePair = snapshot => {
     const { roles, frames } = snapshot ?? {};
     const guide = frames?.[roles.structure]?.context?.regime;
@@ -57,11 +60,11 @@ export function createSimulation(dataset, options) {
   const setupSettings = isolated ? { ...fusionOptions.setups, enabled: [isolated] } : fusionOptions.setups;
   const fusionEnabled = usesFusion ? [...enabledFusionSetups(setupSettings?.enabled)] : [];
   const strategyKey = position => position.setup?.setupId ? FUSION + '/' + position.setup.setupId : position.setup?.strategyId ?? variant;
-  const experimental = !studyMode && !isBaseline(variant);
-  const strategy = !studyMode && !experimental && variant !== 'baseline' ? { ...baseline, version: baseline.version + '+' + variant + '/1' } : undefined;
+  const experimental = !studyMode && !isBaseline(variant) && !momentum;
+  const strategy = !studyMode && !experimental && !momentum && variant !== 'baseline' ? { ...baseline, version: baseline.version + '+' + variant + '/1' } : undefined;
   const filters = baselineFilters(options.filters);
   const delay = filters.latencyMinutes * MINUTE;
-  const roles = experimental || variant === 'structure-flow' ? simulationRoles(frame, profile) : null;
+  const roles = experimental || requiresMomentumGuide(variant) || variant === 'structure-flow' ? simulationRoles(frame, profile) : null;
   const studyOptions = { operating: frame, guide: roles?.structure, opening: openingSettings(options.opening) };
   const needed = simulationFrames({ frame, profile, variants: [variant] });
   const historical = options.historicalPlan;
@@ -102,9 +105,10 @@ export function createSimulation(dataset, options) {
       if (event.at >= start) total++;
     }
   }
-  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts, regimes, entryCancellations;
+  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts, regimes, entryCancellations, coreAudit;
   function reset() {
     state = initialState();
+    coreAudit = variant === 'baseline' ? createMomentumAudit(instrument, threshold) : null;
     configure(state, { enabled: true, threshold }, start - 1);
     archive = createMultiData(instrument);
     cursor = 0;
@@ -188,9 +192,23 @@ export function createSimulation(dataset, options) {
     }
     let technical;
     function context() {
+      if (technical) return technical;
+      const cache = options.momentumContextCache;
+      if (cache?.has(at)) return technical = cache.get(at);
       const current = archive.series[frame].intelligence;
-      return technical ??= current?.cursor ? marketContext(current, { asOf: at }) : null;
+      if (!current?.cursor) return null;
+      const observed = marketContext(current, { asOf: at });
+      if (!cache) return technical = observed;
+      // Each scenario sees the same confirmed input at this observation time.
+      const { structure, lastBar, asOf, dataQuality, momentum, volatility, trend, regime, patterns, levels } = observed;
+      const { low, high, direction, breaks } = structure.internal;
+      technical = { lastBar, asOf, dataQuality, momentum, volatility, trend, regime, patterns, levels,
+        structure: { internal: { low, high, direction, breaks: breaks.filter(item => item.candleAt === lastBar.t) },
+          external: { direction: structure.external.direction } } };
+      if (cache.size < 6000) cache.set(at, technical);
+      return technical;
     }
+    if (visible && coreAudit) coreAudit.observe(archive.series[frame].intelligence.history, context, bar);
     const broker = capital?.brokers[instrument.id];
     const getSnapshot = (config = { profile, roles }) =>
       snapshot ??= roles ? multiTimeframeContext(archive, at, config) : null;
@@ -225,7 +243,14 @@ export function createSimulation(dataset, options) {
     if (!studyMode && !gapLocked) {
       processBatch(state, {
         instrument, frame, strategy, bars: accepted, observedAt: at, entryAfter: start - 1, allowEntries: visible,
-        entryDecision: experimental ? (_bar, time) => {
+        entryDecision: momentum ? (candle, time) => {
+          const history = state.series[instrument.id + '|' + frame].history;
+          const guides = requiresMomentumGuide(variant) ? getSnapshot() : null;
+          if (!requiresMomentumGuide(variant) || ['valid', 'neutral', 'conflict'].includes(contextAvailability(guides, time).kind)) decisionChecks++;
+          return evaluateMomentum({ variant, history, bar: candle, at: time, frame, threshold, context, minimumRR: options.momentumMinimumRR,
+            snapshot: guides, spread: momentumSpread(broker, quote(candle), costs),
+            spec: broker, capitalAvailable: Boolean(book), partials: options.momentumPartials });
+        } : experimental ? (_bar, time) => {
           const settings = { ...risk, ...(options.management ? { trailingATR: 0 } : {}), minimumScore: threshold };
           const current = getSnapshot();
           const availability = contextAvailability(current, time);
@@ -249,7 +274,7 @@ export function createSimulation(dataset, options) {
         onEntryCheck: visible ? code => {
           entryCheck = code;
           countEntryCheck(entryChecks, code);
-          if (!experimental && ['warmup', 'threshold', 'filter', 'entered'].includes(code)) {
+          if (!experimental && !momentum && ['warmup', 'threshold', 'filter', 'entered'].includes(code)) {
             funnel.decision({ id: variant, ...(code === 'entered' ? { eligible: true } :
               { block: code, reason: ENTRY_CHECKS[code] }) });
           }
@@ -283,7 +308,7 @@ export function createSimulation(dataset, options) {
         scheduledExit: variant === 'baseline-weekend' ? (_position, candle) => {
           const cutoff = weekendCutoff(instrument, frame, candle.t);
           return cutoff !== null && candle.t >= cutoff ? 'PRE_WEEKEND' : null;
-        } : undefined,
+        } : momentumScheduledExit,
         onSignal: (signal, position) => {
           signalledSetup = position.setup?.setupId;
           executions.signals++;
@@ -295,13 +320,15 @@ export function createSimulation(dataset, options) {
           recordEntry(snapshot, candle, instrument, frame, archive.series[frame].intelligence.history);
           if (variant === 'baseline-weekend' && !weekendEntryAllowed(instrument, frame, candle, candle.t) &&
               candle.t >= (weekendCutoff(instrument, frame, candle.t) ?? Infinity)) return false;
+          const issue = momentumFillIssue(position, quote(candle).spreadTicks ?? broker?.spreadTicks, broker, candle.quoteToEur);
+          if (issue) { position.cancelReason = issue; return false; }
           if (book) {
             const result = allocateCapital(book, position, candle.t, capital, quote(candle));
             if (result.trade) {
               result.trade.regime = snapshot.signal.signalRegime;
               filled(position);
               position.capitalStatus = 'allocated';
-              const profit = prepareProfit(position, result.trade, planProfit);
+              const profit = prepareProfit(position, result.trade, momentum ? momentumProfitPlan(position.setup) : planProfit);
               if (profit) position.profit = profit;
             } else {
               position.capitalStatus = 'denied';
@@ -320,7 +347,7 @@ export function createSimulation(dataset, options) {
           const technical = context();
           const pivot = position.direction > 0 ? technical?.structure.internal.low : technical?.structure.internal.high;
           const result = profitBar(position, trade, quote(candle), observedAt, { delay: decisionDelay, reliable,
-            confirmedATR: technical?.volatility.atr, swing: options.management === 'structure' && pivot?.broken ? null : pivot?.price, abnormal: technical?.volatility.abnormal, exit: evaluateExit });
+            confirmedATR: technical?.volatility.atr, swing: (options.management === 'structure' || variant === 'momentum-pro') && pivot?.broken ? null : pivot?.price, abnormal: technical?.volatility.abnormal, exit: evaluateExit });
           for (const fill of result.fills) settleCapitalPartial(book, position.id, fill, quote(candle));
           return result.exit;
         },
@@ -334,7 +361,7 @@ export function createSimulation(dataset, options) {
             funnel.execution(strategyKey(position), 'closed');
             Object.assign(closed, tradeDiagnostics(snapshot, closed), {
               setupId: position.setup?.setupId, target: position.target, exitStop: position.stop,
-              management: options.management ?? (position.profit ? 'configured' : 'original'),
+              management: position.setup?.profitMode ?? options.management ?? (position.profit ? 'configured' : 'original'),
               finalTargetLabel: position.profit?.plan.partialsEnabled && position.exit.reason.startsWith('TARGET') ? 'TP' + position.profit.targets.length : null,
               managementEvents: position.profit?.audit ?? []
             });
@@ -350,7 +377,7 @@ export function createSimulation(dataset, options) {
           if (book) markCapital(book, position.id, candle.c, candle.end, quote(candle));
         }
       });
-      if (!experimental) {
+      if (!experimental && !momentum) {
         const series = state.series[instrument.id + '|' + frame];
         if (visible && series?.info?.healthy) decisionChecks++;
       }
@@ -401,9 +428,11 @@ export function createSimulation(dataset, options) {
         ...(experimental ? { contexts: { ...contexts } } : {}) } : {}),
       executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
       ...(!lightweight && history ? { history } : {}),
+      ...(!lightweight && coreAudit ? { momentumAudit: coreAudit.report(closed) } : {}),
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),
       scenarioKey: options.scenarioKey, segment: options.segment, regimePairs: { ...regimes }, ...(!lightweight ? { entryCancellations: [...entryCancellations] } : {}),
-      management: options.management ?? (planProfit?.enabled ? 'configured' : 'original'),
+      management: momentum ? variant === 'momentum-pro' ? 'pro' : options.momentumPartials ? 'partials' : 'original' :
+        options.management ?? (planProfit?.enabled ? 'configured' : 'original'),
       ...(usesFusion ? { fusion: { mode: fusionOptions.mode ?? 'structure', enabled: fusionEnabled, decision: previous?.fusion ?? previous,
         activeZones: fusionModel.analysis.zones.filter(row => row.status === 'active').length } } : {}),
       ...(!lightweight ? { entryChecks: { ...entryChecks }, entryReasons: structuredClone(entryReasons), funnel: funnel.report(unfilled) } : {}), ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
@@ -424,12 +453,12 @@ export function createSimulation(dataset, options) {
 }
 
 export function runValidation(dataset, options, onProgress) {
-  if (options.lab && !auditLabs.includes(options.lab) || options.capitalComparison) {
+  if (options.lab && !auditLabs.includes(options.lab) && !momentumLabs.includes(options.lab) || options.capitalComparison) {
     throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
   }
   const windows = validationWindows({ ...options, ...options.validation, excludeFusionSample: auditLabs.includes(options.lab) || options.validation.excludeFusionSample });
   const variants = [...new Set(['baseline', ...options.variants])];
-  const scenarios = auditLabs.includes(options.lab) ? labScenarios(options) : null;
+  const scenarios = auditLabs.includes(options.lab) || momentumLabs.includes(options.lab) ? labScenarios(options) : null;
   if (scenarios && !scenarios.some(item => item.variant === 'baseline')) {
     scenarios.unshift({ variant: 'baseline', scenarioKey: 'baseline', management: 'original' });
   }
@@ -444,8 +473,29 @@ export function runValidation(dataset, options, onProgress) {
     });
   }
   const reference = options.lab === 'fusion-thresholds' ? 'baseline@80' : 'baseline';
-  return { training, windows, runs, comparison: compareOutOfSample(runs, reference),
-    selection: options.validation.outOfSampleOnly || scenarios ? null : expandingSelection(training, runs, windows) };
+  const matchedReference = momentumLabs.includes(options.lab) ? (run => {
+    const suffix = run.variant.slice(run.strategy.length);
+    return run.strategy !== 'baseline' && !suffix.startsWith('@rr-') ? 'baseline' + suffix : 'baseline';
+  }) : undefined;
+  return { training, windows, runs, comparison: compareOutOfSample(runs, reference, matchedReference),
+    selection: options.validation.outOfSampleOnly || scenarios || variants.some(isMomentum) ? null : expandingSelection(training, runs, windows) };
+}
+
+function chartEquity(points) {
+  if (points.length <= 1200) return points;
+  const step = Math.ceil((points.length - 2) / 599), selected = [points[0]];
+  for (let first = 1; first < points.length - 1; first += step) {
+    const last = Math.min(points.length - 1, first + step);
+    let low = first, high = first;
+    for (let i = first + 1; i < last; i++) {
+      if (points[i].capital < points[low].capital) low = i;
+      if (points[i].capital > points[high].capital) high = i;
+    }
+    selected.push(points[Math.min(low, high)]);
+    if (low !== high) selected.push(points[Math.max(low, high)]);
+  }
+  selected.push(points.at(-1));
+  return selected;
 }
 
 export function runComparison(dataset, options, onProgress) {
@@ -460,16 +510,20 @@ export function runComparison(dataset, options, onProgress) {
     if (error) throw new RangeError(error);
   }
   const captured = new Set();
-  return variants.map(run => {
+  const momentumContextCache = momentumLabs.includes(options.lab) ? new Map() : undefined;
+  return variants.map((run, index) => {
     const variant = run.variant;
     const settings = { ...options, ...run };
     const frames = simulationFrames({ profile: 'scalping', ...settings, variants: [variant] }).join('|');
     const captureHistory = Boolean(settings.captureHistory && !captured.has(frames));
     if (captureHistory) captured.add(frames);
-    const replay = createSimulation(dataset, { ...settings, captureHistory, historicalPlan });
+    const replay = createSimulation(dataset, { ...settings, captureHistory, historicalPlan, momentumContextCache });
     let count = 0;
-    while (replay.step()) if (++count % 250 === 0) onProgress?.(variant, count);
-    onProgress?.(variant, count);
-    return replay.report();
+    const progress = () => onProgress?.(run.scenarioKey ?? variant, count, index + 1, variants.length);
+    while (replay.step()) if (++count % 250 === 0) progress();
+    progress();
+    const report = replay.report();
+    if (momentumLabs.includes(options.lab)) report.equity = chartEquity(report.equity);
+    return report;
   });
 }

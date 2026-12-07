@@ -15,3 +15,13 @@ export const quickFusionCapital = () => capitalSettings({
   } },
   daily: { target: 50, lossLimit: 60 }
 });
+
+export const QUICK_MOMENTUM = Object.freeze({
+  instrument: 'XAU/USD', frame: 'M5', profile: 'scalping', variant: 'baseline',
+  lab: 'momentum', source: 'twelve', capitalModel: 'advanced', threshold: '80'
+});
+
+export const quickMomentumCapital = () => {
+  const model = quickFusionCapital();
+  return capitalSettings({ ...model, daily: {}, marginLimitPercent: 70 });
+};

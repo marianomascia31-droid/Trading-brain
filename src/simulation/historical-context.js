@@ -1,6 +1,7 @@
 import { frames, GRACE, hasGap, inspectBars, nyDate, session } from '../market.js';
 import { CONTEXT_WARMUP, createMarketIntelligence, updateMarketIntelligence } from '../intelligence/context.js';
 import { aggregateBars, SOURCES } from '../multi-timeframe/aggregation.js';
+import { isMomentum, requiresMomentumGuide } from '../momentum/variants.js';
 import { isBaseline } from './baseline-variants.js';
 import { simulationFrames, simulationRoles } from './data.js';
 
@@ -31,7 +32,7 @@ export function historicalWarmup(instrument, timeframe, start) {
 }
 
 function contextRequired(options) {
-  return options.variants.some(variant => !isBaseline(variant) && variant !== 'opening-pulse' && variant !== 'structure-flow');
+  return options.variants.some(variant => !isBaseline(variant) && (!isMomentum(variant) || requiresMomentumGuide(variant)) && variant !== 'opening-pulse' && variant !== 'structure-flow');
 }
 
 export function prepareHistoricalContext(dataset, options) {
@@ -87,7 +88,7 @@ export function prepareHistoricalContext(dataset, options) {
 }
 
 export function historicalContextError(plan, dataset, options) {
-  if (!plan.mtf && options.variants.some(variant => !isBaseline(variant) && variant !== 'opening-pulse' && variant !== 'structure-flow')) {
+  if (!plan.mtf && options.variants.some(variant => !isBaseline(variant) && (!isMomentum(variant) || requiresMomentumGuide(variant)) && variant !== 'opening-pulse' && variant !== 'structure-flow')) {
     return 'Contesto storico non disponibile: D1 non ha un timeframe guida superiore';
   }
   if (!plan.mtf || plan.ready) return null;

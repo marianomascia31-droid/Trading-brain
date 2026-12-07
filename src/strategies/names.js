@@ -1,4 +1,7 @@
+import { MOMENTUM } from '../momentum/variants.js';
+
 const names = {
+  ...Object.fromEntries(Object.entries(MOMENTUM).map(([id, name]) => [id, [name]])),
   baseline: ['Core Momentum', 'Baseline V2'],
   trend: ['Trend Flow', 'Trend Following'],
   pullback: ['Trend Recovery', 'Pullback'],
