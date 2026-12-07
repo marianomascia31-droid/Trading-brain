@@ -240,3 +240,29 @@ test('export OHLC cTrader e reimport senza ricostruire timestamp o candele', asy
   });
   assert.deepEqual(aggregateBars(instrument, 'M5', 'M15', contiguous, base + 20 * minute), []);
 });
+
+test('Render può avviare il frontend e rispondere al health check prima dell’approvazione OAuth', async t => {
+  const env = { RENDER_EXTERNAL_URL: 'https://trading-demo.onrender.com', CTRADER_ENABLED: 'false' };
+  const effective = readSettings(env);
+  assert.equal(effective.redirect, 'https://trading-demo.onrender.com/api/broker/callback');
+  assert.equal(readSettings({ ...env, CTRADER_APP_ORIGIN: 'https://custom.example.test' }).origin, 'https://custom.example.test');
+  assert.throws(() => readSettings({ ...env, CTRADER_ENABLED: 'true' }), /incompleta/);
+  const server = createBrokerServer(effective, {
+    fetcher: () => assert.fail('L’API cTrader deve restare disattivata'),
+    sessionFactory: () => assert.fail('Il gateway disattivato non può creare una sessione')
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const local = 'http://127.0.0.1:' + server.address().port;
+  const health = await fetch(local + '/healthz');
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await health.json(), { ok: true });
+  assert.equal((await fetch(local + '/')).status, 200);
+  assert.deepEqual(await (await fetch(local + '/api/broker/status')).json(), {
+    configured: false, connected: false, authorized: false
+  });
+  assert.equal((await fetch(local + '/api/broker/connect', { method: 'POST', headers: { Origin: effective.origin } })).status, 503);
+  assert.equal((await fetch(local + '/api/broker/callback?code=fixture&state=fixture')).status, 503);
+});

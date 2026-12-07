@@ -16,15 +16,19 @@ const THIRTY_MINUTES = 1_800_000;
 const appRoot = fileURLToPath(new URL('../', import.meta.url));
 
 export function readSettings(env = process.env) {
-  const origin = new URL(env.CTRADER_APP_ORIGIN);
+  const origin = new URL(env.CTRADER_APP_ORIGIN ?? env.RENDER_EXTERNAL_URL);
   if (!(origin.protocol === 'https:' || origin.protocol === 'http:' && ['localhost','127.0.0.1'].includes(origin.hostname)) ||
       origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password) throw new Error('Origine broker non valida');
+  const settings = { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback' };
+  const enabled = env.CTRADER_ENABLED ?? 'true';
+  if (!['true', 'false'].includes(enabled)) throw new Error('CTRADER_ENABLED deve essere true o false');
+  if (enabled === 'false') return { ...settings, enabled: false };
   const allowed = new Set((env.CTRADER_DEMO_ACCOUNTS ?? '').split(',').map(value => integer(value.trim())).filter(value => value > 0));
   if (!env.CTRADER_CLIENT_ID || !env.CTRADER_CLIENT_SECRET || !allowed.size) throw new Error('Configurazione cTrader incompleta');
   const symbols = JSON.parse(env.CTRADER_SYMBOLS ?? '{}');
   if (!symbols || Array.isArray(symbols) || typeof symbols !== 'object' || Object.entries(symbols).some(([key, value]) => !Object.hasOwn(SYMBOLS, key) ||
       typeof value !== 'string' || value.length > 60)) throw new Error('Mapping cTrader non valido');
-  return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback',
+  return { ...settings, enabled: true,
     clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols };
 }
 
@@ -60,6 +64,10 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     catch { json(res, 400, { error: 'Richiesta non valida' }); return; }
     if (url.origin !== settings.origin) { json(res, 400, { error: 'Richiesta non valida' }); return; }
     try {
+      if (url.pathname === '/healthz' && ['GET', 'HEAD'].includes(req.method)) {
+        json(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });
+        return;
+      }
       if (!url.pathname.startsWith(PREFIX)) {
         const path = url.pathname === '/' ? '/index.html' : url.pathname;
         if (req.method !== 'GET' || !/^\/(?:index\.html|manifest\.webmanifest|sw\.js|pwa-assets\.js|icons\/[\w-]+\.png|src\/(?:[\w-]+\/)*[\w-]+\.js)$/.test(path)) {
@@ -74,8 +82,13 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
-      cleanup();
       const action = url.pathname.slice(PREFIX.length);
+      if (!settings.enabled) {
+        if (action === 'status' && req.method === 'GET') json(res, 200, { configured: false, connected: false, authorized: false });
+        else json(res, 503, { error: 'Connessione cTrader disattivata' });
+        return;
+      }
+      cleanup();
       const authenticated = active && same(cookieValue(req, sessionCookie), active.id);
       if (req.method === 'POST' && req.headers.origin !== settings.origin) { json(res, 403, { error: 'Origine non autorizzata' }); return; }
 

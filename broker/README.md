@@ -21,6 +21,18 @@ L'app richiede lo scope `accounts`, verifica il permesso di sola lettura comunic
 
 Il callback richiede la restituzione del parametro OAuth `state` e un cookie di correlazione monouso. La guida cTrader illustra un callback con `code` e la restituzione di `state` deve essere verificata sull'app approvata. Il gateway nega il collegamento se la verifica fallisce. Il gateway ammette solo messaggi applicativi necessari alla lettura. Non espone API di invio, modifica o chiusura ordini.
 
+## Render Free · prova del gateway
+
+Scegli un **Web Service** con runtime **Node**, piano **Free** e ramo `feature/trading-brain-v3-core`. Lascia **Root Directory** vuoto, imposta **Build Command** a `node --check broker/start.js && node --check broker/server.js`, **Start Command** a `npm run broker:start` e **Health Check Path** a `/healthz`. Il gateway non ha dipendenze npm da installare.
+
+Imposta `NODE_VERSION=22`, `BIND=0.0.0.0` e, finché l’app cTrader attende approvazione, `CTRADER_ENABLED=false`. Render fornisce `PORT` e `RENDER_EXTERNAL_URL` automaticamente. Il servizio HTTPS risponde su `/healthz` anche con OAuth disattivato. `CTRADER_APP_ORIGIN` resta facoltativo su Render e prevale sull’URL automatico se usi un dominio personalizzato.
+
+Dopo l’approvazione, registra nel portale cTrader l’URL HTTPS effettivo del servizio seguito da `/api/broker/callback`. Inserisci `CTRADER_CLIENT_ID`, `CTRADER_CLIENT_SECRET` e `CTRADER_DEMO_ACCOUNTS` nelle variabili del servizio, quindi imposta `CTRADER_ENABLED=true`. Usa gli ID conto Open API demo. Il browser accede al frontend sullo stesso indirizzo HTTPS del gateway. Il controllo `/healthz` verifica il processo HTTP. La connessione in uscita a Spotware sulla porta 5036 va verificata in una sessione demo.
+
+Render Free sospende un servizio dopo 15 minuti senza traffico in ingresso. La sessione cTrader risiede in memoria. Sospensione o riavvio comportano un nuovo accesso. L’indirizzo Render è pubblico. Le letture broker richiedono il cookie di sessione e l’autorizzazione del conto demo.
+
+[Riferimento Web Service](https://render.com/docs/web-services) · [Health check](https://render.com/docs/health-checks) · [Limiti del piano Free](https://render.com/docs/free)
+
 ## Dati e simulazione
 
 - XAU/USD, USA500, US100, US30 e GER40 vengono risolti sul catalogo del conto demo. I nomi ambigui o mancanti richiedono un mapping esplicito. I CFD sono indicati distintamente dagli ETF disponibili tramite Twelve Data.
