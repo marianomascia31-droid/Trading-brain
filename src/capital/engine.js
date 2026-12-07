@@ -33,9 +33,9 @@ export function brokerSettings(options) {
 }
 
 export function capitalSettings(options = {}) {
-  const { initial = 10_000, profile = 'moderate', mode = 'percent', cashRisk = 50, fixedLots = 1, profiles = {} } = options;
+  const { initial = 10_000, profile = 'moderate', mode = 'percent', cashRisk = 50, fixedLots = 1, profiles = {}, marginLimitPercent = 0 } = options;
   if (!finite(initial, 0.01) || !Object.hasOwn(PROFILES, profile) || !Object.hasOwn(SIZING_MODES, mode) ||
-      !finite(cashRisk, mode === 'cash' ? 0.01 : 0) || !finite(fixedLots, 1e-12)) {
+      !finite(cashRisk, mode === 'cash' ? 0.01 : 0) || !finite(fixedLots, 1e-12) || !finite(marginLimitPercent, 0, 100)) {
     throw new RangeError('Capitale, profilo o dimensionamento non valido');
   }
   const percentages = Object.fromEntries(Object.entries(PROFILES).map(([id, preset]) => {
@@ -43,7 +43,7 @@ export function capitalSettings(options = {}) {
     if (!finite(value, 0.5, 10)) throw new RangeError('Rischio non valido per ' + preset.name);
     return [id, value];
   }));
-  return { initial, profile, mode, cashRisk, fixedLots, compound: options.compound !== false, profiles: percentages, daily: dailyRules(options.daily),
+  return { initial, profile, mode, cashRisk, fixedLots, marginLimitPercent, compound: options.compound !== false, profiles: percentages, daily: dailyRules(options.daily),
     brokers: Object.fromEntries(Object.entries(options.brokers ?? {}).map(([instrument, spec]) => [instrument, brokerSettings(spec)])) };
 }
 
@@ -51,15 +51,16 @@ export function createCapitalBook(initial) {
   return { initial, balance: initial, peakMargin: 0, open: {}, days: {}, trades: [], denied: 0, denials: {} };
 }
 
-export function capitalStatus(book, spec, at, rules) {
+export function capitalStatus(book, spec, at, rules, marginLimitPercent = 0) {
   const trades = Object.values(book.open);
   const used = trades.reduce((sum, trade) => sum + trade.margin, 0);
   const equity = book.balance + trades.reduce((sum, trade) => sum + (trade.markNet ?? 0), 0);
   // Unrealized profits do not raise available collateral in this paper model.
   const collateral = Math.min(book.balance, equity);
-  const free = Math.max(0, Math.min(collateral, spec?.marginCap || Infinity) - used);
+  const ceiling = marginLimitPercent > 0 ? collateral * marginLimitPercent / 100 : collateral;
+  const free = Math.max(0, Math.min(ceiling, spec?.marginCap || Infinity) - used);
   const day = at == null ? null : observeDay(book, at);
-  return { balance: book.balance, equity, used, free, day, block: dailyBlock(day, rules) };
+  return { balance: book.balance, equity, collateral, used, free, day, block: dailyBlock(day, rules) };
 }
 
 function roundedExecution(raw, side, spec) {
@@ -136,7 +137,7 @@ export function valueCapitalTrade(trade, price, at, quote = {}) {
 
 export function allocateCapital(book, position, at, settings, quote, guard) {
   if (book.open[position.id]) return { trade: book.open[position.id] };
-  const status = capitalStatus(book, settings.brokers[position.instrument], at, settings.daily);
+  const status = capitalStatus(book, settings.brokers[position.instrument], at, settings.daily, settings.marginLimitPercent);
   const allocation = status.block ? { reason: status.block } : sizeCapitalPosition(position, settings, status.free, book.balance, quote);
   const reason = allocation.reason ?? guard?.(allocation.trade);
   if (reason) {
@@ -146,6 +147,8 @@ export function allocateCapital(book, position, at, settings, quote, guard) {
     return { reason };
   }
   const { trade } = allocation;
+  trade.marginUtilizationAtEntry = status.collateral > 0 ? 100 * (status.used + trade.margin) / status.collateral : null;
+  book.peakMarginPercent = Math.max(book.peakMarginPercent ?? 0, trade.marginUtilizationAtEntry ?? 0);
   book.open[trade.id] = trade;
   markCapital(book, trade.id, position.entry.price, position.entry.at, quote, at);
   status.day.entries++;

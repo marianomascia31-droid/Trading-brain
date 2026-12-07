@@ -332,3 +332,20 @@ Quando Strategy Lab è aperto, la scheda interrompe le richieste live e dedica i
 Ogni pagina OHLC confermata viene salvata in IndexedDB, in un archivio separato dallo stato operativo e dalla chiave API. La ripresa ricalcola gli intervalli mancanti. Gli intervalli esaminati in cui il provider non ha restituito una barra vengono riesaminati dopo una scadenza breve. Le lacune non vengono ricostruite con prezzi ipotetici. M15 e H1 usano ancora la derivazione causale da M5 quando è disponibile. La barra di avanzamento misura il lavoro delle acquisizioni, mentre il riepilogo del run mostra la copertura effettiva.
 
 **Annulla acquisizione** conserva le pagine completate. **Riprendi acquisizione** usa la configurazione del run sospeso e completa i tratti mancanti. Dopo aver riaperto l’app è sufficiente rilanciare il test per riusare i dati salvati. L’attesa automatica richiede che la pagina resti in esecuzione. Il piano Twelve Data e l’accesso agli strumenti continuano a determinare quali dati sono disponibili.
+
+## V3.10.5 · Audit delle strategie e delle uscite
+
+Il funnel distingue pattern osservati, transizioni scadute o invalidate e un unico esito per ogni trigger confermato. Esporta coppia dei regimi guida/trigger, esclusione, eventuale segnale e cancellazione all’apertura teorica. Le regole di ingresso di Institutional Fusion restano quelle originali. Nel registro si possono verificare il target, la candela del MFE, l’ultimo stop efficace e i parziali saltati per vincoli sul lotto.
+
+In **Strategy Lab**, **Gestione Fusion e Core Momentum** confronta la gestione originale e cinque alternative di uscita sullo stesso dataset e con lo stesso modello di esecuzione. Le alternative sono fissate prima del run:
+
+- TP1 e TP2 a un terzo e due terzi del percorso al target, con un terzo del lotto teorico per ciascuno, subordinato alla griglia. TP3 chiude il residuo al target originale.
+- Breakeven stimato al netto dei costi dopo una chiusura confermata a +1 R.
+- Trailing a 2 ATR correnti oppure trailing sullo swing interno confermato e intatto.
+- Protezione progressiva dopo chiusure confermate a 1 R, 2 R e 3 R, con stop al breakeven stimato, a +0,5 R e a +1 R rispetto a quel breakeven, rispettivamente.
+
+Per queste politiche R è la distanza iniziale tra open teorico e stop. Lo stop viene attivato dalla prima apertura idonea dopo la conferma, rispettando la latenza configurata. Una candela ambigua dà priorità allo stop. I gap e i costi possono cambiare il prezzo teorico di uscita.
+
+Il limite percentuale del margine usa il collaterale disponibile all’ingresso, rispettando il limite monetario e il lotto minimo. **Limiti margine Fusion** confronta 30%, 50%, 70% e il caso senza un tetto percentuale aggiuntivo. **Fusion e Core Momentum · soglie 70 / 80 / 90** conserva gli stessi costi e confronta le soglie come scenari distinti.
+
+Con **Sviluppo e validazione fuori campione**, le stesse configurazioni prestabilite girano su finestre distinte. I confronti Fusion fuori campione escludono il periodo osservato 19 novembre–4 dicembre 2026. Lo ZIP aggiunge un CSV fuori campione se si usa la validazione. `insufficient=true` indica meno di 30 chiusure nella singola riga. Anche con 30 o più operazioni la validità statistica richiede copertura, un campione indipendente e il controllo dei confronti multipli.

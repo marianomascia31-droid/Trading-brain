@@ -5,7 +5,7 @@ import { marginAssessment, portfolioRisk } from './risk-guard.js';
 export function dailyDashboard(account, guard, now, instrument, reliable) {
   if (!account) return null;
   const { book, settings } = account;
-  const values = capitalStatus(book, settings.brokers[instrument]);
+  const values = capitalStatus(book, settings.brokers[instrument], undefined, undefined, settings.marginLimitPercent);
   const key = dayKey(now), day = book.days[key];
   const realized = day?.net ?? 0;
   // Capital at the start of the accounting day excludes all realized events attributed to that day.

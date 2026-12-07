@@ -121,7 +121,7 @@ export function processBatch(state, {
           position.entry = null;
         }
         if (position.status === 'cancelled') {
-          onCancel?.(position);
+          onCancel?.(position, bar, observedAt);
           state.operations.push(position);
           delete state.positions[id];
           continue;

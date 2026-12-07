@@ -1,15 +1,18 @@
 import { valueCapitalTrade } from '../capital/engine.js';
 
-export function profitSettings({ enabled = false, targets = [0.5, 1], fractions = [0.5, 0.5],
-  breakEven = true, trailingATR = 0, trailingStructure = false, reduceOnAbnormal = 0 } = {}) {
+export function profitSettings({ enabled = false, partialsEnabled = true, targets = [0.5, 1], fractions = [0.5, 0.5],
+  breakEven = true, breakEvenR = 0, lockLadder = [], trailingATR = 0, trailingStructure = false, reduceOnAbnormal = 0 } = {}) {
   if (!Array.isArray(targets) || !Array.isArray(fractions) || targets.length < 2 || targets.length > 3 ||
       fractions.length !== targets.length || targets.at(-1) !== 1 || targets.some((value, i) =>
         !Number.isFinite(value) || value <= (targets[i - 1] ?? 0)) ||
       fractions.some(value => !Number.isFinite(value) || value <= 0) ||
       Math.abs(fractions.reduce((a, b) => a + b, 0) - 1) > 1e-8 ||
+      !Number.isFinite(breakEvenR) || breakEvenR < 0 ||
+      !Array.isArray(lockLadder) || lockLadder.some((row, i) => !Number.isFinite(row?.after) || !Number.isFinite(row?.lock) ||
+        row.after <= (lockLadder[i - 1]?.after ?? 0) || row.lock < (lockLadder[i - 1]?.lock ?? 0) || row.lock >= row.after) ||
       !Number.isFinite(trailingATR) || trailingATR < 0 || trailingATR > 10 || !Number.isFinite(reduceOnAbnormal) || reduceOnAbnormal < 0 || reduceOnAbnormal >= 1) throw new RangeError('Piano di uscita parziale non valido');
-  return { enabled: Boolean(enabled), targets: [...targets], fractions: [...fractions], breakEven: Boolean(breakEven),
-    trailingATR, trailingStructure: Boolean(trailingStructure), reduceOnAbnormal };
+  return { enabled: Boolean(enabled), partialsEnabled: Boolean(partialsEnabled), targets: [...targets], fractions: [...fractions], breakEven: Boolean(breakEven),
+    breakEvenR, lockLadder: lockLadder.map(row => ({ ...row })), trailingATR, trailingStructure: Boolean(trailingStructure), reduceOnAbnormal };
 }
 
 export function prepareProfit(position, trade, settings) {
@@ -17,9 +20,9 @@ export function prepareProfit(position, trade, settings) {
   if (!trade || !plan.enabled) return null;
   const { direction, entry, target } = position;
   if (!entry || direction * (target - entry.price) <= 0) return null;
-  return { plan, side: direction, baseLots: trade.lots, stop: position.stop,
+  return { plan, side: direction, baseLots: trade.lots, stop: position.stop, initialDistance: Math.abs(entry.price - position.stop),
     targets: plan.targets.map(fraction => entry.price + (target - entry.price) * fraction),
-    next: 0, fills: [], pendingStop: null, pendingReduction: null, lastCandle: null, breakEven: null };
+    next: 0, fills: [], audit: [], pendingStop: null, pendingReduction: null, lastCandle: null, breakEven: null };
 }
 
 export function partialLots(trade, requested) {
@@ -61,8 +64,11 @@ export function profitBar(position, trade, bar, observedAt, { delay = 0, confirm
   state.lastCandle = bar.t;
   const { side, plan } = state;
   if (state.pendingStop && bar.t >= state.pendingStop.observedAt + delay) {
+    const previousStop = position.stop;
     position.stop = side > 0 ? Math.max(position.stop, state.pendingStop.price) : Math.min(position.stop, state.pendingStop.price);
     state.stop = position.stop;
+    if (position.stop !== previousStop) (state.audit ??= []).push({ type: 'stop-effective', policy: state.pendingStop.policy,
+      price: position.stop, observedAt: state.pendingStop.observedAt, effectiveAt: bar.t });
     state.pendingStop = null;
   }
   const decision = exit?.();
@@ -81,7 +87,7 @@ export function profitBar(position, trade, bar, observedAt, { delay = 0, confirm
     if (size) record('Riduzione', size, bar.o, bar.t);
     state.pendingReduction = null;
   }
-  while (state.next < state.targets.length - 1) {
+  while (plan.partialsEnabled !== false && state.next < state.targets.length - 1) {
     const target = state.targets[state.next];
     if (side > 0 ? bar.h < target : bar.l > target) break;
     const label = 'TP' + (state.next + 1);
@@ -89,22 +95,29 @@ export function profitBar(position, trade, bar, observedAt, { delay = 0, confirm
     const gap = side * (bar.o - target) >= 0;
     state.next++;
     if (size) record(label, size, target, gap ? bar.t : bar.end);
+    else (state.audit ??= []).push({ type: 'partial-skipped', label, observedAt, price: target,
+      reason: 'Lotto minimo o residuo incompatibile con la griglia' });
   }
   if (!decision && reliable) {
     if (abnormal && plan.reduceOnAbnormal > 0 && !state.volatilityReduction &&
         queueReduction(state, plan.reduceOnAbnormal, observedAt)) state.volatilityReduction = true;
-    const values = [];
-    if (plan.breakEven && state.fills.some(fill => fill.label.startsWith('TP'))) {
+    const candidates = [];
+    const distance = state.initialDistance ?? Math.abs(position.entry.price - position.risk?.stop);
+    const excursionR = distance > 0 ? side * (bar.c - position.entry.price) / distance : 0;
+    const ladder = plan.lockLadder?.findLast(step => excursionR >= step.after);
+    if (plan.breakEven && state.fills.some(fill => fill.label.startsWith('TP')) ||
+        plan.breakEvenR > 0 && excursionR >= plan.breakEvenR || ladder) {
       state.breakEven = breakEvenPrice({ ...trade, lots: remaining }, bar.end, bar);
-      values.push(state.breakEven);
+      if (state.breakEven) candidates.push({ price: state.breakEven + side * (ladder ? ladder.lock * distance : 0),
+        policy: ladder ? 'progressive-' + ladder.after + 'R' : 'breakeven' });
     }
-    if (plan.trailingStructure) values.push(swing);
-    if (plan.trailingATR > 0 && confirmedATR > 0) values.push(bar.c - side * plan.trailingATR * confirmedATR);
-    const candidate = values.filter(price => price > 0 && side * (price - position.stop) > 0 &&
+    if (plan.trailingStructure) candidates.push({ price: swing, policy: 'structure' });
+    if (plan.trailingATR > 0 && confirmedATR > 0) candidates.push({ price: bar.c - side * plan.trailingATR * confirmedATR, policy: 'atr' });
+    const candidate = candidates.filter(({ price }) => price > 0 && side * (price - position.stop) > 0 &&
       side * (bar.c - price) > 0 && side * (position.target - price) > 0)
-      .sort((a, b) => side * (b - a))[0];
-    if (candidate != null && (!state.pendingStop || side * (candidate - state.pendingStop.price) > 0)) {
-      state.pendingStop = { price: candidate, observedAt };
+      .sort((a, b) => side * (b.price - a.price))[0];
+    if (candidate && (!state.pendingStop || side * (candidate.price - state.pendingStop.price) > 0)) {
+      state.pendingStop = { ...candidate, observedAt };
     }
   }
   return { exit: decision, fills };

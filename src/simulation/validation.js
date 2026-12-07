@@ -1,12 +1,13 @@
 const DAY = 86_400_000;
 const BLOCK = 5, REPS = 999, MIN_DAYS = 30;
 
-export function validationWindows({ start, end, evaluationStart, testDays = 30, outOfSampleOnly = false }) {
+export function validationWindows({ start, end, evaluationStart, testDays = 30, outOfSampleOnly = false, excludeFusionSample = false }) {
   // 19 November–2 December 2026 is the already inspected sample reported by the user.
-  const overlapsReviewed = evaluationStart < Date.UTC(2026, 11, 3) && end > Date.UTC(2026, 10, 19);
+  const reviewedUntil = excludeFusionSample ? 5 : 3;
+  const overlapsReviewed = evaluationStart < Date.UTC(2026, 11, reviewedUntil) && end > Date.UTC(2026, 10, 19);
   if (!Number.isFinite(evaluationStart) || overlapsReviewed ||
       evaluationStart <= start || evaluationStart >= end ||
-      !Number.isSafeInteger(testDays) || testDays < 5) throw new RangeError('Inserisci un periodo di riferimento e finestre fuori campione che escludano il 19 novembre–2 dicembre 2026');
+      !Number.isSafeInteger(testDays) || testDays < 5) throw new RangeError('Inserisci un periodo di riferimento e finestre fuori campione che escludano il 19 novembre–' + (reviewedUntil - 1) + ' dicembre 2026');
   const step = outOfSampleOnly ? end - evaluationStart : testDays * DAY;
   const windows = [];
   for (let from = evaluationStart; from < end; from += step) {

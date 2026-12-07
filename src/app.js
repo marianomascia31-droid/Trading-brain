@@ -1133,7 +1133,7 @@ function drawPaperCapital() {
     return;
   }
   const { book, settings } = account;
-  const snapshot = capitalStatus(book, settings.brokers[id]);
+  const snapshot = capitalStatus(book, settings.brokers[id], undefined, undefined, settings.marginLimitPercent);
   const current = book.days[dayKey(Date.now())];
   const restricted = account.enabled && dailyBlock(current, settings.daily);
   status.textContent = (account.enabled ? 'Dimensionamento attivo' : 'Dimensionamento sospeso') +
