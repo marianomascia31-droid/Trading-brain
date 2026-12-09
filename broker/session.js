@@ -30,6 +30,7 @@ export function demoAccounts(result, allowed) {
 export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now } = {}) {
   let tokens = credentials, chosen = null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
   let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
+  let metadataJob, metadataDue = 0, metadataGeneration = 0;
   let nextReconnect = 0, retry = 0, lastAccountRequest = null, accountJob, selecting = false;
   const wire = protocol({
     onSpot(event) {
@@ -37,8 +38,15 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       const name = Object.keys(mapped).find(key => integer(mapped[key].symbolId) === integer(event.symbolId));
       if (name) quotes[name] = updateQuote(quotes[name], event, now());
     },
+    onSymbolChanged(event) {
+      if (chosen !== null && integer(event?.ctidTraderAccountId) === chosen) {
+        metadataDue = 0;
+        metadataGeneration++;
+      }
+    },
     onDisconnect() {
       active = false;
+      metadataGeneration++;
       quotes = {};
       if (!closed && !inFlight) schedule();
     }
@@ -51,6 +59,39 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     timer = setTimeout(() => { timer = null; void ready().catch(() => {}); }, wait);
     timer.unref?.();
   }
+  async function readSymbolDetails() {
+    if (metadataJob) return metadataJob;
+    const generation = metadataGeneration, account = chosen, catalog = mapped;
+    const ids = Object.values(catalog).map(row => integer(row.symbolId));
+    if (account === null || !ids.length) return;
+    const job = (async () => {
+      let details, failure;
+      try {
+        details = await wire.ask('symbol', { ctidTraderAccountId: account, symbolId: ids });
+        if (integer(details?.ctidTraderAccountId) !== account || details.symbol != null && !Array.isArray(details.symbol)) throw new Error('Risposta dettagli discordante');
+      } catch (error) {
+        failure = error;
+      }
+      if (closed || generation !== metadataGeneration || chosen !== account) return;
+      const updated = {};
+      for (const [name, light] of Object.entries(catalog)) {
+        const row = details?.symbol?.find(item => integer(item.symbolId) === integer(light.symbolId));
+        const spec = symbolDetails(row, light, assets);
+        if (failure) {
+          const detail = failure.status === 504 ? 'Timeout Open API sui dettagli strumento' :
+            failure.status === 429 ? 'Limite Open API sui dettagli strumento' : 'Acquisizione Open API dei dettagli non riuscita';
+          updated[name] = { ...(symbols[name] ?? spec), calendar: null, calendarInfo: { status: 'error', detail } };
+        } else updated[name] = spec;
+      }
+      symbols = updated;
+      const valid = Object.values(symbols).every(spec => spec.calendar);
+      metadataDue = Math.max(now() + (valid ? 15 * minute : 30_000), failure?.retryAt ?? 0);
+    })();
+    metadataJob = job;
+    try { await job; }
+    finally { if (metadataJob === job) metadataJob = null; }
+  }
+
   async function ready({ reset = false } = {}) {
     if (closed) throw new Error('Sessione demo scaduta');
     if (inFlight) return inFlight;
@@ -69,17 +110,15 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         if (!accounts.some(account => account.id === chosen)) { chosen = null; throw new Error('Conto demo da selezionare'); }
         await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
         const catalog = await wire.ask('symbols', accountPayload());
+        metadataGeneration++;
+        metadataJob = null;
         mapped = mapSymbols(catalog.symbol ?? [], settings.symbols);
         const ids = Object.values(mapped).map(row => integer(row.symbolId));
         const assetsResult = await wire.ask('assets', accountPayload());
         assets = new Map((assetsResult.asset ?? []).map(row => [integer(row.assetId), String(row.name).slice(0, 12)]));
         symbols = {};
         if (ids.length) {
-          const details = await wire.ask('symbol', { ...accountPayload(), symbolId: ids });
-          for (const [name, light] of Object.entries(mapped)) {
-            const row = (details.symbol ?? []).find(row => integer(row.symbolId) === integer(light.symbolId));
-            if (row) symbols[name] = symbolDetails(row, light, assets);
-          }
+          await readSymbolDetails();
           await wire.ask('spots', { ...accountPayload(), symbolId: ids, subscribeToSpotTimestamp: true });
         }
       }
@@ -141,7 +180,10 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     },
     async status() {
       if (!active && !inFlight && !timer) { try { await ready(); } catch { /* Return the connection status. */ } }
-      if (active) void accountSnapshot();
+      if (active) {
+        void accountSnapshot();
+        if (now() >= metadataDue) void readSymbolDetails();
+      }
       return { connected: active, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
         at: age || null, retryAt: nextReconnect || null, error };
     },

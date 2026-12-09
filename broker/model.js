@@ -26,32 +26,75 @@ export function mapSymbols(list, overrides = {}) {
   return resolved;
 }
 
+// Windows IDs used by trading platforms. IANA equivalents follow CLDR's global mapping.
+const WINDOWS_ZONES = Object.freeze({
+  'eastern standard time': 'America/New_York', 'central standard time': 'America/Chicago',
+  'gmt standard time': 'Europe/London', 'greenwich standard time': 'Atlantic/Reykjavik',
+  'w. europe standard time': 'Europe/Berlin', 'central europe standard time': 'Europe/Budapest',
+  'central european standard time': 'Europe/Warsaw', 'romance standard time': 'Europe/Paris',
+  'e. europe standard time': 'Europe/Chisinau', 'gtb standard time': 'Europe/Bucharest',
+  'fle standard time': 'Europe/Kyiv', 'aus eastern standard time': 'Australia/Sydney',
+  'south africa standard time': 'Africa/Johannesburg'
+});
+const DAY_SECONDS = 86400, WEEK_SECONDS = 7 * DAY_SECONDS;
+
 function timezone(value) {
-  if (typeof value !== 'string') return null;
-  try { return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone; }
-  catch { return null; }
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const name = value.trim(), key = name.toLowerCase();
+  const fixed = /^(?:utc|gmt)([+-])(\d{1,2})(?::00)?$/i.exec(name);
+  const zone = fixed && Number(fixed[2]) <= 14 ?
+    'Etc/GMT' + (Number(fixed[2]) ? (fixed[1] === '+' ? '-' : '+') + Number(fixed[2]) : '') :
+    Object.hasOwn(WINDOWS_ZONES, key) ? WINDOWS_ZONES[key] : name;
+  try {
+    return new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+  } catch { return null; }
+}
+
+export function symbolCalendar(row) {
+  const absent = detail => ({ calendar: null, calendarInfo: { status: 'missing', detail } });
+  const invalid = detail => ({ calendar: null, calendarInfo: { status: 'invalid', detail } });
+  if (!row) return absent('Dettaglio strumento assente dalla risposta Open API');
+  if (row.schedule == null || Array.isArray(row.schedule) && !row.schedule.length) return absent('Intervalli settimanali assenti');
+  if (row.scheduleTimeZone == null || row.scheduleTimeZone === '') return absent('Fuso delle sessioni assente');
+  const zone = timezone(row.scheduleTimeZone);
+  if (!zone) return invalid('Fuso delle sessioni non riconosciuto');
+  if (!Array.isArray(row.schedule)) return invalid('Formato degli intervalli settimanali non valido');
+  const schedule = row.schedule.map(item => ({ from: integer(item?.startSecond), to: integer(item?.endSecond) }))
+    .sort((a, b) => a.from - b.from || a.to - b.to);
+  if (schedule.some(({ from, to }) => from === null || to === null || from < 0 || from >= WEEK_SECONDS ||
+      to <= from || to > WEEK_SECONDS)) return invalid('Intervallo settimanale incompatibile');
+  if (row.holiday != null && !Array.isArray(row.holiday)) return invalid('Formato delle festività non valido');
+  const holidays = [];
+  for (const [index, item] of (row.holiday ?? []).entries()) {
+    const day = integer(item?.holidayDate), zone = timezone(item?.scheduleTimeZone);
+    const annual = item?.isRecurring ?? false;
+    const from = item?.startSecond == null ? 0 : integer(item.startSecond);
+    const end = item?.endSecond == null ? 0 : integer(item.endSecond);
+    const to = end === 0 ? DAY_SECONDS : end; // Midnight at the end of the holiday day.
+    if (!zone || day === null || day < 0 || day > 100_000 || typeof annual !== 'boolean' ||
+        from === null || to === null || from < 0 || from >= DAY_SECONDS || to <= from || to > WEEK_SECONDS) {
+      return invalid('Festività incompatibile alla riga ' + (index + 1));
+    }
+    holidays.push({ day, zone, annual, from, to });
+  }
+  holidays.sort((a, b) => a.day - b.day || a.from - b.from || a.to - b.to || a.zone.localeCompare(b.zone) || Number(a.annual) - Number(b.annual));
+  return { calendar: { zone, schedule, holidays },
+    calendarInfo: { status: 'ready', zone, sessions: schedule.length, holidays: holidays.length } };
 }
 
 export function symbolDetails(row, light, assets) {
-  const digits = integer(row.digits), lot = positive(row.lotSize), zone = timezone(row.scheduleTimeZone);
-  const schedule = (row.schedule ?? []).map(item => ({ from: integer(item.startSecond), to: integer(item.endSecond) }));
-  const validSchedule = schedule.length && schedule.every(x => x.from >= 0 && x.from !== null && x.to > x.from && x.to <= 604800);
-  const holidays = (row.holiday ?? []).map(item => ({ day: integer(item.holidayDate),
-    zone: timezone(item.scheduleTimeZone), annual: item.isRecurring === true,
-    from: integer(item.startSecond) ?? 0, to: integer(item.endSecond) ?? 86400 }));
-  const calendar = zone && validSchedule && holidays.every(x => x.zone && x.day > 0 && x.from >= 0 && x.to > x.from && x.to <= 86400) ?
-    { zone, schedule, holidays } : null;
+  const digits = integer(row?.digits), lot = positive(row?.lotSize);
   return { brokerName: String(light.symbolName).slice(0, 60), digits: digits >= 0 && digits <= 8 && digits !== null ? digits : null,
     tickSize: digits >= 0 && digits <= 8 && digits !== null ? 10 ** -digits : null,
     tickSizeKind: 'incremento teorico desunto dalle cifre', contractSize: lot ? lot / 100 : null,
-    minUnits: positive(row.minVolume) ? Number(row.minVolume) / 100 : null,
-    stepUnits: positive(row.stepVolume) ? Number(row.stepVolume) / 100 : null,
-    minLot: lot && positive(row.minVolume) ? Number(row.minVolume) / lot : null,
-    lotStep: lot && positive(row.stepVolume) ? Number(row.stepVolume) / lot : null,
+    minUnits: positive(row?.minVolume) ? Number(row?.minVolume) / 100 : null,
+    stepUnits: positive(row?.stepVolume) ? Number(row?.stepVolume) / 100 : null,
+    minLot: lot && positive(row?.minVolume) ? Number(row?.minVolume) / lot : null,
+    lotStep: lot && positive(row?.stepVolume) ? Number(row?.stepVolume) / lot : null,
     quoteCurrency: assets.get(positive(light.quoteAssetId)) ?? null,
-    commission: typeof row.commissionType === 'number' || typeof row.commissionType === 'string' ?
-      { type: row.commissionType, rawRate: integer(row.preciseTradingCommissionRate) } : null,
-    leverageId: positive(row.leverageId), calendar };
+    commission: typeof row?.commissionType === 'number' || typeof row?.commissionType === 'string' ?
+      { type: row?.commissionType, rawRate: integer(row?.preciseTradingCommissionRate) } : null,
+    leverageId: positive(row?.leverageId), ...symbolCalendar(row) };
 }
 
 function decodeBar(row, frame) {

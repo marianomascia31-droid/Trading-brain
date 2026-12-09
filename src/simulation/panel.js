@@ -1,3 +1,4 @@
+import { brokerCalendarLabel } from '../broker/calendar.js';
 import { memoryHistoryCache } from './history-cache.js';
 import { LIMIT_LABELS } from './request-queue.js';
 import { acquireSimulationHistory } from './acquire.js';
@@ -652,7 +653,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
       if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
-      if (source === 'ctrader' && !(account && instrument?.brokerCalendar)) throw new Error('Collega un conto demo con strumento e calendario disponibili');
+      if (source === 'ctrader' && !account) throw new Error('Collega e seleziona un conto demo cTrader');
+      if (source === 'ctrader' && !instrument?.brokerCalendar) throw new Error(brokerCalendarLabel(instrument));
       if (source === 'twelve' && baseInstrument?.brokerOnly) throw new Error('CFD cTrader: seleziona cTrader demo come fonte');
       if (!instrument || !(from < end)) throw new Error('Intervallo date non valido');
       if (inputs.variant.value === 'opening-pulse') opening = openingSettings({ dailyLimit: Number(inputs.dailyLimit.value) });

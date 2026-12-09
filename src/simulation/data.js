@@ -107,10 +107,10 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   const series = {}, warnings = [];
   for (const [frame, rows] of input) {
     const brokerRows = canonicalBroker ? rows.map(row => {
-      const t = parseTimestamp(row.datetime), end = parseTimestamp(row.end_utc);
+      const t = parseTimestamp(row[timestamp]), sourceAt = parseTimestamp(row.datetime), end = parseTimestamp(row.end_utc);
       const [o, h, l, c] = ['open', 'high', 'low', 'close'].map(key => Number(row[key]));
-      const bar = { t, sourceAt: t, end, o, h, l, c, ...(row.volume && Number.isFinite(Number(row.volume)) ? { volume: Number(row.volume) } : {}) };
-      if (end - t !== simulationFrameSize(frame) || ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
+      const bar = { t, sourceAt, end, o, h, l, c, ...(row.volume && Number.isFinite(Number(row.volume)) ? { volume: Number(row.volume) } : {}) };
+      if (end - t !== simulationFrameSize(frame) || sourceAt < t || sourceAt >= end || ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
           l > Math.min(o, c) || h < Math.max(o, c) || brokerBarStatus(instrument, frame, bar)) throw new Error('Barra cTrader incompatibile con il calendario corrente');
       return bar;
     }).sort((a, b) => a.t - b.t) : null;

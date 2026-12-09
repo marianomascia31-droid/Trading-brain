@@ -21,7 +21,7 @@ function limiter(limit) {
   };
 }
 
-export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisconnect } = {}) {
+export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbolChanged, onDisconnect } = {}) {
   let socket, opening, heartbeat, nextHistory = 0, cooldown = 0, waitingHistory = 0, waitingOther = 0;
   const pending = new Map(), rate = limiter(20);
   function dropped(current) {
@@ -55,6 +55,7 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
         if (socket !== current || typeof event.data !== 'string' || event.data.length > 12_000_000) return;
         let message;
         try { message = JSON.parse(event.data); } catch { return; }
+        if (message.payloadType === 2120) { onSymbolChanged?.(message.payload); return; }
         if (message.payloadType === 2131) { onSpot?.(message.payload); return; }
         if ([2164, 2148, 2147].includes(message.payloadType)) { current.close(); return; }
         const job = pending.get(message.clientMsgId);

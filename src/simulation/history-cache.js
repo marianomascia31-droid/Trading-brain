@@ -100,7 +100,8 @@ export function memoryHistoryCache() {
 }
 
 export async function collectHistoryFrame(queue, cache, instrument, frame, { from, end, now, signal, notify, reuse }) {
-  const key = instrument.id + '|' + frame;
+  const calendar = instrument.brokerSource ? '|cTrader-calendar-v1|' + JSON.stringify(instrument.brokerCalendar) : '';
+  const key = instrument.id + '|' + frame + calendar;
   let history = await cache.read(key);
   const to = Math.min(end, now() - GRACE);
   const ranges = missingHistoryRanges(instrument, frame, from, to, reuse ? history : empty(), now()).reverse();

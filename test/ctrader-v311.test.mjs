@@ -83,7 +83,7 @@ test('sessione Open API limita conti demo e associa le letture al conto selezion
           calls.push([operation, args.ctidTraderAccountId]);
           return {
             accounts, symbols: { symbol: [light] }, assets: { asset: [{ assetId: 1, name: 'USD' }] },
-            symbol: { symbol: [schedule] }, trader: { trader: { balance: 100000, depositAssetId: 1, leverageInCents: 2000 } },
+            symbol: { ctidTraderAccountId: 101, symbol: [schedule] }, trader: { trader: { balance: 100000, depositAssetId: 1, leverageInCents: 2000 } },
             pnl: { moneyDigits: 2, positionUnrealizedPnL: [{ netUnrealizedPnL: -450 }] },
             leverage: { leverage: { tiers: [{ volume: 100_000, leverage: 20 }] } },
             margin: { moneyDigits: 2, margin: [{ buyMargin: 300, sellMargin: 320 }] },
@@ -351,4 +351,143 @@ test('la fonte live viene ripristinata per la stessa installazione e resta isola
   assert.deepEqual(createBrowserPlatform('preview', browser).readMarketSource(), { source: 'twelve', account: null });
   reopened.writeMarketSource('twelve', null);
   assert.deepEqual(first.readMarketSource(), { source: 'twelve', account: null });
+});
+
+test('calendario completo Open API: XAU/USD e quattro CFD, stringhe numeriche, zone Windows e pause', () => {
+  const holidayDate = Date.parse('2026-03-16T00:00Z') / 86_400_000;
+  const cases = [
+    ['XAUUSD', 'Eastern Standard Time', /^America\/New_York$/],
+    ['US500', 'Central Standard Time', /^America\/Chicago$/],
+    ['NAS100', 'GMT Standard Time', /^Europe\/London$/],
+    ['DJ30', 'E. Europe Standard Time', /^Europe\/Chisinau$/],
+    ['DE40', 'W. Europe Standard Time', /^Europe\/Berlin$/]
+  ];
+  const mapped = mapSymbols(cases.map(([symbolName], index) => ({ symbolName, symbolId: index + 10 })));
+  assert.deepEqual(Object.keys(mapped), ['XAU/USD', 'USA500', 'US100', 'US30', 'GER40']);
+  for (const [symbolName, zone, expected] of cases) {
+    const spec = symbolDetails({
+      scheduleTimeZone: zone, schedule: [{ startSecond: '120600', endSecond: '147600' }],
+      holiday: [{ scheduleTimeZone: zone, holidayDate: String(holidayDate), isRecurring: false, startSecond: '36000', endSecond: '0' }]
+    }, { symbolName }, new Map());
+    assert.match(spec.calendar.zone, expected);
+    assert.deepEqual(spec.calendarInfo, { status: 'ready', zone: spec.calendar.zone, sessions: 1, holidays: 1 });
+    assert.equal(spec.calendar.holidays[0].to, 86400);
+  }
+  const spec = symbolDetails({
+    scheduleTimeZone: 'Eastern Standard Time',
+    schedule: [{ startSecond: 86400, endSecond: 147600 }, { startSecond: 151200, endSecond: 172800 }]
+  }, light, new Map());
+  const instrument = { brokerSource: 'ctrader', brokerCalendar: spec.calendar };
+  const time = Date.parse;
+  assert.equal(hasGap(instrument, time('2026-03-16T21:00Z'), time('2026-03-16T22:00Z')), false);
+  assert.match(brokerBarStatus(instrument, 'M15', { t: time('2026-03-16T20:55Z'), end: time('2026-03-16T21:10Z') }), /cavallo/);
+  assert.equal(brokerBarStatus(instrument, 'M5', { t: time('2026-03-16T22:00Z'), end: time('2026-03-16T22:05Z') }), null);
+});
+
+test('calendario assente e calendario incompatibile producono motivi espliciti e nessuna barra operativa', async () => {
+  const values = [undefined, { ...schedule, scheduleTimeZone: 'sconosciuta' },
+    { ...schedule, holiday: [{ holidayDate: 'non-valida' }] }];
+  const client = createBrokerClient(async () => Response.json({ bars: decodeBars([raw], 'M5', base, base + 1) }));
+  for (const [index, row] of values.entries()) {
+    const { calendar, calendarInfo } = symbolDetails(row, light, new Map());
+    assert.equal(calendarInfo.status, index === 0 ? 'missing' : 'invalid');
+    const result = await client.read({ instrument: { id: 'XAU/USD', brokerAccount: 101, brokerCalendar: calendar,
+      brokerCalendarInfo: calendarInfo }, frame: 'M5', limit: 1, now: () => base + 10 * minute });
+    assert.equal(result.displayBars.length, 1);
+    assert.equal(result.bars.length, 0);
+    assert.equal(result.validation.blocked, true);
+    assert.match(result.displayBars[0].exclusion, index === 0 ? /assente/ : /incompatibile/);
+  }
+});
+
+test('un errore sui dettagli simbolo mantiene le quotazioni e ritenta il calendario in sola lettura', async () => {
+  let clock = base, calls = 0, emit;
+  const demo = createDemoSession(settings, { access: 'fixture', expiry: base + 20 * minute }, {
+    now: () => clock, protocol({ onSpot }) {
+      emit = onSpot;
+      return { connected: true, connect() {}, close() {},
+        async ask(operation) {
+          if (operation === 'symbol') {
+            if (++calls === 1) throw Object.assign(new Error('timeout'), { status: 504 });
+            return { ctidTraderAccountId: 101, symbol: [{ ...schedule, scheduleTimeZone: 'Eastern Standard Time' }] };
+          }
+          return { accounts: { permissionScope: 'SCOPE_VIEW', ctidTraderAccount: [{ ctidTraderAccountId: 101 }] },
+            symbols: { symbol: [light] }, assets: {}, trader: {} }[operation] ?? {};
+        } };
+    }
+  });
+  try {
+    await demo.select(101);
+    emit({ ctidTraderAccountId: 101, symbolId: 7, bid: 200040000, ask: 200060000, timestamp: base });
+    const first = await demo.status();
+    assert.equal(first.connected, true);
+    assert.equal(first.symbols['XAU/USD'].calendarInfo.status, 'error');
+    assert.equal(first.quotes['XAU/USD'].at, base);
+    clock += 31_000;
+    await demo.status();
+    const next = await demo.status();
+    assert.equal(next.symbols['XAU/USD'].calendar.zone, 'America/New_York');
+    assert.equal(next.symbols['XAU/USD'].calendarInfo.status, 'ready');
+    assert.equal(calls, 2);
+  } finally { demo.close(); }
+});
+
+test('i sei timeframe cTrader rispettano chiusura e grace; la V3.11.1 senza calendario resta a 0 e il recupero completa il warm-up', async () => {
+  const { createMultiData, ingestNative, dataStatus } = await import('../src/multi-timeframe/data.js');
+  const { ingestOpeningMinutes, createOpeningBook } = await import('../src/price-action/opening-pulse.js');
+  const { calendar } = symbolDetails({ scheduleTimeZone: 'UTC', schedule: [{ startSecond: 0, endSecond: 604800 }] }, light, new Map());
+  const valid = { id: 'XAU/USD', market: 'fx', brokerSource: 'ctrader', brokerAccount: 101, brokerCalendar: calendar };
+  const archive = createMultiData(valid);
+  for (const [frame, step] of Object.entries(PERIOD_MS)) {
+    const anchor = Math.floor(base / step) * step;
+    const rows = Array.from({ length: 60 }, (_, index) => ({ ...raw, utcTimestampInMinutes: (anchor - (59 - index) * step) / minute }));
+    const last = anchor + step;
+    const client = createBrokerClient(async () => Response.json({ bars: decodeBars(rows, frame, 0, last) }));
+    const previous = await client.read({ instrument: { ...valid, brokerCalendar: null }, frame, limit: 60, now: () => last });
+    assert.equal(previous.bars.length, 0);
+    const current = await client.read({ instrument: valid, frame, limit: 60, now: () => last });
+    assert.equal(current.bars.length, 60);
+    assert.equal(inspectBars(valid, frame, current.bars, last).confirmed.length, 59);
+    assert.equal(inspectBars(valid, frame, current.bars, last + minute).confirmed.length, 60);
+    if (frame === 'M1') {
+      const book = createOpeningBook();
+      ingestOpeningMinutes(book, current.bars, last);
+      assert.equal(book.minutes[anchor], undefined);
+      ingestOpeningMinutes(book, current.bars, last + minute);
+      assert.equal(book.minutes[anchor].end, last);
+    } else {
+      const received = Math.max(archive.asOf + minute, last);
+      ingestNative(archive, frame, { ...previous, requestedAt: received, observedAt: received });
+      assert.equal(dataStatus(archive, frame, received).availableBars, 0);
+      ingestNative(archive, frame, { ...current, requestedAt: received + minute, observedAt: received + minute });
+      assert.equal(dataStatus(archive, frame, received + minute).availableBars, 60);
+    }
+  }
+});
+
+test('Strategy Lab e Replay condividono lo storico confermato; CSV mantiene il primo tick separato dal bucket', async () => {
+  const { acquireSimulationHistory } = await import('../src/simulation/acquire.js');
+  const { memoryHistoryCache } = await import('../src/simulation/history-cache.js');
+  const { createSimulation, runComparison } = await import('../src/simulation/replay.js');
+  const { historyCsv } = await import('../src/simulation/history.js');
+  const { importCsv } = await import('../src/simulation/data.js');
+  const { calendar } = symbolDetails({ scheduleTimeZone: 'UTC', schedule: [{ startSecond: 0, endSecond: 604800 }] }, light, new Map());
+  const instrument = { id: 'XAU/USD', market: 'fx', brokerSource: 'ctrader', brokerAccount: 101, brokerCalendar: calendar };
+  const options = { start: base, end: base + 60 * minute, frame: 'M5', variant: 'baseline', variants: ['baseline'], historical: true };
+  const rawRows = Array.from({ length: 100 }, (_, index) => ({ ...raw, utcTimestampInMinutes: base / minute + (index - 85) * 5 + 2 }));
+  const client = createBrokerClient(async url => {
+    const params = new URL(url, 'https://test.invalid').searchParams;
+    return Response.json({ bars: decodeBars(rawRows, 'M5', Number(params.get('from')), Number(params.get('before'))) });
+  });
+  const dataset = await acquireSimulationHistory({ ...client, sourceName: 'cTrader demo' }, instrument, options,
+    { cache: memoryHistoryCache(), now: () => options.end + minute });
+  assert.ok(dataset.series.M5.length >= 44);
+  assert.ok(dataset.series.M5.every(bar => bar.availableAt === bar.end + minute));
+  const csv = historyCsv(dataset, { ...options, frames: ['M5'] });
+  const imported = importCsv(csv, instrument, 'M5', options.end + minute);
+  assert.deepEqual(imported.series.M5.map(({ t, sourceAt }) => [t, sourceAt]), dataset.series.M5.map(({ t, sourceAt }) => [t, sourceAt]));
+  const replay = createSimulation(dataset, options);
+  while (replay.step()) { /* Advance on available candles only. */ }
+  assert.equal(replay.report().processed, runComparison(dataset, options)[0].processed);
+  assert.ok(replay.report().processed > 0);
 });

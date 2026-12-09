@@ -1,3 +1,4 @@
+import { brokerCalendarLabel, brokerWindows } from '../broker/calendar.js';
 import { frames, GRACE, hasGap, inspectBars, nyDate, session } from '../market.js';
 import { CONTEXT_WARMUP, createMarketIntelligence, updateMarketIntelligence } from '../intelligence/context.js';
 import { aggregateBars, SOURCES } from '../multi-timeframe/aggregation.js';
@@ -15,8 +16,25 @@ export function localHistoryPossible(source, target, instrument) {
 }
 
 export function historicalWarmup(instrument, timeframe, start) {
-  const size = frames[timeframe]?.ms;
+  const size = timeframe === 'M1' ? null : frames[timeframe]?.ms;
   if (!size) return start - 5 * DAY;
+  if (instrument.brokerSource) {
+    if (!instrument.brokerCalendar) throw new RangeError(brokerCalendarLabel(instrument));
+    const limit = start - GRACE, floor = limit - 365 * DAY;
+    const windows = brokerWindows(instrument.brokerCalendar, floor, limit);
+    const coarse = ['H1', 'H4', 'D1'].includes(timeframe);
+    const slots = new Set();
+    for (const window of windows.reverse()) {
+      const first = (coarse ? Math.floor : Math.ceil)(Math.max(floor, window.start) / size) * size;
+      const last = Math.min(limit - size, coarse ? window.end - 1 : window.end - size);
+      for (let t = Math.floor(last / size) * size; t >= first; t -= size) {
+        slots.add(t);
+        // Keep extra history for broker periods whose opening tick differs from the bucket edge.
+        if (slots.size >= CONTEXT_WARMUP + 5) return Math.max(floor, t - size);
+      }
+    }
+    throw new RangeError('Calendario cTrader insufficiente per il warm-up ' + timeframe);
+  }
   let remaining = CONTEXT_WARMUP + 1;
   for (let day = nyDate(start) + DAY; day >= nyDate(start) - 370 * DAY; day -= DAY) {
     const hours = session(instrument.market, day, instrument);

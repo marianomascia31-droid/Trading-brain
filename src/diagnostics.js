@@ -2,7 +2,7 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.11.1';
+export const APP_VERSION = '3.11.2';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
@@ -31,7 +31,7 @@ function aggregation(entry, info) {
   return source + (proofs.length ? ' · ' + proofs.join(' / ') : ' · nessuna verifica locale');
 }
 
-export function renderDiagnostics(panel, { monitor, selected, operational, apiBudget, hasKey, online, pending, failure, isolated, provider = 'Twelve Data' }) {
+export function renderDiagnostics(panel, { monitor, selected, operational, apiBudget, hasKey, online, pending, failure, isolated, calendar, provider = 'Twelve Data' }) {
   if (!panel.open) return;
   const now = Math.max(Date.now(), monitor?.asOf ?? 0);
   const budget = budgetStatus(apiBudget ?? createBudget(), now);
@@ -47,6 +47,7 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
   };
   add('Versione', 'Trading Brain ' + APP_VERSION + (isolated ? ' · anteprima isolata' : ''));
   add('Connessione ' + provider, connection({ monitor, selected, hasKey, online, pending, budget, now, failure, provider }));
+  if (calendar) add('Calendario', calendar);
   add('Ultima candela ricevuta ' + selected, range(lastReceived) + (lastReceived?.displayOnly ? ' · solo grafico' : ''));
   add('Ultima candela confermata ' + selected, range(lastConfirmed));
   if (provider === 'Twelve Data') {
