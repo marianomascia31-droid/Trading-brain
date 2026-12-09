@@ -4,7 +4,7 @@ import { aggregateBars, compareBuckets, SOURCES } from './aggregation.js';
 
 export const FRAME_ORDER = ['D1', 'H4', 'H1', 'M15', 'M5'];
 const ASCENDING = [...FRAME_ORDER].reverse();
-const LIMITS = { M5: 1600, M15: 1000, H1: 800, H4: 650, D1: 650 };
+const LIMITS = { M1: 300, M5: 1600, M15: 1000, H1: 800, H4: 650, D1: 650 };
 const VERIFIED = 3;
 const RECHECK = 1440 * MINUTE;
 const WARMUP_RETRY = 360 * MINUTE;
@@ -24,7 +24,7 @@ const newSeries = () => ({
 });
 export const createMultiData = instrument => ({
   instrument: { ...instrument }, asOf: 0,
-  series: Object.fromEntries(ASCENDING.map(frame => [frame, newSeries()]))
+  series: Object.fromEntries((instrument.brokerSource ? ['M1', ...ASCENDING] : ASCENDING).map(frame => [frame, newSeries()]))
 });
 
 function advanceClock(state, asOf) {
@@ -133,7 +133,7 @@ function advanceSeries(state, frame, asOf, onUsed) {
 }
 
 export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt, targets = ASCENDING, onUsed } = {}) {
-  const series = state.series[frame];
+  const series = frame === 'M1' && state.instrument.brokerSource ? state.series.M1 ??= newSeries() : state.series[frame];
   if (!series || !Number.isFinite(requestedAt) || !Number.isFinite(observedAt) ||
       requestedAt > observedAt || asOf < observedAt) throw new RangeError('Batch multi-timeframe non valido');
   if (series.requestedAt >= requestedAt) return false;
@@ -167,6 +167,7 @@ export function ingestNative(state, frame, { bars, displayBars, validation, requ
       bar.end + GRACE <= requestedAt)) series.receivedAt = observedAt;
   series.revisions = revisions;
   series.error = null;
+  if (frame === 'M1') return true;
   for (const target of targets) {
     if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf, onUsed);
   }
@@ -174,7 +175,7 @@ export function ingestNative(state, frame, { bars, displayBars, validation, requ
 }
 
 export function recordFeedFailure(state, frame, error, now, priority = 'analysis') {
-  const series = state.series[frame];
+  const series = state.series[frame] ??= newSeries();
   const attempts = (series.error?.attempts ?? 0) + 1;
   const access = [401, 403, 404].includes(error.status);
   const delay = Math.min(60, (access ? 15 : 3) * 2 ** Math.min(5, attempts - 1)) * MINUTE;
@@ -186,11 +187,14 @@ export function recordFeedFailure(state, frame, error, now, priority = 'analysis
 
 export function dataStatus(state, frame, asOf) {
   if (!Number.isFinite(asOf) || asOf < state.asOf) throw new RangeError('Riprodurre le osservazioni prima di leggere uno snapshot storico');
-  const series = state.series[frame], last = series.intelligence?.history.at(-1);
-  const inspection = last && inspectBars(state.instrument, frame, [last], asOf);
+  const series = state.series[frame] ?? newSeries();
+  const history = frame === 'M1' ? series.native : series.intelligence?.history ?? [];
+  const last = history.at(-1), quote = series.display?.find(bar => bar.t > (last?.t ?? Infinity));
+  const inspection = last && inspectBars(state.instrument, frame, quote && state.instrument.brokerSource ? [last, { ...quote, provisional: true }] : [last], asOf);
+  const requiredBars = frame === 'M1' ? 1 : CONTEXT_WARMUP;
   const stale = Boolean(inspection?.stale);
   const disputed = series.lastDisputeAt !== null &&
-    series.intelligence.history.slice(-300)[0]?.t <= series.lastDisputeAt;
+    history.slice(-300)[0]?.t <= series.lastDisputeAt;
   const localFresh = last?.source === 'local' && !stale && !disputed &&
     series.verified[last.sourceFrame]?.verifiedAt != null && !state.series[last.sourceFrame].revisions && series.receivedAt !== null && asOf - series.receivedAt <= RECHECK;
   const error = localFresh ? null : series.error;
@@ -199,13 +203,15 @@ export function dataStatus(state, frame, asOf) {
   const message = disputed ? 'Divergenza tra aggregato e dato nativo' :
     series.validation?.blocked ? 'Validazione locale · segnali sospesi' : series.revisions ? 'Revisioni del dato nativo' : series.gap ? 'Lacuna nel feed' :
     error?.message ?? (stale ? 'Dati obsoleti' : last?.source === 'local' && !localFresh ? 'Verifica nativa scaduta' :
-      !last ? 'In attesa di dati' : series.intelligence.history.length < CONTEXT_WARMUP ? 'Storico insufficiente' :
+      !last ? 'In attesa di dati' : history.length < requiredBars ? 'Storico insufficiente' :
       inspection.message);
-  return { status: unhealthy ? 'degraded' : !last ? 'missing' : series.intelligence.history.length < CONTEXT_WARMUP ? 'warming' : 'ready',
-    availableBars: series.intelligence?.history.length ?? 0, requiredBars: CONTEXT_WARMUP,
+  return { status: unhealthy ? 'degraded' : !last ? 'missing' : history.length < requiredBars ? 'warming' : 'ready',
+    availableBars: history.length, requiredBars,
+    provider: state.instrument.brokerSource ? 'cTrader demo' : 'Twelve Data',
+    expectedCloseAt: inspection?.expectedEnd ?? null,
     nativeBars: series.native.length,
     message, stale, source: last?.source ?? null, sourceFrame: last?.sourceFrame ?? null, lastPrice: last?.c ?? null,
-    lastCloseAt: last?.end ?? null, lastConfirmedBars: series.intelligence?.history.slice(-3).map(bar => bar.end) ?? [], lastObservationAt: series.intelligence?.observedAt ?? null,
+    lastCloseAt: last?.end ?? null, lastConfirmedBars: history.slice(-3).map(bar => bar.end), lastObservationAt: series.intelligence?.observedAt ?? series.receivedAt,
     ageMs: last ? asOf - last.end : null, retryAt: series.error?.retryAt ?? null };
 }
 
@@ -221,6 +227,7 @@ export function synchronizedFrames(state, asOf) {
 
 export function refreshDue(state, frame, now) {
   const series = state.series[frame];
+  if (!series) return true;
   if (series.error?.retryAt > now) return false;
   if (warmupRequest(state, frame, now)) return true;
   if (['H4', 'D1'].includes(frame) && (series.validation?.blocked || series.gap) &&
@@ -231,16 +238,17 @@ export function refreshDue(state, frame, now) {
 
 export function requestAnchor(state, frame) {
   // Before recovering a gap, retain the last contiguous candle as the paging anchor.
-  return state.series[frame].intelligence?.history.at(-1);
+  return frame === 'M1' ? state.series.M1?.native.at(-1) : state.series[frame].intelligence?.history.at(-1);
 }
 
 export function warmupRequest(state, frame, now) {
   const series = state.series[frame];
+  if (frame === 'M1') return 0;
   if (series.warmupAttemptAt != null && now - series.warmupAttemptAt < WARMUP_RETRY) return 0;
   if (frame === 'H4' || frame === 'D1') {
     return (series.intelligence?.history.length ?? 0) < CONTEXT_WARMUP ? 600 : 0;
   }
-  if (frame === 'H1' && (state.series.H4.intelligence?.history.length ?? 0) < CONTEXT_WARMUP &&
+  if (!state.instrument.brokerSource && frame === 'H1' && (state.series.H4.intelligence?.history.length ?? 0) < CONTEXT_WARMUP &&
       series.native.length < 4 * CONTEXT_WARMUP) return 480;
   return 0;
 }

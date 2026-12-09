@@ -185,7 +185,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         if (now() >= metadataDue) void readSymbolDetails();
       }
       return { connected: active, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
-        at: age || null, retryAt: nextReconnect || null, error };
+        at: age || null, retryAt: nextReconnect || null, historyBudget: wire.historyBudget?.(), error };
     },
     async history(name, frame, before, from, limit, requestedAccount) {
       await ready();

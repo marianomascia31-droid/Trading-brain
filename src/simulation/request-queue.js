@@ -31,7 +31,7 @@ export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait } 
       const controller = new AbortController();
       const cancel = () => controller.abort();
       signal?.addEventListener('abort', cancel, { once: true });
-      const timeout = setTimeout(cancel, 15_000);
+      const timeout = setTimeout(() => controller.abort('timeout'), 15_000);
       let failure;
       try {
         notify?.({ phase: 'request', frame: request.frame });
@@ -44,7 +44,7 @@ export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait } 
       }
       assertActive(signal);
       const limited = failure.kind === 'budget' || failure.status === 429;
-      const recoverable = failure.kind === 'network' || failure.httpStatus >= 500;
+      const recoverable = ['network', 'timeout'].includes(failure.kind) || failure.httpStatus >= 500;
       if (!limited && !(recoverable && transient++ < 2)) throw failure;
       // Honor server or local deadlines. Repeated provider denials without a reported reset back off.
       const clock = now();
@@ -56,7 +56,7 @@ export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait } 
       const reported = Number.isFinite(failure.retryAt) ? failure.retryAt : clock + (failure.retryAfterMs ?? fallback);
       const retryAt = Math.max(reported, clock + (backoff || 1000));
       notify?.({ phase: 'waiting', frame: request.frame, retryAt, limit: failure.limit ??
-        (failure.status === 429 ? 'provider-rate' : null), detail: failure.message });
+        (failure.status === 429 ? (request.instrument?.brokerSource ? 'ctrader-rate' : 'provider-rate') : null), detail: failure.message });
       while (now() < retryAt) await sleep(Math.min(30_000, retryAt - now()), signal);
     }
   }

@@ -1,4 +1,4 @@
-import { brokerCalendarLabel } from './broker/calendar.js';
+import { brokerCalendarLabel, isBrokerCoarse } from './broker/calendar.js';
 import { createBrokerClient } from './broker/client.js';
 import { createBrokerPanel } from './broker/panel.js';
 import { createSetupControls } from './institutional/setup-controls.js';
@@ -19,9 +19,9 @@ import { createChart, chartBars } from './chart.js';
 import { marketContext, updateMarketIntelligence } from './intelligence/context.js';
 import { intelligenceSeries } from './intelligence/integration.js';
 import { createIntelligencePanel } from './intelligence/panel.js';
-import { dataStatus, ingestNative, recordFeedFailure, requestAnchor, warmupRequest } from './multi-timeframe/data.js';
+import { dataStatus, ingestNative, recordFeedFailure, refreshDue, requestAnchor, warmupRequest } from './multi-timeframe/data.js';
 import { multiTimeframeContext, resolveRoles } from './multi-timeframe/analysis.js';
-import { multiDataFor } from './multi-timeframe/integration.js';
+import { migrateBrokerTiming, multiDataFor } from './multi-timeframe/integration.js';
 import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } from './multi-timeframe/budget.js';
 import { createRoleInputs, renderMultiPanel } from './multi-timeframe/panel.js';
 import { renderDiagnostics } from './diagnostics.js';
@@ -67,7 +67,7 @@ let running = false, rerun = false, credentialVersion = 0;
 let scannerCursor = 0, openingCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
 const savedMarket = platform.readMarketSource();
 let marketSource = savedMarket.source, brokerAccount = savedMarket.account, brokerStatus = {}, switchingSource = 0;
-let loadingSource = null, sourceError = '';
+let loadingSource = null, sourceError = '', brokerWakeup, brokerWakeupAt = 0;
 const brokerApi = createBrokerClient();
 const sourceReady = () => marketSource === 'twelve' ? Boolean(key) :
   Boolean(brokerStatus.connected && brokerAccount && brokerStatus.selected === brokerAccount);
@@ -77,7 +77,9 @@ function marketInstrument(symbol) {
     brokerAccount: brokerStatus.selected, brokerCalendar: spec.calendar, brokerCalendarInfo: spec.calendarInfo } : null;
 }
 const calendarStamp = instrument => JSON.stringify(instrument?.brokerCalendar ?? null);
-const calendarRequested = series => series.brokerCalendarAttempt ?? series.brokerCalendarStamp;
+const calendarRequested = series => series?.brokerCalendarAttempt ?? series?.brokerCalendarStamp;
+const brokerRetryAt = () => Math.max(brokerStatus.historyBudget?.retryAt ?? 0, brokerApi.retryAt);
+const brokerBudget = () => ({ ...brokerStatus.historyBudget, retryAt: brokerRetryAt() });
 const brokerCalendarChanged = (status, previous) =>
   [...new Set([...Object.keys(status.symbols ?? {}), ...Object.keys(previous.symbols ?? {})])].some(symbol =>
     JSON.stringify(status.symbols?.[symbol]?.calendar ?? null) !== JSON.stringify(previous.symbols?.[symbol]?.calendar ?? null));
@@ -110,6 +112,19 @@ const triggerFor = root => {
   const resolved = rolesFor(root);
   return resolved.trigger ?? resolved.setup;
 };
+function scheduleBrokerResume() {
+  const at = brokerRetryAt();
+  if (at <= Date.now() || at === brokerWakeupAt) return;
+  clearTimeout(brokerWakeup);
+  brokerWakeupAt = at;
+  brokerWakeup = setTimeout(() => {
+    brokerWakeupAt = 0;
+    if (marketSource === 'ctrader' && platform.visible()) {
+      if (brokerRetryAt() > Date.now()) scheduleBrokerResume();
+      else void refresh();
+    }
+  }, at - Date.now() + 100);
+}
 function renderBrokerQuote() {
   const panel = $('broker-chart-quote'), quote = liveQuotes()[id];
   panel.hidden = !quote?.at;
@@ -125,7 +140,8 @@ async function activateMarket(source, { restore = false } = {}) {
   try {
     const nextStore = source === 'ctrader' ? await platform.openBrokerState(account) : twelveStore;
     if (!nextStore) throw new Error('Archivio locale della fonte non disponibile');
-    const next = await nextStore.read();
+    let next = await nextStore.read();
+    if (source === 'ctrader' && next.brokerTimingVersion !== 2) next = await nextStore.update(migrateBrokerTiming);
     if (sequence !== switchingSource || !restore && source === 'ctrader' && account !== brokerStatus.selected) return;
     if (!restore) platform.writeMarketSource(source, account);
     credentialVersion++;
@@ -158,6 +174,7 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
     const previous = brokerStatus;
     brokerStatus = status;
     if (marketSource !== 'ctrader' || loadingSource) return;
+    scheduleBrokerResume();
     if (status.selected !== brokerAccount && status.selected && status.connected) {
       void activateMarket('ctrader').catch(error => { sourceError = error.message; render(); });
     } else if (sourceReady() && brokerCalendarChanged(status, previous)) {
@@ -178,6 +195,10 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
       void refresh();
     }
     if (JSON.stringify(status.symbols?.[id]?.calendarInfo) !== JSON.stringify(previous.symbols?.[id]?.calendarInfo)) render();
+    if ($('multi-timeframe').open || $('diagnostics').open) {
+      const current = status.historyBudget, before = previous.historyBudget;
+      if (current?.usedMinute !== before?.usedMinute || current?.retryAt !== before?.retryAt || current?.pending !== before?.pending) render();
+    }
     renderBrokerQuote();
     if (liveTab === 'scanner') renderLivePanels();
   },
@@ -195,7 +216,10 @@ setInterval(() => {
     void brokerPanel.refresh();
   }
 }, 1200);
-setInterval(() => { void refreshChart(); }, 12_000);
+setInterval(() => {
+  void refreshChart();
+  void refreshBrokerMinutes();
+}, 12_000);
 const oauthReturn = new URL(location.href);
 if (oauthReturn.searchParams.has('broker')) {
   const result = oauthReturn.searchParams.get('broker');
@@ -496,6 +520,7 @@ function render() {
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
     hasKey: sourceReady(), provider: marketSource === 'ctrader' ? 'cTrader demo' : 'Twelve Data', online: platform.online(), pending: pending.has(selected()),
+    brokerBudget: marketSource === 'ctrader' ? brokerBudget() : null,
     calendar: marketSource === 'ctrader' ? brokerCalendarLabel(currentInstrument(id)) : null,
     failure: failures.get(selected()) ?? (marketSource === 'ctrader' ? sourceError || brokerStatus.error : null), isolated: isolatedPreview
   });
@@ -517,8 +542,10 @@ function render() {
     const profile = state.multiProfile ?? 'intraday';
     const roles = state.multiRoles?.[profile];
     renderMultiPanel(panel, multi ? multiTimeframeContext(multi, now, { profile, roles }) : null,
-      budgetStatus(state.apiBudget ?? createBudget(), now), profile, formatPrice,
-      !sourceReady() ? 'Fonte dati non collegata.' : !platform.online() ? 'Offline · contesto dalla cache.' : '');
+      marketSource === 'ctrader' ? { provider: 'cTrader demo', ...brokerBudget() } :
+        { provider: 'Twelve Data', ...budgetStatus(state.apiBudget ?? createBudget(), now) }, profile, formatPrice,
+      !sourceReady() ? 'Fonte dati non collegata.' : !platform.online() ? 'Offline · contesto dalla cache.' : '',
+      multi && marketSource === 'ctrader' ? dataStatus(multi, 'M1', now) : null);
   }
 }
 
@@ -657,7 +684,7 @@ async function refreshSeries(instrument, interval, priority, process) {
     const monitor = state.multiTimeframe?.[instrument.id];
     const nativeAnchor = monitor && requestAnchor(monitor, interval);
     minimumBars = monitor ? warmupRequest(monitor, interval, Math.max(startedAt, monitor.asOf)) : 0;
-    const recoveringCalendar = instrument.brokerSource && monitor?.series[interval].brokerCalendarStamp !== calendarStamp(instrument);
+    const recoveringCalendar = instrument.brokerSource && monitor?.series[interval]?.brokerCalendarStamp !== calendarStamp(instrument);
     const coreAnchor = process && state.series[series]?.history.at(-1);
     const anchor = [nativeAnchor, coreAnchor].filter(Boolean).sort((a, b) => a.t - b.t)[0];
     const bootstrap = recoveringCalendar || !nativeAnchor || process && !coreAnchor;
@@ -677,6 +704,7 @@ async function refreshSeries(instrument, interval, priority, process) {
       if (batch.recoveryError && archive.series[interval].requestedAt === batch.requestedAt) {
         recordFeedFailure(archive, interval, batch.recoveryError, batch.observedAt, priority);
       }
+      if (interval === 'M1') return;
       if (minimumBars && archive.series[interval].requestedAt === batch.requestedAt) {
         archive.series[interval].warmupAttemptAt = batch.observedAt;
       }
@@ -693,6 +721,13 @@ async function refreshSeries(instrument, interval, priority, process) {
       if (!historical) updateScanner(current, archive, interval, asOf, symbol, snapshot);
       if (!(activePosition || !historical && (process || isTrigger || cooldown))) return;
       const core = intelligenceSeries(current, instrument, interval);
+      if (instrument.brokerSource && isBrokerCoarse(interval) && !batch.validation?.blocked) {
+        const verified = new Map(archive.series[interval].native.map(bar => [bar.t, bar]));
+        for (const bar of current.series[series]?.history ?? []) {
+          const native = verified.get(bar.t);
+          if (native && ['o', 'h', 'l', 'c'].every(key => native[key] === bar[key])) bar.end = native.end;
+        }
+      }
       const reliable = trade => reliableMark(current, trade, batch.observedAt);
       const paper = paperCapitalHooks(current, instrument, interval, () => {
         const intelligence = archive.series[interval]?.intelligence;
@@ -752,11 +787,12 @@ async function refreshSeries(instrument, interval, priority, process) {
     emitLocalAlerts();
   } catch (error) {
     if (version !== credentialVersion) return;
+    if (instrument.brokerSource && error.status === 429) scheduleBrokerResume();
     if (process || selected() === series) failures.set(series, error.message);
     await change(current => {
       if (version !== credentialVersion) return;
       const monitor = multiDataFor(current, instrument, startedAt - 1);
-      if (monitor.series[interval].requestedAt <= startedAt) {
+      if ((monitor.series[interval]?.requestedAt ?? -1) <= startedAt) {
         recordFeedFailure(monitor, interval, error, Date.now(), priority);
         if (instrument.brokerSource) monitor.series[interval].brokerCalendarAttempt = calendarStamp(instrument);
         if (error.kind !== 'budget' && minimumBars) monitor.series[interval].warmupAttemptAt = startedAt;
@@ -773,6 +809,7 @@ async function refreshOpening() {
   if (appMode !== 'live' || state.decisionMode !== 'opening-pulse' || !platform.visible() || !platform.online() || !sourceReady()) return;
   const now = Date.now();
   const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
+  if (marketSource === 'ctrader' && brokerRetryAt() > now) return;
   if (marketSource === 'twelve' && (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay - usage.reserve)) return;
   const symbols = [...new Set([id, ...(state.scanner?.watch ?? [])])];
   let selectedWindow, symbol;
@@ -828,7 +865,7 @@ async function refreshOpening() {
 // The visible cTrader chart must not wait for historical requests for other series.
 async function refreshChart({ reconnect = false } = {}) {
   if (marketSource !== 'ctrader' || !store || !sourceReady() || !marketInstrument(id) ||
-      !platform.visible() || !platform.online() || appMode !== 'live' || liveTab !== 'chart') return;
+      !platform.visible() || !platform.online() || appMode !== 'live' || liveTab !== 'chart' || brokerRetryAt() > Date.now()) return;
   const archive = state.multiTimeframe?.[id], now = Math.max(Date.now(), archive?.asOf ?? 0);
   const process = state.positions[id]?.frame === frame || state.cooldown[id]?.frame === frame ||
     (!isPriceStudy(state.decisionMode) && (!isExperimental(state) || triggerFor(state) === frame));
@@ -842,6 +879,16 @@ async function refreshChart({ reconnect = false } = {}) {
   if (!calendarChanged && !reconnect && !closeDue && !requestIsDue(state, task, now, true)) return;
   if (!calendarChanged && !reconnect && archive?.series[frame].requestedAt > now - 12_000) return;
   await refreshSeries(currentInstrument(id), frame, state.positions[id]?.frame === frame ? 'operational' : 'analysis', process);
+}
+
+async function refreshBrokerMinutes() {
+  if (marketSource !== 'ctrader' || appMode !== 'live' || !store || !sourceReady() ||
+      !platform.visible() || !platform.online() || brokerRetryAt() > Date.now()) return;
+  const instrument = marketInstrument(id), archive = state.multiTimeframe?.[id];
+  const now = Math.max(Date.now(), archive?.asOf ?? 0);
+  if (!instrument || !archive || !archive.series.M1 || now - archive.series.M1.requestedAt < 30_000 ||
+      !refreshDue(archive, 'M1', now)) return;
+  await refreshSeries(instrument, 'M1', 'analysis', false);
 }
 
 async function refresh() {
@@ -861,6 +908,9 @@ async function refresh() {
       const plans = planLiveRequests({ root: state, selected: id, frame, trigger: isExperimental(state) ? triggerFor(state) : null,
         roles: rolesFor(state), visible: platform.visible(), historical, cursor: scannerCursor });
       scannerCursor = plans.next;
+      if (marketSource === 'ctrader' && !historical && platform.visible()) {
+        plans.rows.push({ instrument: id, frame: 'M1', priority: 'analysis', process: false });
+      }
       if (platform.visible() && plans.rows.length) await change(current => {
         const now = Date.now(), monitoring = current.monitoring ??= {};
         const previous = monitoring.lastCycle && now - monitoring.lastCycle > 360_000 ? monitoring.lastCycle : null;
@@ -892,9 +942,10 @@ async function refresh() {
         const newCalendar = marketSource === 'ctrader' && monitor &&
           calendarRequested(monitor.series[interval]) !== calendarStamp(currentInstrument(instrument));
         if (!newCalendar && !requestIsDue(state, task, now, activeChart)) continue;
-        const error = monitor?.series[interval].error;
+        const error = monitor?.series[interval]?.error;
         const canUseReserve = operational && error?.kind === 'budget' && error.priority === 'analysis';
         if (!newCalendar && error?.retryAt > now && !canUseReserve) continue;
+        if (marketSource === 'ctrader' && brokerRetryAt() > now) break;
         const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
         if (marketSource === 'twelve' && (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay)) break;
         if (marketSource === 'twelve' && !operational && usage.usedDay >= usage.perDay - usage.reserve) continue;

@@ -1,3 +1,4 @@
+import { isBrokerCoarse } from '../broker/calendar.js';
 import { frames, GRACE, hasGap, sameBar } from '../market.js';
 
 const DAY = frames.D1.ms;
@@ -100,7 +101,8 @@ export function memoryHistoryCache() {
 }
 
 export async function collectHistoryFrame(queue, cache, instrument, frame, { from, end, now, signal, notify, reuse }) {
-  const calendar = instrument.brokerSource ? '|cTrader-calendar-v1|' + JSON.stringify(instrument.brokerCalendar) : '';
+  const coarse = instrument.brokerSource && isBrokerCoarse(frame);
+  const calendar = instrument.brokerSource ? '|cTrader:' + instrument.brokerAccount + '|calendar-' + (coarse ? 'v2|' : 'v1|') + JSON.stringify(instrument.brokerCalendar) : '';
   const key = instrument.id + '|' + frame + calendar;
   let history = await cache.read(key);
   const to = Math.min(end, now() - GRACE);
@@ -118,7 +120,8 @@ export async function collectHistoryFrame(queue, cache, instrument, frame, { fro
       try {
         const step = frame === 'M1' ? 60_000 : frames[frame].ms;
         const limit = Math.min(5000, Math.ceil((before - range.from) / step) + 2);
-        const batch = await queue.read({ instrument, frame, before, from: range.from, limit, signal, priority: 'analysis' }, notify);
+        const overlap = coarse && history.bars.some(bar => (bar.sourceAt ?? bar.t) === before);
+        const batch = await queue.read({ instrument, frame, before: before + Number(Boolean(overlap)), from: range.from, limit, signal, priority: 'analysis' }, notify);
         if (batch.validation?.rejected) throw new Error('Validazione locale: righe storiche non valide');
         const oldest = (batch.displayBars ?? batch.bars)[0];
         const oldestStamp = oldest && timestamp(oldest, frame);

@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.11.2';
+const BUILD_VERSION = '3.11.3';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',

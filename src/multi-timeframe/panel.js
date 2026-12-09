@@ -37,12 +37,22 @@ export function createRoleInputs(container) {
   }));
 }
 
-export function renderMultiPanel(panel, context, budget, profile, format, connection) {
+export function brokerBudgetSummary(budget, now = Date.now()) {
+  const count = Number.isFinite(budget?.usedMinute) ? budget.usedMinute + ' richieste storiche nell’ultimo minuto' :
+    'Conteggio gateway in attesa';
+  return count + (Number.isFinite(budget?.pending) ? ' · ' + budget.pending + ' in corso o in coda' : '') +
+    (budget?.spacingMs ? ' · intervallo gateway ' + budget.spacingMs + ' ms' : '') +
+    (budget?.retryAt > now ? ' · pausa Open API fino alle ' + time(budget.retryAt) : '');
+}
+
+export function renderMultiPanel(panel, context, budget, profile, format, connection, minute) {
   if (!panel.open) return;
   const content = panel.querySelector('#mtf-content');
   panel.querySelector('#mtf-profile').value = profile;
   const quota = panel.querySelector('#mtf-quota');
-  quota.textContent = budget.usedMinute + '/' + budget.perMinute + ' nell’ultimo minuto · ' +
+  const broker = budget.provider === 'cTrader demo';
+  quota.textContent = broker ? 'cTrader demo · ' + brokerBudgetSummary(budget) :
+    'Twelve Data · ' + budget.usedMinute + '/' + budget.perMinute + ' nell’ultimo minuto · ' +
     budget.usedDay + '/' + budget.perDay + ' nelle ultime 24 ore · riserva ' + budget.reserve +
     (budget.blockedUntil > Date.now() ? ' · pausa fino alle ' + time(budget.blockedUntil) : '');
   const list = node('ul', '');
@@ -60,14 +70,15 @@ export function renderMultiPanel(panel, context, budget, profile, format, connec
     }
   } else details.append(node('b', 'Dati insufficienti'));
   if (connection) details.append(node('div', connection));
-  for (const frame of FRAME_ORDER) {
-    const { context: analysis, data } = context?.frames[frame] ?? {};
+  for (const frame of broker ? [...FRAME_ORDER, 'M1'] : FRAME_ORDER) {
+    const { context: analysis, data } = frame === 'M1' ? { data: minute } : context?.frames[frame] ?? {};
     const role = Object.keys(context?.roles ?? {}).find(role => context.roles[role] === frame);
     const li = node('li', '');
     li.append(node('b', frame + (role ? ' · ' + ROLE_LABELS[role] : '')),
       node('div', data ? data.message + (data.source === 'local' ? ' · aggregato da ' + data.sourceFrame :
-        data.source === 'native' ? ' · Twelve Data' : '') + ' · chiusura ' + time(data.lastCloseAt) +
-        ' · osservata ' + time(data.lastObservationAt) + ' · ' + data.availableBars + '/' + data.requiredBars + ' barre per il warm-up' : 'In attesa di dati'));
+        data.source === 'native' ? ' · ' + data.provider + ' nativo' : '') + ' · chiusura ' + time(data.lastCloseAt) +
+        (broker && data.expectedCloseAt ? ' · prossima attesa ' + time(data.expectedCloseAt) : '') +
+        ' · osservata ' + time(data.lastObservationAt) + ' · ' + data.availableBars + '/' + data.requiredBars + (frame === 'M1' ? ' barre · sincronizzazione ausiliaria' : ' barre per il warm-up') : 'In attesa di dati'));
     if (analysis) {
       li.append(node('div', 'Direzione ' + directions[analysis.direction].toLowerCase() +
         ' · struttura ' + directions[analysis.structure.external.direction].toLowerCase() +

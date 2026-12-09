@@ -69,6 +69,41 @@ export function brokerWindows(calendar, from, to) {
   return mergeWindows(rows);
 }
 
+export const isBrokerCoarse = frame => ['H1', 'H4', 'D1'].includes(frame);
+
+// A native opening tick establishes that the preceding bucket cannot still be open.
+// Without that evidence, wait at least the nominal duration, including a fall-back transition.
+export function brokerNominalEnd(calendar, start, duration) {
+  const ordinary = start + duration;
+  if (!calendar) return ordinary;
+  const wallStart = localDate(start, calendar.zone);
+  return Math.max(ordinary, wallUtc(wallStart + duration, calendar.zone, true) + start % 1000);
+}
+
+export function brokerNextClose(calendar, latest, duration, coarse) {
+  if (!calendar) return null;
+  for (const window of brokerWindows(calendar, latest.end, latest.end + 8 * DAY)) {
+    const next = Math.max(latest.end, window.start);
+    if (coarse) return brokerNominalEnd(calendar, next, duration);
+    const start = Math.ceil(next / duration) * duration;
+    if (start + duration <= window.end) return start + duration;
+  }
+  return null;
+}
+
+export function brokerClosingBars(instrument, frame, rows, trustSuccessors = true) {
+  if (!isBrokerCoarse(frame) || !instrument.brokerCalendar) return rows;
+  const calendar = instrument.brokerCalendar;
+  return rows.map((bar, index) => {
+    const nominal = brokerNominalEnd(calendar, bar.t, bar.end - bar.t);
+    const next = rows[index + 1];
+    const start = next?.sourceAt ?? next?.t;
+    const transition = trustSuccessors && !bar.displayOnly && !next?.displayOnly && start > bar.t && start <= nominal &&
+      brokerWindows(calendar, start, start + 60_000).length > 0;
+    return transition && start < nominal ? { ...bar, end: start, closedByNextAt: start } : { ...bar, end: nominal };
+  });
+}
+
 export function brokerCalendarLabel(instrument) {
   const info = instrument?.brokerCalendarInfo;
   if (instrument?.brokerCalendar) {
@@ -85,7 +120,7 @@ export function brokerBarStatus(instrument, frame, bar) {
   if (!instrument.brokerCalendar) return brokerCalendarLabel(instrument);
   const windows = brokerWindows(instrument.brokerCalendar, bar.t, bar.end);
   if (!windows.length) return 'Candela fuori dal calendario cTrader';
-  if (!['H1', 'H4', 'D1'].includes(frame) && !windows.some(row => row.start <= bar.t && row.end >= bar.end)) {
+  if (!isBrokerCoarse(frame) && !windows.some(row => row.start <= bar.t && row.end >= bar.end)) {
     return 'Candela a cavallo di una chiusura cTrader';
   }
   return null;

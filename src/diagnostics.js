@@ -1,8 +1,9 @@
+import { brokerBudgetSummary } from './multi-timeframe/panel.js';
 import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.11.2';
+export const APP_VERSION = '3.11.3';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
@@ -31,7 +32,7 @@ function aggregation(entry, info) {
   return source + (proofs.length ? ' · ' + proofs.join(' / ') : ' · nessuna verifica locale');
 }
 
-export function renderDiagnostics(panel, { monitor, selected, operational, apiBudget, hasKey, online, pending, failure, isolated, calendar, provider = 'Twelve Data' }) {
+export function renderDiagnostics(panel, { monitor, selected, operational, apiBudget, hasKey, online, pending, failure, isolated, calendar, brokerBudget, provider = 'Twelve Data' }) {
   if (!panel.open) return;
   const now = Math.max(Date.now(), monitor?.asOf ?? 0);
   const budget = budgetStatus(apiBudget ?? createBudget(), now);
@@ -58,15 +59,15 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
     Math.max(0, budget.perDay - budget.reserve - budget.usedDay) + ' per l’analisi');
   if (budget.minuteRenewAt || budget.dayRenewAt) add('Rinnovo budget app', 'Minuto ' + date(budget.minuteRenewAt) +
     ' · 24 ore ' + date(budget.dayRenewAt));
-  } else add('Limiti fonte', 'cTrader demo tramite backend');
+  } else add('Richieste cTrader', brokerBudgetSummary(brokerBudget, now));
   const list = text('ul', '');
-  for (const frame of FRAME_ORDER) {
+  for (const frame of brokerBudget ? [...FRAME_ORDER, 'M1'] : FRAME_ORDER) {
     const info = monitor && dataStatus(monitor, frame, now);
     const series = monitor?.series[frame];
     const row = text('li', '');
     row.append(text('b', frame), text('div', (info?.message ?? 'In attesa di dati') + ' · chiusura ' +
-      date(info?.lastCloseAt) + (info ? ' · ' + info.availableBars + '/' + info.requiredBars + ' barre per il warm-up' : '') + (info?.ageMs == null ? '' : ' · ' + Math.floor(info.ageMs / MINUTE) + ' min fa')),
-      text('div', 'Aggregazione · ' + aggregation(series, info)));
+      date(info?.lastCloseAt) + (brokerBudget && info?.expectedCloseAt ? ' · prossima attesa ' + date(info.expectedCloseAt) : '') + (info ? ' · ' + info.availableBars + '/' + info.requiredBars + ' barre per il warm-up' : '') + (info?.ageMs == null ? '' : ' · ' + Math.floor(info.ageMs / MINUTE) + ' min fa')),
+      text('div', 'Fonte · ' + (info?.provider ?? provider) + ' · ' + aggregation(series, info)));
     if (series?.error) row.append(text('div', 'Errore feed · ' + series.error.message));
     const validation = series?.validation;
     if (validation?.displayOnly || validation?.rejected) row.append(text('div', 'Validazione locale · ' +

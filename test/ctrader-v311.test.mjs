@@ -491,3 +491,109 @@ test('Strategy Lab e Replay condividono lo storico confermato; CSV mantiene il p
   assert.equal(replay.report().processed, runComparison(dataset, options)[0].processed);
   assert.ok(replay.report().processed > 0);
 });
+
+test('H4 cTrader resta fresco fino alla prossima chiusura nella fase nativa del broker', async () => {
+  const { createMultiData, ingestNative, dataStatus } = await import('../src/multi-timeframe/data.js');
+  const duration = PERIOD_MS.H4, day = Date.parse('2026-03-16T00:00Z');
+  const instrument = { id: 'XAU/USD', brokerSource: 'ctrader', brokerAccount: 101,
+    brokerCalendar: { zone: 'UTC', schedule: [{ from: 0, to: 604800 }], holidays: [] } };
+  const last = day + 60 * minute;
+  const bars = Array.from({ length: 60 }, (_, i) => ({ t: last - (60 - i) * duration, end: last - (59 - i) * duration,
+    o: 2000, h: 2001, l: 1999, c: 2000 }));
+  const time = day + 4.5 * 60 * minute;
+  const archive = createMultiData(instrument);
+  ingestNative(archive, 'H4', { bars, requestedAt: last + minute, observedAt: last + minute });
+  const result = dataStatus(archive, 'H4', time);
+  assert.equal(result.status, 'ready');
+  assert.equal(result.provider, 'cTrader demo');
+  assert.equal(result.lastCloseAt, last);
+  assert.equal(result.expectedCloseAt, last + duration);
+  assert.equal(dataStatus(archive, 'H4', last + duration + minute).status, 'degraded');
+});
+
+test('la prossima chiusura cTrader salta le pause e riflette cambio di fuso D1 senza conferme anticipate', async () => {
+  const { brokerNextClose } = await import('../src/broker/calendar.js');
+  const time = Date.parse, calendar = { zone: 'America/New_York',
+    schedule: [{ from: 0, to: 604800 }], holidays: [] };
+  const instrument = { id: 'XAU/USD', brokerSource: 'ctrader', brokerAccount: 101, brokerCalendar: calendar };
+  const start = time('2026-10-31T22:00Z'), nominal = start + PERIOD_MS.D1;
+  const sample = t => ({ t, sourceAt: t, end: t + PERIOD_MS.D1, o: 2000, h: 2002, l: 1998, c: 2001 });
+  const request = async (rows, at) => await createBrokerClient(async () => Response.json({ bars: rows }))
+    .read({ instrument, frame: 'D1', limit: 3, now: () => at });
+  const single = (await request([sample(start)], nominal + 2 * minute)).bars[0];
+  assert.equal(single.end, time('2026-11-01T23:00Z'));
+  assert.equal(inspectBars(instrument, 'D1', [single], nominal + 2 * minute).confirmed.length, 0);
+  const next = time('2026-11-01T22:30Z');
+  const both = (await request([sample(start), sample(next)], next + minute)).bars;
+  assert.equal(both[0].end, next);
+  assert.equal(both[0].closedByNextAt, next);
+  assert.equal(inspectBars(instrument, 'D1', both, next).confirmed.length, 0);
+  assert.deepEqual(inspectBars(instrument, 'D1', both, next + minute).confirmed, [both[0]]);
+  const week = { zone: 'UTC', schedule: [{ from: 86400, to: 432000 }], holidays: [] };
+  assert.equal(brokerNextClose(week, { end: time('2026-03-20T00:00Z') }, PERIOD_MS.H4, true), time('2026-03-23T04:00Z'));
+});
+
+test('migrazione temporale mantiene registri e M5; M1 si sincronizza senza ruoli decisionali', async () => {
+  const { createMultiData, dataStatus, ingestNative, synchronizedFrames } = await import('../src/multi-timeframe/data.js');
+  const { migrateBrokerTiming } = await import('../src/multi-timeframe/integration.js');
+  const calendar = { zone: 'UTC', schedule: [{ from: 0, to: 604800 }], holidays: [] };
+  const instrument = { id: 'XAU/USD', brokerSource: 'ctrader', brokerAccount: 101, brokerCalendar: calendar };
+  const broker = createMultiData(instrument), twelve = createMultiData({ id: 'XAU/USD', market: 'metal' });
+  const bar = decodeBars([raw], 'M1', base, base + 1)[0], at = bar.end + minute;
+  delete broker.series.M1; // Existing V3.11.2 archive.
+  ingestNative(broker, 'M1', { bars: [bar], requestedAt: at - 1, observedAt: at });
+  assert.equal(dataStatus(broker, 'M1', at).lastCloseAt, null);
+  ingestNative(broker, 'M1', { bars: [bar], requestedAt: at, observedAt: at });
+  assert.equal(dataStatus(broker, 'M1', at).lastCloseAt, bar.end);
+  assert.equal(dataStatus(twelve, 'M5', at).provider, 'Twelve Data');
+  assert.equal(synchronizedFrames(broker, at).M1, undefined);
+  const root = { multiTimeframe: { 'XAU/USD': broker }, operations: ['old'], positions: { saved: true } };
+  broker.series.H4.native.push(bar);
+  broker.series.M5.display = [bar];
+  migrateBrokerTiming(root);
+  assert.equal(broker.series.H4.native.length, 0);
+  assert.deepEqual(broker.series.M5.display, [bar]);
+  assert.deepEqual(root.operations, ['old']);
+  assert.deepEqual(root.positions, { saved: true });
+});
+
+test('Strategy Lab conserva la prova della chiusura H4 tra pagine e la esporta con il CSV', async () => {
+  const { collectHistoryFrame, memoryHistoryCache } = await import('../src/simulation/history-cache.js');
+  const { createHistoricalQueue } = await import('../src/simulation/request-queue.js');
+  const { historyCsv } = await import('../src/simulation/history.js');
+  const { importCsv } = await import('../src/simulation/data.js');
+  const instrument = { id: 'XAU/USD', brokerSource: 'ctrader', brokerAccount: 101, market: 'metal',
+    brokerCalendar: { zone: 'UTC', schedule: [{ from: 0, to: 604800 }], holidays: [] } };
+  const duration = PERIOD_MS.H4, first = base - 4 * duration, second = first + duration - 30 * minute;
+  const times = [first, second, second + duration, second + 2 * duration];
+  let calls = 0;
+  const api = createBrokerClient(async url => {
+    calls++;
+    const params = new URL(url, 'https://test.invalid').searchParams, before = Number(params.get('before'));
+    return Response.json({ bars: times.filter(t => t < before).slice(-3)
+      .map(t => ({ t, sourceAt: t, end: t + duration, o: 2000, h: 2001, l: 1999, c: 2000 })) });
+  });
+  const end = times.at(-1) + duration + 2 * minute, now = () => end + minute;
+  const cache = memoryHistoryCache(), queue = createHistoricalQueue(api, { now });
+  const result = await collectHistoryFrame(queue, cache, instrument, 'H4', { from: first, end, now, reuse: true });
+  assert.ok(calls >= 2);
+  assert.equal(result.acquisition.issue, null);
+  assert.equal(result.bars[0].end, second);
+  assert.equal(result.bars[0].availableAt, second + minute);
+  const csv = historyCsv({ instrument, source: 'cTrader demo storico', series: { H4: result.bars } }, { start: first, end, frames: ['H4'] });
+  assert.deepEqual(importCsv(csv, instrument, 'H4', now()).series.H4, result.bars);
+  const other = { ...instrument, brokerAccount: 102, brokerCalendar: { ...instrument.brokerCalendar, zone: 'Europe/Rome' } };
+  const prior = calls;
+  await collectHistoryFrame(queue, cache, other, 'H4', { from: first, end, now, reuse: true });
+  assert.ok(calls > prior);
+});
+
+test('il riepilogo cTrader mostra traffico del gateway e pausa Open API, senza una quota Twelve Data', async () => {
+  const { brokerBudgetSummary } = await import('../src/multi-timeframe/panel.js');
+  const label = brokerBudgetSummary({ usedMinute: 4, pending: 2, spacingMs: 250, retryAt: base + 1000 }, base);
+  assert.match(label, /4 richieste storiche/);
+  assert.match(label, /2 in corso/);
+  assert.match(label, /250 ms/);
+  assert.match(label, /pausa Open API/);
+  assert.doesNotMatch(label, /Twelve Data/);
+});
