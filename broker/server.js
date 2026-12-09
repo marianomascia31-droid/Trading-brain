@@ -42,16 +42,19 @@ export function readSettings(env = process.env) {
   if (!symbols || Array.isArray(symbols) || typeof symbols !== 'object' || Object.entries(symbols).some(([key, value]) => !Object.hasOwn(SYMBOLS, key) ||
       typeof value !== 'string' || value.length > 60)) throw new BrokerConfigurationError('Mapping CTRADER_SYMBOLS non valido');
   const url = env.CTRADER_VAULT_URL?.trim(), token = env.CTRADER_VAULT_TOKEN?.trim();
-  const encoded = env.CTRADER_VAULT_KEY?.trim();
+  const secret = env.CTRADER_VAULT_KEY?.trim();
   let persistence;
-  if (url || token || encoded) {
+  if (url || token || secret) {
     let endpoint;
     try { endpoint = new URL(url); } catch { throw new BrokerConfigurationError('CTRADER_VAULT_URL non valido'); }
-    const key = Buffer.from(encoded ?? '', 'base64url');
+    // Keep the original Base64URL key bytes. Render's generated secret provides
+    // raw ASCII input to the same HKDF, which derives the vault's two keys.
+    const key = /^[A-Za-z0-9]{32}$/.test(secret ?? '') ? Buffer.from(secret, 'ascii') :
+      /^[A-Za-z0-9_-]{43}$/.test(secret ?? '') ? Buffer.from(secret, 'base64url') : null;
     if (endpoint.protocol !== 'https:' || !endpoint.hostname.endsWith('.upstash.io') || endpoint.port ||
         endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash ||
-        !token || !/^[\w-]{43}$/.test(encoded ?? '') || key.length !== 32) {
-      throw new BrokerConfigurationError('Configura URL HTTPS Upstash, token REST e chiave CTRADER_VAULT_KEY a 32 byte in base64url');
+        !token || key?.length !== 32) {
+      throw new BrokerConfigurationError('Configura URL HTTPS Upstash, token REST e CTRADER_VAULT_KEY casuale: 32 caratteri alfanumerici oppure 43 caratteri Base64URL');
     }
     const namespace = createHash('sha256').update(origin.origin + '|' + env.CTRADER_CLIENT_ID).digest('hex').slice(0, 32);
     persistence = { url: endpoint.origin, token, key, namespace };

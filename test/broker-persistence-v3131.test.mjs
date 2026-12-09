@@ -84,6 +84,36 @@ test('configurazione vault all-or-nothing, HTTPS e chiave a 32 byte', () => {
   assert.deepEqual(readSettings({ ...env, CTRADER_ENABLED: 'false' }), { enabled: false });
 });
 
+test('il segreto generato da Render apre il vault dopo il riavvio e il formato Base64URL conserva le chiavi preesistenti', async () => {
+  const env = {
+    CTRADER_APP_ORIGIN: settings.origin, CTRADER_CLIENT_ID: settings.clientId, CTRADER_CLIENT_SECRET: settings.clientSecret,
+    CTRADER_DEMO_ACCOUNTS: '101', CTRADER_VAULT_URL: config.url, CTRADER_VAULT_TOKEN: config.token
+  };
+  const secret = 'N5iA9tLm4Ye7Gb2QpS3Uf6Dx8CzRv1Hk';
+  const render = readSettings({ ...env, CTRADER_VAULT_KEY: secret }).persistence;
+  const legacy = readSettings({ ...env, CTRADER_VAULT_KEY: config.key.toString('base64url') }).persistence;
+  assert.deepEqual(render.key, Buffer.from(secret, 'ascii'));
+  assert.deepEqual(legacy.key, config.key);
+  for (const invalid of [secret.slice(1), secret + 'Z', secret.slice(1) + '-', '!'.repeat(43)]) {
+    assert.throws(() => readSettings({ ...env, CTRADER_VAULT_KEY: invalid }), /CTRADER_VAULT_KEY casuale/);
+  }
+  const backend = redis();
+  const id = newSessionId(), otherId = newSessionId(), record = { selected: 101, tokens: { refresh: 'fixture' } };
+  const before = createSessionVault({ ...legacy, key: config.key }, backend.fetch);
+  await before.create(id, record);
+  const upgraded = createSessionVault(legacy, backend.fetch);
+  assert.equal(upgraded.browserId(before.browserCookie(id)), id);
+  assert.deepEqual(await upgraded.read(id), record);
+
+  const firstRender = createSessionVault(render, backend.fetch);
+  await firstRender.create(otherId, record);
+  const restarted = createSessionVault(readSettings({ ...env, CTRADER_VAULT_KEY: secret }).persistence, backend.fetch);
+  assert.equal(restarted.browserId(firstRender.browserCookie(otherId)), otherId);
+  assert.deepEqual(await restarted.read(otherId), record);
+  assert.equal(upgraded.browserId(firstRender.browserCookie(otherId)), null);
+  await assert.rejects(() => upgraded.read(otherId), { code: 'BROKER_STORE' });
+});
+
 test('gateway riparte con conto selezionato, ruota i token una volta, recupera accesso scaduto e richiede login solo dopo revoca', async t => {
   const backend = redis();
   let rotated = 0, rejectedAccess = false, revoked = false, clock = Date.now();

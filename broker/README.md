@@ -74,9 +74,9 @@ Nel servizio web esistente, apri **Environment** su Render e aggiungi insieme le
 | --- | --- |
 | `CTRADER_VAULT_URL` | URL HTTPS REST del database Upstash, con dominio `.upstash.io` |
 | `CTRADER_VAULT_TOKEN` | Token REST con permesso di scrittura del database |
-| `CTRADER_VAULT_KEY` | Chiave casuale da 32 byte in base64url, senza padding |
+| `CTRADER_VAULT_KEY` | Chiave casuale alfanumerica di 32 caratteri generata da Render, oppure chiave da 32 byte in Base64URL senza padding (43 caratteri) |
 
-Per generare la chiave localmente, usa `node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"`. Conserva la stessa chiave in tutti i riavvii e aggiornamenti del servizio. Inserisci i valori solo nei secret di Render. La configurazione OAuth esistente, il callback e la lista dei conti demo restano gli stessi.
+Da smartphone puoi usare direttamente il generatore di segreti di Render. HKDF-SHA-256 deriva le chiavi di cifratura e firma da entrambi i formati. Se hai già attivato la persistenza con una chiave Base64URL, mantieni quel valore per continuare a leggere i record esistenti. Per generare una chiave Base64URL localmente, usa `node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"`. Conserva la stessa chiave in tutti i riavvii e aggiornamenti del servizio. Inserisci i valori solo nei secret di Render. La configurazione OAuth esistente, il callback e la lista dei conti demo restano gli stessi.
 
 Con tutte e tre le variabili assenti continua a funzionare la connessione temporanea precedente. L'interfaccia indica quale modalità è attiva. Dopo l'attivazione, collega cTrader una volta. La V3.13 precedente custodiva i token in RAM e il nuovo processo non può trasferirli. Seleziona un conto se ce n'è più di uno. La scelta successiva si ripristina automaticamente dallo stesso browser. Un browser senza il cookie di sessione richiede un nuovo collegamento.
 
