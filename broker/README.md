@@ -43,3 +43,9 @@ Render Free sospende un servizio dopo 15 minuti senza traffico in ingresso. La s
 - I test locali usano risposte cTrader controllate. La verifica con un conto demo deve confermare consenso, connessione WebSocket, profondità storica, convenzione di chiusura H4/D1, calendari, latenza e specifiche di ciascun simbolo.
 
 [Riferimento OAuth cTrader](https://help.ctrader.com/open-api/account-authentication/) · [Protocollo JSON](https://help.ctrader.com/open-api/protocol-buffers-json/) · [Documentazione Open API](https://help.ctrader.com/open-api/) · [Messaggi Open API Spotware](https://github.com/spotware/openapi-proto-messages)
+
+## Diagnostica dello storico in V3.11.1
+
+La selezione cTrader demo e il timeframe vengono conservati su questo dispositivo. Se il gateway perde la sessione, il grafico mantiene le ultime candele salvate per quel conto, quando disponibili. Il passaggio a Twelve Data richiede una selezione esplicita. Un nuovo avvio del gateway può richiedere di riconnettere il conto demo, perché la sessione OAuth è in memoria.
+
+In **Diagnostica** si distinguono assenza di storico, scadenza della richiesta, errori HTTP del gateway, rifiuto Open API e validazione delle candele. I prezzi Bid e Ask mostrati sopra il grafico hanno un timestamp proprio. Le candele arrivano dallo storico cTrader e sono confermate solo dopo la chiusura del rispettivo intervallo e il margine di conferma. Se il calendario del broker è assente o una barra non ricade nella seduta, i prezzi OHLC validi restano consultabili sul grafico e le barre incompatibili sono escluse dal motore.

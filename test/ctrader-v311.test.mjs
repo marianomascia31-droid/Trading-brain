@@ -7,6 +7,7 @@ import { createDemoSession, demoAccounts } from '../broker/session.js';
 import { createBrokerServer, readSettings } from '../broker/server.js';
 import { createBrokerClient } from '../src/broker/client.js';
 import { brokerBarStatus, brokerWindows } from '../src/broker/calendar.js';
+import { createBrowserPlatform } from '../src/platform.js';
 import { hasGap, inspectBars } from '../src/market.js';
 
 const settings = readSettings({
@@ -147,7 +148,12 @@ test('gateway OAuth controlla origine, stato monouso, sessione e perimetro di so
     },
     sessionFactory: () => ({
       status: () => ({ connected: true }), select: () => {}, close() {},
-      history: (symbol, frame, before, from, limit, account) => ({ symbol, frame, limit, account, bars: [] })
+      history: (symbol, frame, before, from, limit, account) => {
+        if (frame === 'M15') throw Object.assign(new Error('raw-private-payload'), {
+          status: 502, code: 'BROKER_UPSTREAM_REJECTED', providerCode: 'INVALID_REQUEST'
+        });
+        return { symbol, frame, limit, account, bars: [] };
+      }
     })
   });
   server.listen(0, '127.0.0.1');
@@ -178,6 +184,10 @@ test('gateway OAuth controlla origine, stato monouso, sessione e perimetro di so
   assert.equal((await api('bars?symbol=XAU%2FUSD&frame=M1&limit=2', { headers: { Cookie } })).status, 400);
   const data = await (await api('bars?symbol=XAU%2FUSD&frame=M1&limit=2&account=101', { headers: { Cookie } })).json();
   assert.deepEqual(data, { symbol: 'XAU/USD', frame: 'M1', limit: 2, account: 101, bars: [] });
+  const failed = await api('bars?symbol=XAU%2FUSD&frame=M15&limit=2&account=101', { headers: { Cookie } });
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { code: 'BROKER_UPSTREAM_REJECTED',
+    error: 'Open API ha rifiutato la richiesta cTrader', providerCode: 'INVALID_REQUEST' });
   assert.equal((await api('order', { method: 'POST', headers: { Cookie, Origin: settings.origin } })).status, 404);
   assert.equal((await fetch(local + '/broker/start.js')).status, 404);
 });
@@ -278,4 +288,67 @@ test('OAuth attivo continua a richiedere origine valida e credenziali', () => {
   assert.throws(() => readSettings({ ...env, CTRADER_CLIENT_SECRET: '' }), /incompleta/);
   assert.throws(() => readSettings({ ...env, CTRADER_APP_ORIGIN: 'https://sensitive@example.test/' }), error =>
     error.message.includes('senza percorso o credenziali') && !error.message.includes('sensitive'));
+});
+
+test('XAU/USD: il minuto del primo tick non sposta la chiusura M5 e M15', async () => {
+  for (const frame of ['M5', 'M15']) {
+    const delayedOpeningTick = { ...raw, utcTimestampInMinutes: raw.utcTimestampInMinutes + 2 };
+    const [bar] = decodeBars([delayedOpeningTick], frame, base, base + 3 * minute);
+    assert.equal(bar.sourceAt, base + 2 * minute);
+    assert.equal(bar.t, base);
+    assert.equal(bar.end, base + PERIOD_MS[frame]);
+    const instrument = { id: 'XAU/USD', brokerSource: 'ctrader', brokerAccount: 101,
+      brokerCalendar: symbolDetails(schedule, light, new Map()).calendar };
+    assert.deepEqual(inspectBars(instrument, frame, [bar], bar.end - 1).confirmed, []);
+    assert.deepEqual(inspectBars(instrument, frame, [bar], bar.end + minute).confirmed, [bar]);
+  }
+});
+
+test('una trendbar incompatibile non svuota il grafico e blocca nuovi ingressi', async () => {
+  const wrong = { ...raw, low: '0' };
+  const decoded = decodeBars([wrong, raw], 'M5', base, base + minute, { preserveValid: true });
+  assert.equal(decoded.rejected, 1);
+  assert.equal(decoded.bars.length, 1);
+  const instrument = { id: 'XAU/USD', brokerAccount: 101 };
+  const client = createBrokerClient(async () => Response.json(decoded));
+  const result = await client.read({ instrument, frame: 'M5', limit: 10, now: () => base + minute });
+  assert.equal(result.displayBars.length, 1);
+  assert.equal(result.bars.length, 0);
+  assert.equal(result.validation.rejected, 1);
+  assert.equal(result.validation.blocked, true);
+});
+
+test('cTrader distingue timeout, annullamento, HTTP gateway e storico vuoto', async () => {
+  const fetcher = (_path, { signal }) => new Promise((resolve, reject) => {
+    if (signal.aborted) reject(new Error('abort'));
+    else signal.addEventListener('abort', () => reject(new Error('abort')), { once: true });
+  });
+  const instrument = { id: 'XAU/USD', brokerAccount: 101 };
+  const control = new AbortController();
+  const args = { instrument, frame: 'M5', limit: 2, now: () => base, signal: control.signal };
+  await assert.rejects(() => createBrokerClient(fetcher, '/api/', 5).read(args), { kind: 'timeout' });
+  const cancelled = createBrokerClient(fetcher).read(args);
+  control.abort();
+  await assert.rejects(cancelled, { kind: 'cancelled' });
+  const error = createBrokerClient(async () => Response.json({ code: 'BROKER_TIMEOUT', error: 'Timeout Open API' }, { status: 504 }));
+  await assert.rejects(() => error.status(), { kind: 'timeout', httpStatus: 504, code: 'BROKER_TIMEOUT' });
+  const empty = createBrokerClient(async () => Response.json({ bars: [] }));
+  await assert.rejects(() => empty.read({ ...args, signal: undefined }), { kind: 'empty' });
+  assert.deepEqual((await empty.read({ ...args, signal: undefined, before: base })).bars, []);
+});
+
+test('la fonte live viene ripristinata per la stessa installazione e resta isolata dall’anteprima', () => {
+  const values = new Map(), browser = { localStorage: {
+    getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value)
+  } };
+  const first = createBrowserPlatform('standalone', browser);
+  assert.deepEqual(first.readMarketSource(), { source: 'twelve', account: null });
+  first.writeKey('existing-key');
+  first.writeMarketSource('ctrader', 101);
+  const reopened = createBrowserPlatform('standalone', browser);
+  assert.deepEqual(reopened.readMarketSource(), { source: 'ctrader', account: 101 });
+  assert.equal(reopened.readKey(), 'existing-key');
+  assert.deepEqual(createBrowserPlatform('preview', browser).readMarketSource(), { source: 'twelve', account: null });
+  reopened.writeMarketSource('twelve', null);
+  assert.deepEqual(first.readMarketSource(), { source: 'twelve', account: null });
 });

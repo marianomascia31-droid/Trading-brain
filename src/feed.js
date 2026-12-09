@@ -86,7 +86,7 @@ export function createFeed(adapter, now = Date.now) {
       const elapsed = cursor === null || cursor === undefined ? 0 : (requestedAt - cursor) / frames[frame].ms;
       const limit = Math.min(MAX_BARS, Math.max(minBars, cursor == null || bootstrap ? 300 : 12, Math.ceil(elapsed) + 10));
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15_000);
+      const timeout = setTimeout(() => controller.abort('timeout'), 15_000);
       const job = { controller };
       job.promise = Promise.resolve().then(async () => {
         const args = { instrument, frame, limit, now, priority, signal: controller.signal };
@@ -108,7 +108,7 @@ export function createFeed(adapter, now = Date.now) {
           bars = [...older.bars, ...bars];
           if (validation && older.validation?.rejected) validation.blocked = true;
         }
-        if (current !== generation || controller.signal.aborted) return null;
+        if (current !== generation) return null;
         return { bars, requestedAt, observedAt: now(), ...(validation ? { displayBars, validation, recoveryError } : {}) };
       }).catch(error => {
         if (current !== generation) return null;

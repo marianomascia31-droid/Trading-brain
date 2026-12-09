@@ -134,7 +134,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         json(res, 200, { configured: true, connected: false, authorized: false });
         return;
       }
-      if (!authenticated) { json(res, 401, { error: 'Sessione demo da collegare' }); return; }
+      if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       active.expires = Date.now() + THIRTY_MINUTES;
       const demo = active.demo;
       if (action === 'status' && req.method === 'GET') {
@@ -162,11 +162,26 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       } else json(res, 404, { error: 'Funzione non disponibile' });
     } catch (failure) {
       if (failure.code === 'ENOENT') { json(res, 404, { error: 'Pagina non disponibile' }); return; }
-      const code = [403, 409, 429].includes(failure.status) ? failure.status : 503;
+      const status = [403, 409, 422, 429, 502, 504].includes(failure.status) ? failure.status : 503;
       const backoff = failure.retryAt > Date.now() ? Math.ceil((failure.retryAt - Date.now()) / 1000) : 3;
-      json(res, code, { error: code === 403 ? 'Conto demo non autorizzato' : code === 409 ? 'Cambio conto demo in corso' : code === 429 ?
-        'Limite richieste cTrader demo' : 'Dati cTrader demo temporaneamente indisponibili' },
-      code === 429 ? { 'Retry-After': String(backoff) } : {});
+      const diagnostic = {
+        403: ['BROKER_ACCOUNT', 'Conto demo non autorizzato'],
+        409: ['BROKER_SWITCHING', 'Cambio conto demo in corso'],
+        422: ['BROKER_SYMBOL', 'Strumento demo indisponibile'],
+        429: ['BROKER_LIMIT', 'Limite richieste cTrader demo'],
+        504: ['BROKER_TIMEOUT', 'Timeout della risposta Open API']
+      };
+      const upstream = {
+        BROKER_SERIES_MISMATCH: 'La serie Open API non corrisponde a conto, strumento o timeframe richiesti',
+        BROKER_OHLC_INVALID: 'Serie OHLC cTrader non valida',
+        BROKER_UPSTREAM_REJECTED: 'Open API ha rifiutato la richiesta cTrader'
+      };
+      const [code, error] = diagnostic[status] ??
+        (status === 502 && Object.hasOwn(upstream, failure.code) ? [failure.code, upstream[failure.code]] :
+          ['BROKER_UNAVAILABLE', 'Dati cTrader demo temporaneamente indisponibili']);
+      const providerCode = code === 'BROKER_UPSTREAM_REJECTED' ? failure.providerCode : undefined;
+      json(res, status, { code, error, ...(providerCode ? { providerCode } : {}) },
+        status === 429 ? { 'Retry-After': String(backoff) } : {});
     }
   });
   server.requestTimeout = 30_000;

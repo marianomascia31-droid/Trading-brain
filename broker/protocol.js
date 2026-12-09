@@ -68,7 +68,10 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
             const seconds = Number(message.payload?.retryAfter);
             cooldown = Math.max(cooldown, Date.now() + (seconds > 0 ? Math.min(seconds, 86400) * 1000 : 3000));
             job.reject(Object.assign(new Error('Limite Open API demo'), { status: 429, retryAt: cooldown }));
-          } else job.reject(new Error('cTrader ha rifiutato la richiesta in sola lettura'));
+          } else job.reject(Object.assign(new Error('cTrader ha rifiutato la richiesta in sola lettura'), {
+            status: 502, code: 'BROKER_UPSTREAM_REJECTED',
+            providerCode: /^[A-Z][A-Z0-9_]{0,59}$/.test(code) ? code : undefined
+          }));
         }
       });
     }).finally(() => { opening = null; });
@@ -103,7 +106,7 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
       return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(clientMsgId);
-          reject(new Error('Timeout risposta demo'));
+          reject(Object.assign(new Error('Timeout risposta demo'), { status: 504, code: 'BROKER_TIMEOUT' }));
         }, 12_000);
         pending.set(clientMsgId, { resolve, reject, expected, timer });
         try { current.send(JSON.stringify({ payloadType, clientMsgId, payload })); }

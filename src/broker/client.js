@@ -2,19 +2,35 @@ import { brokerBarStatus } from './calendar.js';
 
 const retry = value => /^\d+$/.test(value ?? '') ? Number(value) * 1000 : null;
 
-export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/broker/') {
+const brokerError = (kind, message, fields) => Object.assign(new Error(message), { kind, ...fields });
+
+export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/broker/', timeoutMs = 16_000) {
   async function call(path, { method = 'GET', signal } = {}) {
-    let response;
-    try { response = await fetcher(base + path, { method, signal: signal ?? AbortSignal.timeout(16_000), cache: 'no-store', credentials: 'same-origin' }); }
-    catch {
-      const error = new Error('Backend broker non raggiungibile');
-      error.kind = 'network';
-      throw error;
+    const controller = new AbortController();
+    const cancel = () => controller.abort(signal.reason === 'timeout' ? 'timeout' : 'cancelled');
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
+    let response, value;
+    try {
+      response = await fetcher(base + path, { method, signal: controller.signal, cache: 'no-store', credentials: 'same-origin' });
+      value = await response.json().catch(() => null);
+    } catch {
+      if (!controller.signal.aborted) throw brokerError('network', 'Backend cTrader non raggiungibile');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
     }
-    const value = await response.json().catch(() => null);
+    if (controller.signal.aborted) {
+      const cancelled = controller.signal.reason === 'cancelled';
+      throw brokerError(cancelled ? 'cancelled' : 'timeout', cancelled ? 'Richiesta cTrader annullata o scaduta' : 'Timeout del gateway cTrader');
+    }
     if (!response.ok || !value) {
-      const error = new Error(value?.error ?? (response.status === 404 ? 'Backend cTrader non configurato' : 'Risposta backend broker non valida'));
-      error.status = error.httpStatus = response.status;
+      const detail = value?.error ?? (response.status === 404 ? 'Backend cTrader non configurato' : 'Risposta backend cTrader non valida');
+      const code = typeof value?.code === 'string' ? value.code : null;
+      const provider = typeof value?.providerCode === 'string' ? ' · Open API ' + value.providerCode : '';
+      const error = brokerError(response.status === 504 ? 'timeout' : response.ok ? 'validation' : 'http',
+        'HTTP ' + response.status + ' · ' + detail + provider, { status: response.status, httpStatus: response.status, code });
       if (response.status === 429) {
         error.limit = 'ctrader-rate';
         error.retryAfterMs = retry(response.headers.get('Retry-After')) ?? 3000;
@@ -37,28 +53,33 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
     disconnect: () => call('disconnect', { method: 'POST' }),
     specification: symbol => call('spec?symbol=' + encodeURIComponent(symbol)),
     async read({ instrument, frame, limit, now, signal, before, from }) {
-      if (!instrument.brokerCalendar) throw new Error('Calendario demo mancante per ' + instrument.id);
       const params = new URLSearchParams({ symbol: instrument.id, frame, limit: String(limit), account: String(instrument.brokerAccount) });
       if (before != null) params.set('before', before);
       if (from != null) params.set('from', from);
       const result = await call('bars?' + params, { signal });
-      if (!Array.isArray(result.bars)) throw new Error('Serie OHLC cTrader non valida');
-      const reasons = {};
-      let last = -Infinity;
-      const displayBars = result.bars.map(bar => {
-        if (![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) || bar.t <= last || bar.t >= bar.end ||
-            bar.t > now() || bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) {
-          throw new Error('Barra OHLC cTrader non valida');
+      if (!Array.isArray(result.bars)) throw brokerError('validation', 'Serie OHLC cTrader non valida');
+      if (!result.bars.length && before == null) throw brokerError('empty', 'cTrader non ha restituito candele per ' + instrument.id + ' ' + frame);
+      const reasons = {}, displayBars = [], seen = new Set(), observedAt = now();
+      let rejected = Number.isSafeInteger(result.rejected) && result.rejected > 0 ? result.rejected : 0;
+      if (rejected) reasons['Trendbar scartate dal gateway'] = rejected;
+      for (const bar of result.bars) {
+        if (!bar || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) || seen.has(bar.t) || bar.t >= bar.end ||
+            bar.t > observedAt || bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) {
+          rejected++;
+          const reason = 'Barra OHLC cTrader non valida o duplicata';
+          reasons[reason] = (reasons[reason] ?? 0) + 1;
+          continue;
         }
-        last = bar.t;
+        seen.add(bar.t);
         const reason = brokerBarStatus(instrument, frame, bar);
-        if (!reason) return bar;
-        reasons[reason] = (reasons[reason] ?? 0) + 1;
-        return { ...bar, displayOnly: true, exclusion: reason };
-      });
+        if (reason) reasons[reason] = (reasons[reason] ?? 0) + 1;
+        displayBars.push(reason ? { ...bar, displayOnly: true, exclusion: reason } : bar);
+      }
+      if (rejected && !displayBars.length) throw brokerError('validation', 'Nessuna barra OHLC cTrader valida');
+      displayBars.sort((a, b) => a.t - b.t);
       const bars = displayBars.filter(bar => !bar.displayOnly);
       return { bars, displayBars, more: result.more, validation: {
-        rejected: 0, displayOnly: displayBars.length - bars.length, blocked: !bars.length && displayBars.length > 0, reasons
+        rejected, displayOnly: displayBars.length - bars.length, blocked: Boolean(rejected) || !bars.length, reasons
       } };
     }
   };

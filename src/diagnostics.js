@@ -2,7 +2,7 @@ import { MINUTE } from './market.js';
 import { budgetStatus, createBudget } from './multi-timeframe/budget.js';
 import { dataStatus, FRAME_ORDER } from './multi-timeframe/data.js';
 
-export const APP_VERSION = '3.11.0';
+export const APP_VERSION = '3.11.1';
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
 const range = bar => bar?.dateLabel ? bar.dateLabel + ' (data provider)' : bar ? date(bar.t) + ' – ' + date(bar.end) : '—';
 const text = (tag, value) => {
@@ -11,15 +11,15 @@ const text = (tag, value) => {
   return element;
 };
 
-function connection({ hasKey, online, pending, selected, monitor, budget, now, failure }) {
-  if (!hasKey) return 'Fonte da collegare';
+function connection({ hasKey, online, pending, selected, monitor, budget, now, failure, provider }) {
+  if (!hasKey) return failure ?? 'Fonte da collegare';
   if (!online) return 'Offline · dati dalla cache';
   if (pending) return 'Richiesta in corso';
-  if (budget.blockedUntil > now) return (budget.providerLimit === 'provider-day' ? 'Quota giornaliera di Twelve Data' : 'Limite richieste di Twelve Data') +
+  if (provider === 'Twelve Data' && budget.blockedUntil > now) return (budget.providerLimit === 'provider-day' ? 'Quota giornaliera di Twelve Data' : 'Limite richieste di Twelve Data') +
     ' · ripresa alle ' + date(budget.blockedUntil);
   const entry = monitor?.series[selected];
   if (failure || entry?.error && !entry.lastResponse) return failure ?? entry.error.message;
-  return entry?.lastResponse ? 'Risposta Twelve Data ricevuta alle ' + date(entry.lastResponse.at) : 'In attesa di risposta';
+  return entry?.lastResponse ? 'Risposta ' + provider + ' ricevuta alle ' + date(entry.lastResponse.at) : 'In attesa di risposta';
 }
 
 function aggregation(entry, info) {
@@ -46,7 +46,7 @@ export function renderDiagnostics(panel, { monitor, selected, operational, apiBu
     items.push(row);
   };
   add('Versione', 'Trading Brain ' + APP_VERSION + (isolated ? ' · anteprima isolata' : ''));
-  add('Connessione ' + provider, connection({ monitor, selected, hasKey, online, pending, budget, now, failure }));
+  add('Connessione ' + provider, connection({ monitor, selected, hasKey, online, pending, budget, now, failure, provider }));
   add('Ultima candela ricevuta ' + selected, range(lastReceived) + (lastReceived?.displayOnly ? ' · solo grafico' : ''));
   add('Ultima candela confermata ' + selected, range(lastConfirmed));
   if (provider === 'Twelve Data') {

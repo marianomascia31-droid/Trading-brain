@@ -20,6 +20,16 @@ export function createBrowserPlatform(scope, browser = globalThis) {
       if (value) browser.localStorage.setItem(key, value);
       else browser.localStorage.removeItem(key);
     },
+    readMarketSource() {
+      try {
+        const value = JSON.parse(browser.localStorage.getItem(database + '-market-source'));
+        if (value?.source === 'ctrader' && Number.isSafeInteger(value.account) && value.account > 0) return value;
+      } catch { /* Older installations start on Twelve Data. */ }
+      return { source: 'twelve', account: null };
+    },
+    writeMarketSource(source, account) {
+      browser.localStorage.setItem(database + '-market-source', JSON.stringify({ source, account }));
+    },
     online: () => browser.navigator.onLine,
     visible: () => !browser.document.hidden,
     alerts: localAlertAdapter(browser),

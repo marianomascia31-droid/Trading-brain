@@ -148,15 +148,21 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     async history(name, frame, before, from, limit, requestedAccount) {
       await ready();
       if (chosen === null || requestedAccount !== chosen) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
-      if (!Object.hasOwn(mapped, name) || !Object.hasOwn(PERIODS, frame)) throw new Error('Strumento o conto demo indisponibile');
+      if (!Object.hasOwn(mapped, name) || !Object.hasOwn(PERIODS, frame)) throw Object.assign(new Error('Strumento demo indisponibile'), { status: 422, code: 'BROKER_SYMBOL' });
       const lower = from ?? Math.max(0, before - (limit + 8) * PERIOD_MS[frame] * 2);
       const account = chosen, symbol = integer(mapped[name].symbolId);
       const result = await wire.ask('bars', { ...accountPayload(), symbolId: symbol, period: PERIODS[frame],
         toTimestamp: before - 1, fromTimestamp: lower, count: limit });
       if (chosen !== account || integer(result.ctidTraderAccountId) !== account ||
           (result.symbolId != null && integer(result.symbolId) !== symbol) ||
-          (integer(result.period) !== PERIODS[frame] && result.period !== frame)) throw new Error('Serie demo discordante');
-      return { bars: decodeBars(result.trendbar ?? [], frame, lower, before), more: result.hasMore === true };
+          (integer(result.period) !== PERIODS[frame] && result.period !== frame)) throw Object.assign(new Error('Serie demo discordante'), { status: 502, code: 'BROKER_SERIES_MISMATCH' });
+      try {
+        const decoded = decodeBars(result.trendbar ?? [], frame, lower, before, { preserveValid: true });
+        if (decoded.rejected && !decoded.bars.length) throw new Error('Nessuna trendbar valida');
+        return { ...decoded, more: result.hasMore === true };
+      } catch {
+        throw Object.assign(new Error('Serie OHLC del broker non valida'), { status: 502, code: 'BROKER_OHLC_INVALID' });
+      }
     },
     async specification(name) {
       await ready();

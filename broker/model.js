@@ -54,23 +54,42 @@ export function symbolDetails(row, light, assets) {
     leverageId: positive(row.leverageId), calendar };
 }
 
-export function decodeBars(raw, frame, from, to) {
-  if (!Object.hasOwn(PERIODS, frame)) throw new Error('Timeframe demo non valido');
-  const duration = PERIOD_MS[frame], unique = new Map();
+function decodeBar(row, frame) {
+  const start = positive(row?.utcTimestampInMinutes), low = positive(row?.low);
+  if (!start || !low) throw new Error('Trendbar cTrader non valida');
+  const deltas = [row.deltaOpen, row.deltaHigh, row.deltaClose].map(value => integer(value ?? 0));
+  if (deltas.some(x => x === null || x < 0)) throw new Error('Trendbar cTrader non valida');
+  const sourceAt = start * 60_000, duration = PERIOD_MS[frame];
+  // The documented timestamp is the opening tick minute. Normalize the minute buckets to UTC.
+  const t = ['M1', 'M5', 'M15'].includes(frame) ? Math.floor(sourceAt / duration) * duration : sourceAt;
+  const [o, h, c] = deltas.map(delta => (low + delta) / 100000);
+  const l = low / 100000, volume = integer(row.volume);
+  if (h < Math.max(o, c)) throw new Error('OHLC cTrader incoerente');
+  return { t, sourceAt, end: t + duration, o, h, l, c, ...(volume !== null && volume >= 0 ? { volume } : {}) };
+}
+
+export function decodeBars(raw, frame, from, to, { preserveValid = false } = {}) {
+  if (!Object.hasOwn(PERIODS, frame) || !Array.isArray(raw)) throw new Error('Serie demo non valida');
+  const unique = new Map(), disputed = new Set();
+  let rejected = 0;
   for (const row of raw) {
-    const start = integer(row.utcTimestampInMinutes), low = positive(row.low);
-    const deltas = [row.deltaOpen, row.deltaHigh, row.deltaClose].map(value => integer(value ?? 0));
-    if (!(start > 0 && low > 0) || deltas.some(x => x === null || x < 0)) throw new Error('Trendbar cTrader non valida');
-    const t = start * 60_000;
-    const [o, h, c] = deltas.map(delta => (low + delta) / 100000);
-    const l = low / 100000, volume = integer(row.volume);
-    if (h < Math.max(o, c)) throw new Error('OHLC cTrader incoerente');
-    if (t < from || t >= to) continue;
-    const bar = { t, sourceAt: t, end: t + duration, o, h, l, c, ...(volume >= 0 && volume !== null ? { volume } : {}) };
-    if (unique.has(t) && ['o','h','l','c'].some(key => unique.get(t)[key] !== bar[key])) throw new Error('Trendbar cTrader in conflitto');
-    unique.set(t, bar);
+    try {
+      const bar = decodeBar(row, frame);
+      if (bar.sourceAt < from || bar.sourceAt >= to || disputed.has(bar.t)) continue;
+      const previous = unique.get(bar.t);
+      if (previous && ['o', 'h', 'l', 'c'].some(key => previous[key] !== bar[key])) {
+        unique.delete(bar.t);
+        disputed.add(bar.t);
+        throw new Error('Trendbar cTrader in conflitto');
+      }
+      if (!previous) unique.set(bar.t, bar);
+    } catch (error) {
+      if (!preserveValid) throw error;
+      rejected++;
+    }
   }
-  return [...unique.values()].sort((a, b) => a.t - b.t);
+  const bars = [...unique.values()].sort((a, b) => a.t - b.t);
+  return preserveValid ? { bars, rejected } : bars;
 }
 
 export function updateQuote(previous, event, receivedAt) {
