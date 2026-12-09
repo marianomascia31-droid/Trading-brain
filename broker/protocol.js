@@ -21,7 +21,7 @@ function limiter(limit) {
   };
 }
 
-export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbolChanged, onDisconnect } = {}) {
+export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbolChanged, onTokenInvalidated, onDisconnect } = {}) {
   let socket, opening, heartbeat, nextHistory = 0, cooldown = 0, waitingHistory = 0, waitingOther = 0;
   const pending = new Map(), rate = limiter(20);
   let historicalSent = [];
@@ -60,6 +60,7 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
         try { message = JSON.parse(event.data); } catch { return; }
         if (message.payloadType === 2120) { onSymbolChanged?.(message.payload); return; }
         if (message.payloadType === 2131) { onSpot?.(message.payload); return; }
+        if (message.payloadType === 2147) onTokenInvalidated?.();
         if ([2164, 2148, 2147].includes(message.payloadType)) { current.close(); return; }
         const job = pending.get(message.clientMsgId);
         if (!job) return;
@@ -72,6 +73,8 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
             const seconds = Number(message.payload?.retryAfter);
             cooldown = Math.max(cooldown, Date.now() + (seconds > 0 ? Math.min(seconds, 86400) * 1000 : 3000));
             job.reject(Object.assign(new Error('Limite Open API demo'), { status: 429, retryAt: cooldown }));
+          } else if (['OA_AUTH_TOKEN_EXPIRED', 'CH_ACCESS_TOKEN_INVALID', '1', '104', '401'].includes(code)) {
+            job.reject(Object.assign(new Error('Accesso cTrader da rinnovare'), { code: 'BROKER_ACCESS' }));
           } else job.reject(Object.assign(new Error('cTrader ha rifiutato la richiesta in sola lettura'), {
             status: 502, code: 'BROKER_UPSTREAM_REJECTED',
             providerCode: /^[A-Z][A-Z0-9_]{0,59}$/.test(code) ? code : undefined

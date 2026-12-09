@@ -55,13 +55,54 @@ export function createBrowserPlatform(scope, browser = globalThis) {
       registration.addEventListener('updatefound', () => {
         registration.installing?.addEventListener('statechange', showWaiting);
       });
+      let lastCheck = 0;
+      const checkOnReturn = () => {
+        if (browser.document.hidden || !browser.navigator.onLine || Date.now() - lastCheck < 60_000) return;
+        lastCheck = Date.now();
+        void registration.update().then(showWaiting).catch(() => {});
+      };
+      browser.addEventListener('online', checkOnReturn);
+      browser.addEventListener('pageshow', checkOnReturn);
+      browser.document.addEventListener('visibilitychange', checkOnReturn);
       showWaiting();
+      void checkOnReturn();
       return registration;
     },
-    applyUpdate(registration) {
-      if (!registration?.waiting) return false;
-      browser.navigator.serviceWorker.addEventListener('controllerchange', () => browser.location.reload(), { once: true });
-      registration.waiting.postMessage({ type: 'activate-release' });
+    async applyUpdate(registration) {
+      if (!registration) return false;
+      if (!registration.waiting) await registration.update();
+      const installing = registration.installing;
+      if (installing && !registration.waiting) {
+        await new Promise((resolve, reject) => {
+          const finish = error => {
+            clearTimeout(timer);
+            installing.removeEventListener('statechange', onState);
+            if (error) reject(error); else resolve();
+          };
+          const onState = () => {
+            if (installing.state === 'redundant') finish(new Error('Installazione aggiornamento non riuscita'));
+            else if (['installed', 'activating', 'activated'].includes(installing.state)) finish();
+          };
+          const timer = setTimeout(() => finish(new Error('Installazione aggiornamento in attesa')), 20_000);
+          installing.addEventListener('statechange', onState);
+          onState();
+        });
+      }
+      const waiting = registration.waiting;
+      if (!waiting) return false;
+      const worker = browser.navigator.serviceWorker;
+      await new Promise((resolve, reject) => {
+        const finish = error => {
+          clearTimeout(timer);
+          worker.removeEventListener('controllerchange', onController);
+          if (error) reject(error); else resolve();
+        };
+        const onController = () => { if (worker.controller) finish(); };
+        const timer = setTimeout(() => finish(new Error('Attivazione aggiornamento in attesa')), 15_000);
+        worker.addEventListener('controllerchange', onController);
+        waiting.postMessage({ type: 'activate-release' });
+      });
+      browser.location.reload();
       return true;
     }
   };

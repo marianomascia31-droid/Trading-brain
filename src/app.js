@@ -1492,12 +1492,26 @@ $('paper-form').onsubmit = async event => {
   } catch (error) { $('paper-error').textContent = error.message; }
 };
 
-platform.registerUpdates(registration => {
-  $('app-update').hidden = false;
-  $('app-update').onclick = () => {
-    $('app-update').disabled = true;
-    platform.applyUpdate(registration);
-  };
+const updateButton = $('app-update');
+const updateRegistration = platform.registerUpdates(() => {
+  updateButton.dataset.ready = 'true';
+  updateButton.title = 'Nuova versione disponibile';
+  $('app-update-status').textContent = 'Aggiornamento disponibile';
 }).catch(() => {
-  $('alert-feedback').textContent = 'Cache locale PWA non disponibile';
+  $('app-update-status').textContent = 'Cache locale PWA non disponibile';
+  return null;
 });
+updateButton.hidden = !('serviceWorker' in navigator) || !globalThis.isSecureContext;
+updateButton.onclick = async () => {
+  updateButton.disabled = true;
+  $('app-update-status').textContent = 'Verifica aggiornamento…';
+  let reloading = false;
+  try {
+    const registration = await updateRegistration;
+    if (!registration) throw new Error('Aggiornamento non disponibile su questo dispositivo');
+    reloading = await platform.applyUpdate(registration);
+    if (!reloading) $('app-update-status').textContent = 'Applicazione già aggiornata';
+  } catch {
+    $('app-update-status').textContent = 'Aggiornamento non completato. Riprova quando sei online.';
+  } finally { if (!reloading) updateButton.disabled = false; }
+};

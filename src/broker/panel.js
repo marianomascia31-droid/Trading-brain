@@ -5,14 +5,15 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
   const format = value => Number.isFinite(value) ? Number(value).toLocaleString('it-IT', { maximumFractionDigits: 8 }) : '—';
   let last, busy = false, details, accountListKey;
   function show() {
-    $('broker-state').textContent = !last?.configured ? 'Backend cTrader non configurato' : last.connected ?
+    $('broker-state').textContent = !last?.configured ? 'Backend cTrader non configurato' : last.needsAuthorization ? 'Ricollega il conto cTrader' : last.connected ?
       (last.selected ? 'Conto demo connesso · sola lettura' : 'Seleziona un conto demo') :
-      (last.retryAt ? 'Riconnessione automatica in corso' : 'Connessione demo assente');
+      (last.retryAt || last.authorized ? 'Riconnessione automatica in corso' : 'Connessione demo assente');
     $('broker-account-info').textContent = last?.account ?
       'Saldo ' + format(last.account.balance) + ' · Equity stimata ' + format(last.account.equity) + ' ' + (last.account.currency ?? '') : '';
     const symbol = selectedInstrument(), quote = last?.quotes?.[symbol];
     const calendar = last?.symbols?.[symbol];
-    $('broker-diagnostics').textContent = [last?.error, last?.selected && calendar ?
+    $('broker-diagnostics').textContent = [last?.error, last?.configured && (last.persistent ?
+      'Sessione persistente lato server' : 'Sessione temporanea · archivio persistente non configurato'), last?.selected && calendar ?
       brokerCalendarLabel({ brokerCalendar: calendar.calendar, brokerCalendarInfo: calendar.calendarInfo }) : null].filter(Boolean).join(' · ');
     const spec = details?.symbol === symbol ? details.value : last?.symbols?.[symbol];
     $('broker-prices').textContent = quote?.at ?
@@ -37,7 +38,7 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
     select.value = String(last?.selected ?? chosen);
     if (select.selectedIndex < 0) select.value = '';
     select.disabled = busy || !accounts.length;
-    $('broker-connect').disabled = busy || last?.configured === false || last?.authorized;
+    $('broker-connect').disabled = busy || last?.configured !== true || last?.authorized;
     $('broker-disconnect').disabled = busy || !last?.authorized;
     $('broker-spec').disabled = busy || !spec || !last?.connected;
     const source = $('broker-source');
@@ -51,6 +52,8 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
       onStatus(last);
     } catch (error) {
       if (error.status === 404) last = { configured: false };
+      else if (error.code === 'BROKER_STORE') last = { ...last, configured: true, persistent: true, authorized: true, connected: false, quotes: {}, error: error.message };
+      else if (error.code === 'BROKER_REAUTH') last = { ...last, authorized: false, needsAuthorization: true, connected: false, quotes: {}, error: error.message };
       else last = { ...last, connected: false, quotes: {}, error: error.message };
       onStatus(last);
     } finally { busy = false; show(); }

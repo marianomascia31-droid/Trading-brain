@@ -1,25 +1,33 @@
 import { demoProtocol, PERIODS } from './protocol.js';
 import { decodeBars, euroPairs, integer, mapSymbols, money, PERIOD_MS, symbolDetails, updateQuote } from './model.js';
 
+import { reauthorization } from './vault.js';
+
 const minute = 60_000;
 export async function exchangeToken(settings, params, fetcher = globalThis.fetch) {
   const endpoint = new URL('https://openapi.ctrader.com/apps/token');
   for (const [key, value] of Object.entries({ ...params, client_id: settings.clientId, client_secret: settings.clientSecret })) {
     endpoint.searchParams.set(key, value);
   }
-  let result;
+  let result, status;
   try {
     const response = await fetcher(endpoint, { signal: AbortSignal.timeout(10_000), redirect: 'error', headers: { Accept: 'application/json' } });
-    if (response.ok) result = await response.json();
+    status = response.status;
+    if (status < 500 && status !== 429) result = await response.json();
   } catch { /* Response, URL and credentials never leave this boundary. */ }
-  if (!result || result.errorCode || typeof result.accessToken !== 'string' || typeof result.refreshToken !== 'string' || !(Number(result.expiresIn) > 0)) {
+  const oauthError = String(result?.errorCode ?? result?.error ?? '').toUpperCase();
+  if (params.grant_type === 'refresh_token' && ['INVALID_GRANT', 'CH_ACCESS_TOKEN_INVALID', 'INVALID_REFRESH_TOKEN',
+    'CH_REFRESH_TOKEN_INVALID', 'OAUTH_REFRESH_TOKEN_INVALID', 'OA_REFRESH_TOKEN_INVALID', 'REFRESH_TOKEN_REVOKED'].includes(oauthError)) {
+    throw reauthorization();
+  }
+  if (status >= 400 || !result || result.errorCode || typeof result.accessToken !== 'string' || typeof result.refreshToken !== 'string' || !(Number(result.expiresIn) > 0)) {
     throw new Error('Scambio OAuth cTrader non riuscito');
   }
   return { access: result.accessToken, refresh: result.refreshToken, expiry: Date.now() + Number(result.expiresIn) * 1000 };
 }
 
 export function demoAccounts(result, allowed) {
-  if (![0, '0', 'SCOPE_VIEW'].includes(result.permissionScope)) throw new Error('Autorizzazione cTrader in sola lettura non confermata');
+  if (![0, '0', 'SCOPE_VIEW'].includes(result.permissionScope)) throw Object.assign(new Error('Autorizzazione cTrader in sola lettura non confermata'), { code: 'BROKER_REAUTH', status: 401 });
   return (result.ctidTraderAccount ?? []).filter(row => {
     const id = integer(row.ctidTraderAccountId);
     return id > 0 && (!Object.hasOwn(row, 'isLive') || row.isLive === false) && allowed.has(id);
@@ -27,11 +35,15 @@ export function demoAccounts(result, allowed) {
     broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80) }));
 }
 
-export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now } = {}) {
-  let tokens = credentials, chosen = null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
+export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now,
+  selected = null, refresh = current => exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: current.refresh }, fetcher),
+  rememberAccount = async () => {}
+} = {}) {
+  let tokens = credentials, chosen = settings.allowed.has(selected) ? selected : null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
   let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
   let fxPairs = {}, fxQuotes = {};
   let metadataJob, metadataDue = 0, metadataGeneration = 0;
+  let needsAuthorization = false, forceRefresh = false;
   let nextReconnect = 0, retry = 0, lastAccountRequest = null, accountJob, selecting = false;
   const wire = protocol({
     onSpot(event) {
@@ -47,6 +59,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         metadataGeneration++;
       }
     },
+    onTokenInvalidated() { forceRefresh = true; },
     onDisconnect() {
       active = false;
       metadataGeneration++;
@@ -57,7 +70,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
   });
   const accountPayload = () => ({ ctidTraderAccountId: chosen });
   function schedule() {
-    if (closed || timer) return;
+    if (closed || timer || needsAuthorization) return;
     const wait = Math.min(60_000, 1000 * 2 ** Math.min(retry++, 6));
     nextReconnect = now() + wait;
     timer = setTimeout(() => { timer = null; void ready().catch(() => {}); }, wait);
@@ -100,23 +113,43 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     finally { if (metadataJob === job) metadataJob = null; }
   }
 
-  async function ready({ reset = false } = {}) {
+  async function ready({ reset = false, rejected } = {}) {
+    if (needsAuthorization) throw reauthorization();
     if (closed) throw new Error('Sessione demo scaduta');
     if (inFlight) return inFlight;
-    if (active && wire.connected && now() + minute < tokens.expiry) return;
-    if (timer) throw new Error('Riconnessione demo pianificata');
+    if (rejected && rejected === tokens.access) forceRefresh = true;
+    if (active && wire.connected && !forceRefresh && now() + minute < tokens.expiry) return;
+    if (timer && !forceRefresh) throw new Error('Riconnessione demo pianificata');
+    if (timer) { clearTimeout(timer); timer = null; }
     inFlight = Promise.resolve().then(async () => {
+      active = false;
       if (reset) wire.close();
-      if (now() + minute >= tokens.expiry) {
-        tokens = await exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: tokens.refresh }, fetcher);
+      async function renew() {
+        tokens = await refresh(tokens);
+        forceRefresh = false;
         wire.close();
       }
-      await wire.connect();
-      await wire.ask('application', { clientId: settings.clientId, clientSecret: settings.clientSecret });
-      accounts = demoAccounts(await wire.ask('accounts', { accessToken: tokens.access }), settings.allowed);
+      async function authorize() {
+        await wire.connect();
+        await wire.ask('application', { clientId: settings.clientId, clientSecret: settings.clientSecret });
+        accounts = demoAccounts(await wire.ask('accounts', { accessToken: tokens.access }), settings.allowed);
+        if (!accounts.length) throw reauthorization();
+        if (chosen !== null && !accounts.some(account => account.id === chosen)) {
+          await rememberAccount(null);
+          chosen = null;
+        }
+        if (chosen !== null) await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
+      }
+      let renewed = false;
+      if (forceRefresh || now() + minute >= tokens.expiry) { await renew(); renewed = true; }
+      try { await authorize(); }
+      catch (error) {
+        if (error.code !== 'BROKER_ACCESS' || renewed) throw error;
+        await renew();
+        await authorize();
+      }
+      if (closed) { wire.close(); throw new Error('Sessione demo scaduta'); }
       if (chosen !== null) {
-        if (!accounts.some(account => account.id === chosen)) { chosen = null; throw new Error('Conto demo da selezionare'); }
-        await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
         const catalog = await wire.ask('symbols', accountPayload());
         metadataGeneration++;
         metadataJob = null;
@@ -139,11 +172,24 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       age = now();
     }).catch(failure => {
       active = false;
-      error = failure.message;
+      needsAuthorization = failure.code === 'BROKER_REAUTH';
+      error = needsAuthorization ? 'Autorizzazione cTrader da rinnovare' :
+        failure.code === 'BROKER_ACCESS' ? 'Riconnessione cTrader in corso' : failure.message;
       wire.close();
       throw failure;
     }).finally(() => { inFlight = null; if (!active && !closed) schedule(); });
     return inFlight;
+  }
+
+  async function recoverRead(run) {
+    await ready();
+    const previous = tokens.access;
+    try { return await run(); }
+    catch (error) {
+      if (error.code !== 'BROKER_ACCESS') throw error;
+      await ready({ rejected: previous });
+      return run();
+    }
   }
 
   async function accountSnapshot() {
@@ -153,7 +199,8 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     lastAccountRequest = now();
     accountJob = (async () => {
       const account = chosen;
-      const { trader } = await wire.ask('trader', accountPayload());
+      const { trader } = await recoverRead(() => chosen === account ?
+        wire.ask('trader', accountPayload()) : {});
       if (!trader || chosen !== account) return;
       const balance = money(trader.balance, trader.moneyDigits ?? 2);
       let equity = null;
@@ -185,6 +232,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     }
   }
   return {
+    async verify() { await ready(); return accounts; },
     async select(id) {
       if (selecting) throw Object.assign(new Error('Cambio conto demo in corso'), { status: 409 });
       selecting = true;
@@ -192,6 +240,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         await ready();
         if (!accounts.some(account => account.id === id)) throw Object.assign(new Error('Conto demo non autorizzato'), { status: 403 });
         if (id !== chosen) {
+          await rememberAccount(id);
           chosen = id;
           active = false;
           mapped = {};
@@ -206,12 +255,12 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       } finally { selecting = false; }
     },
     async status() {
-      if (!active && !inFlight && !timer) { try { await ready(); } catch { /* Return the connection status. */ } }
+      if ((!active || forceRefresh || now() + minute >= tokens.expiry) && !inFlight && !timer && !needsAuthorization) { try { await ready(); } catch { /* Return the connection status. */ } }
       if (active) {
         void accountSnapshot();
         if (now() >= metadataDue) void readSymbolDetails();
       }
-      return { connected: active, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
+      return { connected: active, needsAuthorization, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
         fx: Object.fromEntries(Object.entries(fxPairs).flatMap(([currency, pair]) => {
           const quote = fxQuotes[currency], mid = quote && (quote.bid + quote.ask) / 2;
           return quote?.at && mid > 0 ? [[currency, { rate: pair.inverse ? 1 / mid : mid, at: quote.at, pair: pair.label }]] : [];
@@ -221,31 +270,40 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       await ready();
       if (chosen === null || requestedAccount !== chosen) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
       if (!Object.hasOwn(mapped, name) || !Object.hasOwn(PERIODS, frame)) throw Object.assign(new Error('Strumento demo indisponibile'), { status: 422, code: 'BROKER_SYMBOL' });
-      return readHistory(integer(mapped[name].symbolId), frame, before, from, limit);
+      return recoverRead(() => {
+        if (chosen !== requestedAccount) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
+        return readHistory(integer(mapped[name].symbolId), frame, before, from, limit);
+      });
     },
     async conversionHistory(currency, before, from, limit, requestedAccount) {
       await ready();
       if (chosen === null || requestedAccount !== chosen) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
       const pair = Object.hasOwn(fxPairs, currency) ? fxPairs[currency] : null;
       if (!pair?.calendar) throw Object.assign(new Error('Cambio storico cTrader indisponibile'), { status: 422, code: 'BROKER_FX' });
-      return { ...await readHistory(pair.id, 'D1', before, from, limit), pair: pair.label,
+      return { ...await recoverRead(() => {
+        if (chosen !== requestedAccount) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
+        return readHistory(pair.id, 'D1', before, from, limit);
+      }), pair: pair.label,
         calendar: pair.calendar, inverse: pair.inverse };
     },
     async specification(name) {
-      await ready();
-      if (chosen === null || !Object.hasOwn(symbols, name)) throw new Error('Strumento demo indisponibile');
-      const account = chosen, spec = symbols[name], requests = [];
-      if (spec.leverageId) requests.push(wire.ask('leverage', { ...accountPayload(), leverageId: spec.leverageId })
-        .then(value => ['tiers', (value.leverage?.tiers ?? []).map(row => ({ usdUpTo: money(row.volume, 2), leverage: integer(row.leverage) }))]));
-      if (spec.minUnits) requests.push(wire.ask('margin', { ...accountPayload(),
-        symbolId: integer(mapped[name].symbolId), volume: [Math.round(spec.minUnits * 100)] })
-        .then(value => ['indicativeMargin', { lots: spec.minLot, currency: lastAccount?.currency ?? null,
-          buy: money(value.margin?.[0]?.buyMargin, value.moneyDigits ?? 2),
-          sell: money(value.margin?.[0]?.sellMargin, value.moneyDigits ?? 2) }]));
-      const results = await Promise.allSettled(requests);
-      if (account !== chosen) throw new Error('Conto demo cambiato');
-      return { ...spec, accountLeverage: lastAccount?.leverage ?? null,
-        ...Object.fromEntries(results.filter(item => item.status === 'fulfilled').map(item => item.value)) };
+      return recoverRead(async () => {
+        if (chosen === null || !Object.hasOwn(symbols, name)) throw new Error('Strumento demo indisponibile');
+        const account = chosen, spec = symbols[name], requests = [];
+        if (spec.leverageId) requests.push(wire.ask('leverage', { ...accountPayload(), leverageId: spec.leverageId })
+          .then(value => ['tiers', (value.leverage?.tiers ?? []).map(row => ({ usdUpTo: money(row.volume, 2), leverage: integer(row.leverage) }))]));
+        if (spec.minUnits) requests.push(wire.ask('margin', { ...accountPayload(),
+          symbolId: integer(mapped[name].symbolId), volume: [Math.round(spec.minUnits * 100)] })
+          .then(value => ['indicativeMargin', { lots: spec.minLot, currency: lastAccount?.currency ?? null,
+            buy: money(value.margin?.[0]?.buyMargin, value.moneyDigits ?? 2),
+            sell: money(value.margin?.[0]?.sellMargin, value.moneyDigits ?? 2) }]));
+        const results = await Promise.allSettled(requests);
+        const expired = results.find(item => item.status === 'rejected' && item.reason?.code === 'BROKER_ACCESS');
+        if (expired) throw expired.reason;
+        if (account !== chosen) throw new Error('Conto demo cambiato');
+        return { ...spec, accountLeverage: lastAccount?.leverage ?? null,
+          ...Object.fromEntries(results.filter(item => item.status === 'fulfilled').map(item => item.value)) };
+      });
     },
     close() { closed = true; active = false; clearTimeout(timer); wire.close(); }
   };

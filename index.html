@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.13.0</title>
+<title>Trading Brain V3.13.1</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -187,7 +187,8 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <button id="fusion-button" hidden>Fusion</button>
   <button id="paper-capital-button">Capitale paper</button>
   <button id="profile-button">Profilo</button>
-  <button id="app-update" hidden>Aggiorna app</button>
+  <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
+  <span id="app-update-status" role="status"></span>
 </div>
 <section id="trade-ticket" aria-label="Riepilogo operativo">
   <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>

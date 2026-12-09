@@ -7,7 +7,7 @@ const brokerError = (kind, message, fields) => Object.assign(new Error(message),
 
 export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/broker/', timeoutMs = 16_000) {
   let pausedUntil = 0;
-  async function call(path, { method = 'GET', signal } = {}) {
+  async function call(path, { method = 'GET', signal, retrySession = true } = {}) {
     const controller = new AbortController();
     const cancel = () => controller.abort(signal.reason === 'timeout' ? 'timeout' : 'cancelled');
     if (signal?.aborted) cancel();
@@ -33,6 +33,12 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
       const provider = typeof value?.providerCode === 'string' ? ' · Open API ' + value.providerCode : '';
       const error = brokerError(response.status === 504 ? 'timeout' : response.ok ? 'validation' : 'http',
         'HTTP ' + response.status + ' · ' + detail + provider, { status: response.status, httpStatus: response.status, code });
+      if (response.status === 401 && code === 'BROKER_SESSION' && path !== 'status' && method === 'GET' && retrySession) {
+        const status = await call('status', { signal, retrySession: false });
+        if (status.authorized && !status.needsAuthorization) {
+          return call(path, { signal, retrySession: false });
+        }
+      }
       if (response.status === 429) {
         error.limit = 'ctrader-rate';
         error.retryAfterMs = retry(response.headers.get('Retry-After')) ?? 3000;

@@ -63,3 +63,25 @@ Il pannello identifica le serie native cTrader e il traffico storico effettivo d
 Per H1, H4 e D1 il primo tick nativo non viene forzato su una griglia UTC. Una candela nativa successiva può documentare una chiusura anticipata. In assenza di questa evidenza, si attende almeno l'intervallo nominale, con una stima conservativa al cambio di ora legale e il normale margine di conferma. La freschezza usa la prossima chiusura prevista rispetto al calendario del broker. La stima cambia quando arriva una nuova barra e non crea una candela.
 
 L'aggiornamento ricostruisce le cache di analisi H1/H4/D1 dal broker e conserva il registro del conto demo. Strategy Lab mantiene distinti provider, conto e calendario. Il CSV riporta l'eventuale timestamp nativo che documenta una chiusura anticipata.
+
+## Connessione persistente · V3.13.1
+
+Render Free usa un filesystem effimero. Un database PostgreSQL gratuito di Render scade dopo 30 giorni e il piano gratuito Key Value di Render non conserva i dati ai riavvii. Il gateway supporta **Upstash Redis Free** via HTTPS REST. Configura un database di proprietà del tuo account sul piano Free. Il database provvisorio senza account di Upstash scade dopo 72 ore. Al momento della verifica il piano Free indica 250 MB e 500.000 comandi al mese. [Render Free](https://render.com/docs/free) · [Prezzi Upstash](https://upstash.com/pricing/redis) · [REST API](https://upstash.com/docs/redis/features/restapi)
+
+Nel servizio web esistente, apri **Environment** su Render e aggiungi insieme le tre variabili segrete:
+
+| Variabile | Valore |
+| --- | --- |
+| `CTRADER_VAULT_URL` | URL HTTPS REST del database Upstash, con dominio `.upstash.io` |
+| `CTRADER_VAULT_TOKEN` | Token REST con permesso di scrittura del database |
+| `CTRADER_VAULT_KEY` | Chiave casuale da 32 byte in base64url, senza padding |
+
+Per generare la chiave localmente, usa `node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('base64url'))"`. Conserva la stessa chiave in tutti i riavvii e aggiornamenti del servizio. Inserisci i valori solo nei secret di Render. La configurazione OAuth esistente, il callback e la lista dei conti demo restano gli stessi.
+
+Con tutte e tre le variabili assenti continua a funzionare la connessione temporanea precedente. L'interfaccia indica quale modalità è attiva. Dopo l'attivazione, collega cTrader una volta. La V3.13 precedente custodiva i token in RAM e il nuovo processo non può trasferirli. Seleziona un conto se ce n'è più di uno. La scelta successiva si ripristina automaticamente dallo stesso browser. Un browser senza il cookie di sessione richiede un nuovo collegamento.
+
+Upstash riceve solo un record cifrato con AES-256-GCM. Il browser riceve un identificatore opaco firmato nel cookie HttpOnly, SameSite=Lax e Secure in produzione. Le chiavi di firma e cifratura sono derivate separatamente. La scadenza dell'archivio e del cookie viene estesa durante l'uso. Lo storage del browser conserva la selezione della fonte e le impostazioni del grafico. La disconnessione volontaria elimina il record lato server.
+
+Il refresh usa il token più recente verificato nell'archivio. Una lease Redis e un aggiornamento atomico proteggono la rotazione tra istanze. Se una risposta di salvataggio va persa, il gateway verifica lo stato remoto e riprova la stessa scrittura. Un'interruzione dell'archivio genera un errore temporaneo, mentre un refresh esplicitamente revocato invalida la sessione. Se il processo muore dopo la rotazione da parte di cTrader e prima di qualsiasi salvataggio, il nuovo token non è recuperabile dal gateway. In questo caso, o se il cookie o la chiave sono persi, serve una nuova autorizzazione.
+
+Il pulsante **Aggiorna applicazione** verifica e attiva il nuovo service worker senza cancellare IndexedDB, le preferenze o il cookie. Render Free può sospendere il processo inattivo. Il ripristino parte alla prima visita, attendendo l'avvio del servizio. La persistenza conserva la connessione autorizzata, mentre il processo sospeso non riceve quotazioni.

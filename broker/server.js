@@ -1,11 +1,12 @@
 import http from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exchangeToken, createDemoSession } from './session.js';
 import { integer, SYMBOLS } from './model.js';
 import { PERIODS } from './protocol.js';
+import { createSessionVault, reauthorization, SESSION_SECONDS } from './vault.js';
 
 const PREFIX = '/api/broker/';
 const nonce = () => randomBytes(32).toString('base64url');
@@ -13,6 +14,7 @@ const same = (left, right) => typeof left === 'string' && typeof right === 'stri
   left.length === right.length && Buffer.byteLength(left) === Buffer.byteLength(right) &&
   timingSafeEqual(Buffer.from(left), Buffer.from(right));
 const THIRTY_MINUTES = 1_800_000;
+const STORE_CHECK = 30_000, COOKIE_RENEWAL = 86_400_000;
 const appRoot = fileURLToPath(new URL('../', import.meta.url));
 
 export class BrokerConfigurationError extends Error {}
@@ -39,14 +41,31 @@ export function readSettings(env = process.env) {
   catch { throw new BrokerConfigurationError('CTRADER_SYMBOLS deve contenere JSON valido'); }
   if (!symbols || Array.isArray(symbols) || typeof symbols !== 'object' || Object.entries(symbols).some(([key, value]) => !Object.hasOwn(SYMBOLS, key) ||
       typeof value !== 'string' || value.length > 60)) throw new BrokerConfigurationError('Mapping CTRADER_SYMBOLS non valido');
+  const url = env.CTRADER_VAULT_URL?.trim(), token = env.CTRADER_VAULT_TOKEN?.trim();
+  const encoded = env.CTRADER_VAULT_KEY?.trim();
+  let persistence;
+  if (url || token || encoded) {
+    let endpoint;
+    try { endpoint = new URL(url); } catch { throw new BrokerConfigurationError('CTRADER_VAULT_URL non valido'); }
+    const key = Buffer.from(encoded ?? '', 'base64url');
+    if (endpoint.protocol !== 'https:' || !endpoint.hostname.endsWith('.upstash.io') || endpoint.port ||
+        endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash ||
+        !token || !/^[\w-]{43}$/.test(encoded ?? '') || key.length !== 32) {
+      throw new BrokerConfigurationError('Configura URL HTTPS Upstash, token REST e chiave CTRADER_VAULT_KEY a 32 byte in base64url');
+    }
+    const namespace = createHash('sha256').update(origin.origin + '|' + env.CTRADER_CLIENT_ID).digest('hex').slice(0, 32);
+    persistence = { url: endpoint.origin, token, key, namespace };
+  }
   return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback', enabled: true,
-    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols };
+    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, ...(persistence ? { persistence } : {}) };
 }
 
-export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot } = {}) {
+export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot,
+  vault = settings.persistence ? createSessionVault(settings.persistence) : null } = {}) {
   const requestOrigin = settings.origin ?? 'http://localhost';
   const pending = new Map();
   let active;
+  const restored = new Map(), restoring = new Map();
   const cookiePrefix = settings.secure ? '__Host-' : '';
   const sessionCookie = cookiePrefix + 'tb_broker', oauthCookie = cookiePrefix + 'tb_oauth';
   const cookie = (key, value, seconds) => key + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + seconds +
@@ -60,10 +79,65 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     response.end();
   }
   const cookieValue = (req, key) => (req.headers.cookie ?? '').split('; ').find(item => item.startsWith(key + '='))?.slice(key.length + 1);
+  function durableSession(id, record) {
+    // Keep an uncommitted rotation in RAM so retrying the storage write never consumes another token.
+    let rotation;
+    const session = sessionFactory(settings, record.tokens, {
+      fetcher, selected: record.selected,
+      refresh: async previous => {
+        let revoked = false;
+        const current = await vault.update(id, async saved => {
+          if (saved.needsAuthorization) throw reauthorization();
+          if (saved.tokens.access !== previous.access) { rotation = null; return saved; }
+          try {
+            rotation ??= await exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: saved.tokens.refresh }, fetcher);
+            return { ...saved, tokens: rotation };
+          } catch (error) {
+            if (error.code !== 'BROKER_REAUTH') throw error;
+            revoked = true;
+            return { selected: saved.selected, needsAuthorization: true };
+          }
+        });
+        rotation = null;
+        if (revoked || current.needsAuthorization) throw reauthorization();
+        return current.tokens;
+      },
+      rememberAccount: selected => vault.update(id, saved => ({ ...saved, selected }))
+    });
+    return { id, expires: Date.now() + THIRTY_MINUTES, verifiedAt: Date.now(), cookieAt: 0, demo: session };
+  }
+  async function authenticatedSession(req) {
+    const value = cookieValue(req, sessionCookie);
+    if (!vault) return active && same(value, active.id) ? active : null;
+    const id = vault.browserId(value);
+    if (!id) return null;
+    const current = restored.get(id);
+    if (current && Date.now() - current.verifiedAt < STORE_CHECK) return current;
+    if (!restoring.has(id)) {
+      const loading = vault.read(id).then(record => {
+        if (!record || record.needsAuthorization) {
+          current?.demo.close();
+          restored.delete(id);
+          return null;
+        }
+        const next = current ?? durableSession(id, record);
+        next.verifiedAt = Date.now();
+        restored.set(id, next);
+        return next;
+      }).finally(() => restoring.delete(id));
+      restoring.set(id, loading);
+    }
+    return restoring.get(id);
+  }
   function cleanup() {
     const now = Date.now();
     for (const [key, expires] of pending) if (expires < now) pending.delete(key);
     if (active && active.expires < now) { active.demo.close(); active = null; }
+    for (const [id, session] of restored) {
+      if (session.expires >= now) continue;
+      session.demo.close();
+      restored.delete(id);
+    }
   }
   const sweep = setInterval(cleanup, 30_000);
   sweep.unref();
@@ -101,11 +175,13 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         return;
       }
       cleanup();
-      const authenticated = active && same(cookieValue(req, sessionCookie), active.id);
+
       if (req.method === 'POST' && req.headers.origin !== settings.origin) { json(res, 403, { error: 'Origine non autorizzata' }); return; }
 
       if (action === 'connect' && req.method === 'POST') {
-        if (active || pending.size >= 24) { json(res, 409, { error: 'Disconnetti la sessione demo attiva prima di collegarne una nuova' }); return; }
+        const existing = vault ? await authenticatedSession(req) : active;
+        const connected = existing && !(vault && (await existing.demo.status()).needsAuthorization);
+        if (connected || pending.size >= 24) { json(res, 409, { error: 'Disconnetti la sessione demo attiva prima di collegarne una nuova' }); return; }
         const state = nonce();
         pending.set(state, Date.now() + 300_000);
         const authorize = new URL('https://id.ctrader.com/my/settings/openapi/grantingaccess/');
@@ -117,30 +193,56 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (action === 'callback' && req.method === 'GET') {
         const state = url.searchParams.get('state'), code = url.searchParams.get('code');
         const clear = cookie(oauthCookie, '', 0);
-        if (active || !pending.has(state) || !same(state, cookieValue(req, oauthCookie)) || !code || code.length > 2048) {
+        if ((!vault && active) || !pending.has(state) || !same(state, cookieValue(req, oauthCookie)) || !code || code.length > 2048) {
           redirect(res, '/?broker=denied', [clear]); return;
         }
         pending.delete(state);
         try {
           const credentials = await exchangeToken(settings, { grant_type: 'authorization_code', code, redirect_uri: settings.redirect }, fetcher);
-          if (active) { redirect(res, '/?broker=denied', [clear]); return; }
+          if (!vault && active) { redirect(res, '/?broker=denied', [clear]); return; }
           const id = nonce();
-          active = { id, expires: Date.now() + THIRTY_MINUTES, demo: sessionFactory(settings, credentials, { fetcher }) };
-          redirect(res, '/?broker=connected', [clear, cookie(sessionCookie, id, 43_200)]);
+          if (vault) {
+            const verification = sessionFactory(settings, credentials, { fetcher });
+            let selected;
+            try {
+              const eligible = await verification.verify();
+              selected = eligible.length === 1 ? eligible[0].id : null;
+            } finally { verification.close(); }
+            const record = { tokens: credentials, selected };
+            await vault.create(id, record);
+            restored.set(id, durableSession(id, record));
+          } else active = { id, expires: Date.now() + THIRTY_MINUTES, demo: sessionFactory(settings, credentials, { fetcher }) };
+          redirect(res, '/?broker=connected', [clear, cookie(sessionCookie, vault ? vault.browserCookie(id) : id,
+            vault ? SESSION_SECONDS : 43_200)]);
         } catch { redirect(res, '/?broker=denied', [clear]); }
         return;
       }
+      const authenticated = await authenticatedSession(req);
       if (action === 'status' && req.method === 'GET' && !authenticated) {
-        json(res, 200, { configured: true, connected: false, authorized: false });
+        json(res, 200, { configured: true, connected: false, authorized: false, ...(vault ? {
+          persistent: true, needsAuthorization: Boolean(vault.browserId(cookieValue(req, sessionCookie)))
+        } : {}) });
         return;
       }
       if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
-      active.expires = Date.now() + THIRTY_MINUTES;
-      const demo = active.demo;
+      authenticated.expires = Date.now() + THIRTY_MINUTES;
+      const demo = authenticated.demo;
       if (action === 'status' && req.method === 'GET') {
-        json(res, 200, { configured: true, authorized: true, ...await demo.status() });
+        const status = await demo.status();
+        let cookies;
+        if (vault && !status.needsAuthorization && Date.now() - authenticated.cookieAt >= COOKIE_RENEWAL) {
+          if (!await vault.touch(authenticated.id)) throw reauthorization();
+          authenticated.cookieAt = Date.now();
+          cookies = { 'Set-Cookie': cookie(sessionCookie, vault.browserCookie(authenticated.id), SESSION_SECONDS) };
+        }
+        json(res, 200, { configured: true, authorized: !status.needsAuthorization, ...status,
+          ...(vault ? { persistent: true } : {}) }, cookies);
       } else if (action === 'disconnect' && req.method === 'POST') {
-        demo.close(); active = null;
+        if (vault) {
+          await vault.update(authenticated.id, () => null);
+          restored.delete(authenticated.id);
+        } else active = null;
+        demo.close();
         json(res, 200, { connected: false }, { 'Set-Cookie': cookie(sessionCookie, '', 0) });
       } else if (action === 'account' && req.method === 'POST') {
         const id = integer(url.searchParams.get('id'));
@@ -165,14 +267,16 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       } else json(res, 404, { error: 'Funzione non disponibile' });
     } catch (failure) {
       if (failure.code === 'ENOENT') { json(res, 404, { error: 'Pagina non disponibile' }); return; }
-      const status = [403, 409, 422, 429, 502, 504].includes(failure.status) ? failure.status : 503;
+      const status = [401, 403, 409, 422, 429, 502, 504].includes(failure.status) ? failure.status : 503;
       const backoff = failure.retryAt > Date.now() ? Math.ceil((failure.retryAt - Date.now()) / 1000) : 3;
       const diagnostic = {
+        401: ['BROKER_REAUTH', 'Autorizzazione cTrader da rinnovare'],
         403: ['BROKER_ACCOUNT', 'Conto demo non autorizzato'],
         409: ['BROKER_SWITCHING', 'Cambio conto demo in corso'],
         422: ['BROKER_SYMBOL', 'Strumento demo indisponibile'],
         429: ['BROKER_LIMIT', 'Limite richieste cTrader demo'],
-        504: ['BROKER_TIMEOUT', 'Timeout della risposta Open API']
+        504: ['BROKER_TIMEOUT', 'Timeout della risposta Open API'],
+        503: failure.code === 'BROKER_STORE' ? ['BROKER_STORE', 'Archivio sessioni cTrader temporaneamente indisponibile'] : undefined
       };
       const upstream = {
         BROKER_SERIES_MISMATCH: 'La serie Open API non corrisponde a conto, strumento o timeframe richiesti',
@@ -189,6 +293,6 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     }
   });
   server.requestTimeout = 30_000;
-  server.on('close', () => { clearInterval(sweep); active?.demo.close(); });
+  server.on('close', () => { clearInterval(sweep); active?.demo.close(); for (const session of restored.values()) session.demo.close(); });
   return server;
 }
