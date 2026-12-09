@@ -104,7 +104,11 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #sim-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:6px;margin:8px 0}
 #sim-stats div{padding:5px;background:var(--gr);border-radius:6px}
 #sim-stats p{grid-column:1/-1;margin:0;color:var(--mu)}
-#sim-quick-global,#sim-quick-fusion,#sim-quick-momentum,#sim-quick-original-risk,#sim-quick-original-holdout,#sim-export-zip{border-color:var(--cl);margin:8px 0}
+#sim-presets{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr));gap:6px;min-width:0}
+#simulation #sim-presets button{min-height:44px;padding:5px 8px;line-height:1.2;white-space:normal;border:1px solid var(--bd);overflow-wrap:anywhere}
+#simulation #sim-quick-global{border-color:var(--cl)}
+#sim-export-zip{border-color:var(--cl);margin:8px 0}
+#sim-stats .sim-gap-warning{border-left:3px solid var(--cl);padding:8px;background:var(--gr)}
 #sim-manual,#sim-preflight{min-width:0;margin:8px 0}
 #sim-acquisition progress{width:100%;accent-color:var(--cl)}
 #sim-acquisition{margin:8px 0}
@@ -418,11 +422,13 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 <section id="simulation" hidden aria-label="Simulazione storica">
   <p id="sim-live-status" role="status"></p>
   <form id="simulation-form">
-    <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion</button>
-    <button id="sim-quick-momentum" type="button" hidden>Test rapido Momentum</button>
-    <button id="sim-quick-global" type="button" hidden>Test rapido globale</button>
-    <button id="sim-quick-original-risk" type="button" hidden>Original · rischio e margine</button>
-    <button id="sim-quick-original-holdout" type="button" hidden>Original · fuori campione</button>
+    <div id="sim-presets" role="group" aria-label="Preset Strategy Lab" hidden>
+      <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion</button>
+      <button id="sim-quick-momentum" type="button" hidden>Test rapido Momentum</button>
+      <button id="sim-quick-global" type="button" hidden>Test rapido globale</button>
+      <button id="sim-quick-original-risk" type="button" hidden>Original · rischio e margine</button>
+      <button id="sim-quick-original-holdout" type="button" hidden>Original · fuori campione</button>
+    </div>
     <details id="sim-manual" open>
       <summary>Impostazioni manuali</summary>
     <label>Strumento <select name="instrument"></select></label>

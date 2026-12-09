@@ -194,3 +194,28 @@ test('il replay sperimentale usa snapshot multi-timeframe pronti quando arriva l
   assert.equal(replay.view().previous.strategies.length, 6);
   assert.ok(replay.view().marks.filter(event => event.type !== 'CLOSE').every(event => event.score >= 80));
 });
+
+test('il backtest conclude solo lo scenario con lacuna aperta e conserva il risultato parziale', () => {
+  const valid = finish(createSimulation(fixture(), config));
+  const openAcrossTwoBars = valid.trades.find(trade => trade.exitAt > trade.entryAt + interval);
+  assert.ok(openAcrossTwoBars);
+  const dataset = fixture();
+  const missingAt = openAcrossTwoBars.entryAt + interval;
+  dataset.series.M5 = dataset.series.M5.filter(bar => bar.t !== missingAt);
+  const results = runComparison(dataset, { ...config, variants: ['baseline', 'trend'], profile: 'scalping' });
+  assert.equal(results.length, 2);
+  const partial = results[0];
+  assert.equal(partial.stoppedAtGap, true);
+  assert.equal(partial.coverageComplete, false);
+  assert.equal(partial.firstFrozenGap.from, missingAt);
+  assert.equal(partial.firstFrozenGap.to, missingAt + interval);
+  assert.ok(partial.unprocessedBars > 0);
+  assert.equal(partial.processed + partial.unprocessedBars, partial.total);
+  assert.ok(partial.warnings.some(warning => warning.includes('Risultato parziale')));
+  assert.ok(partial.trades.every(trade => trade.exitAt <= missingAt));
+  assert.equal(results[1].processed, results[1].total);
+  const replay = finish(createSimulation(dataset, config));
+  assert.equal(replay.processed, replay.total);
+  assert.equal(replay.stoppedAtGap, false);
+  assert.equal(replay.stats.final, partial.stats.final);
+});

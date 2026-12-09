@@ -37,6 +37,7 @@ export function createSimulation(dataset, options) {
       !ALL_VARIANTS.some(([id]) => id === variant) || ![70, 80, 90].includes(threshold)) throw new RangeError('Configurazione simulazione non valida');
   const costs = simulationCosts(options.costs);
   const studyMode = isPriceStudy(variant);
+  const stopAtUnknownPosition = options.stopAtUnknownPosition === true;
   const capitalModel = studyMode ? 'observational' : options.capitalModel ?? (options.capital ? 'advanced' : 'standard');
   if (!studyMode && (!['advanced', 'standard'].includes(capitalModel) ||
       (capitalModel === 'advanced') !== Boolean(options.capital))) throw new RangeError('Configurazione del modello di capitale incoerente');
@@ -178,6 +179,8 @@ export function createSimulation(dataset, options) {
         if (state.positions[instrument.id]) {
           gapLocked = true;
           firstFrozenGap ??= { from: lastTrigger.end, to: bar.t, detectedAt: at };
+          // Comparisons return the partial scenario immediately. Replay can still inspect the remaining chart.
+          if (stopAtUnknownPosition) return false;
         }
         else {
           // No fill is invented inside an unknown segment.
@@ -409,7 +412,7 @@ export function createSimulation(dataset, options) {
   }
 
   function step() {
-    while (cursor < batches.length && seen.length < total) {
+    while (cursor < batches.length && seen.length < total && !(stopAtUnknownPosition && gapLocked)) {
       if (advance(batches[cursor++])) return true;
     }
     return false;
@@ -443,7 +446,8 @@ export function createSimulation(dataset, options) {
       managementEvents: pending.profit?.audit, reason: gapLocked ? 'Monitoraggio sospeso per lacuna' : 'Posizione aperta alla fine del periodo',
       gapFrom: firstFrozenGap?.from, gapTo: firstFrozenGap?.to, gapDetectedAt: firstFrozenGap?.detectedAt
     }] : [];
-    return { variant, threshold, capitalModel,
+    const stoppedAtGap = stopAtUnknownPosition && gapLocked;
+    return { variant, threshold, capitalModel, stoppedAtGap, unprocessedBars: stoppedAtGap ? total - seen.length : 0,
       ...(historical ? { timeframes: Object.fromEntries(needed.map(frame => [frame, historical.stats[frame]])),
         ...(experimental ? { contexts: { ...contexts } } : {}) } : {}),
       executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
@@ -468,7 +472,8 @@ export function createSimulation(dataset, options) {
       realizedNet: (book?.balance ?? balance) - starting, equityMarkedAt: equity.at(-1)?.at,
       cancellations: state.operations.filter(operation => operation.status === 'cancelled').length,
       warnings: [...warnings, ...(gaps ? ['Lacune di mercato sul trigger: ' + gaps] : []),
-        ...(gapLocked ? ['Posizione sospesa: percorso dei prezzi mancante dopo l’ingresso'] : [])] };
+        ...(gapLocked ? [stoppedAtGap ? 'Scenario interrotto per lacuna con posizione attiva. Risultato parziale al prezzo precedente la lacuna.' :
+          'Posizione sospesa: percorso dei prezzi mancante dopo l’ingresso'] : [])] };
   }
   function view() {
     const from = seen[Math.max(0, seen.length - CHART_LIMIT)]?.t ?? Infinity;
@@ -553,7 +558,7 @@ export function runComparison(dataset, options, onProgress) {
     const frames = simulationFrames({ profile: 'scalping', ...settings, variants: [variant] }).join('|');
     const captureHistory = Boolean(settings.captureHistory && !captured.has(frames));
     if (captureHistory) captured.add(frames);
-    const replay = createSimulation(dataset, { ...settings, captureHistory, historicalPlan,
+    const replay = createSimulation(dataset, { ...settings, stopAtUnknownPosition: true, captureHistory, historicalPlan,
       momentumContextCache: !global || isBaseline(variant) || isMomentum(variant) ? momentumContextCache : undefined });
     let count = 0;
     const progress = () => onProgress?.(run.scenarioKey ?? variant, count, index + 1, variants.length);

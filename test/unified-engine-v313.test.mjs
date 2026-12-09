@@ -108,3 +108,26 @@ test('l’export distingue operazioni aperte o congelate e non le conta tra le c
   while (replay.step()) {}
   assert.deepEqual(replay.report().openTrades, []);
 });
+
+test('il monitoraggio cTrader riprende dalla prima candela confermata dopo la pausa prevista', async () => {
+  const { initialState, processBatch } = await import('../src/engine.js');
+  const closeAt = date + 22 * 60 * MINUTE, reopenAt = closeAt + 60 * MINUTE;
+  const instrument = { ...brokerInstrument, brokerCalendar: { ...full, schedule: [
+    { from: 0, to: (closeAt - date + 2 * day) / 1000 },
+    { from: (reopenAt - date + 2 * day) / 1000, to: 604800 }
+  ] } };
+  const last = native(closeAt - 5 * MINUTE, closeAt);
+  const after = { ...native(reopenAt, reopenAt + 5 * MINUTE), h: 106 };
+  const state = initialState();
+  state.positions[instrument.id] = { id: 'existing-paper', instrument: instrument.id, frame: 'M5',
+    status: 'open', direction: 1, entry: { at: last.t, price: 100 }, stop: 95, target: 105 };
+  const update = (bars, observedAt) => processBatch(state, { instrument, frame: 'M5', bars, observedAt, allowEntries: false });
+  update([last], closeAt + MINUTE);
+  assert.equal(state.positions[instrument.id].id, 'existing-paper');
+  update([after], after.end);
+  assert.equal(state.positions[instrument.id].id, 'existing-paper');
+  update([after], after.end + MINUTE);
+  assert.equal(state.positions[instrument.id], undefined);
+  assert.equal(state.operations[0].exit.reason, 'TARGET');
+  assert.equal(state.operations[0].exit.price, 105);
+});

@@ -480,9 +480,17 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         (row.minimumRR ? ' · R/R all’apertura ' + number(row.executionRR) + ' / minimo ' + number(row.minimumRR) : '')));
       stats.append(cancelled);
     }
-    if (report.gapLocked) stats.append(element('p', 'Valutazione sospesa all’ultimo prezzo noto prima della lacuna.' +
-      (report.firstFrozenGap ? ' Intervallo ' + new Date(report.firstFrozenGap.from).toISOString() + ' – ' +
-        new Date(report.firstFrozenGap.to).toISOString() : '')));
+    if (report.gapLocked) {
+      const interval = report.firstFrozenGap;
+      const explanation = report.stoppedAtGap ?
+        'Scenario interrotto per dati mancanti con posizione attiva. Risultato parziale · ' +
+          report.unprocessedBars + ' candele successive non valutate.' :
+        'Posizione congelata all’ultimo prezzo noto. Le candele successive sono consultabili nel Replay.';
+      const warning = element('p', explanation + (interval ? ' Lacuna UTC ' +
+        new Date(interval.from).toISOString() + ' – ' + new Date(interval.to).toISOString() + '.' : ''));
+      warning.className = 'sim-gap-warning';
+      stats.append(warning);
+    }
     if (report.openTrades?.length) stats.append(element('p', 'Risultato realizzato ' + number(report.realizedNet) + ' ' + (report.currency ?? 'USD') +
       ' · equity valutata a ' + new Date(report.equityMarkedAt).toISOString() + ' · posizione aperta nel CSV.'));
 
@@ -1045,6 +1053,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       $('sim-capital-compare-label').hidden = mode !== 'backtest';
       $('sim-validation').hidden = mode !== 'backtest';
       $('sim-lab-selector').hidden = mode !== 'backtest';
+      $('sim-presets').hidden = mode !== 'backtest';
       for (const button of quickButtons) button.hidden = mode !== 'backtest';
       if (mode === 'replay') $('sim-manual').open = true;
       $('sim-export-history').hidden = $('sim-export-zip').hidden = mode !== 'backtest' || !completedHistory;
