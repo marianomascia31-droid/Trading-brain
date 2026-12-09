@@ -12,3 +12,23 @@ export function multiDataFor(root, instrument, now) {
   }
   return state;
 }
+
+// Upgrade cTrader timing and recheck fine-frame session boundaries without clearing the account archive.
+export function migrateBrokerTiming(root) {
+  if (root.brokerTimingVersion === 3) return;
+  for (const archive of Object.values(root.multiTimeframe ?? {})) {
+    if (!archive.instrument.brokerSource) continue;
+    const fresh = createMultiData(archive.instrument);
+    for (const frame of ['M1', 'M5', 'M15']) {
+      const series = archive.series[frame];
+      if (series) series.brokerCalendarStamp = series.brokerCalendarAttempt = null;
+    }
+    if (root.brokerTimingVersion === 2) continue;
+    for (const frame of ['H1', 'H4', 'D1']) {
+      const previous = archive.series[frame];
+      archive.series[frame] = { ...fresh.series[frame],
+        display: previous.display?.map(bar => ({ ...bar, displayOnly: true })) ?? [] };
+    }
+  }
+  root.brokerTimingVersion = 3;
+}

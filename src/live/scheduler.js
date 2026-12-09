@@ -80,7 +80,7 @@ export function requestIsDue(root, task, now, visibleChart) {
   const { instrument, frame, process } = task;
   const archive = root.multiTimeframe?.[instrument];
   if (!archive || refreshDue(archive, frame, now)) return true;
-  const symbol = instrumentFor(instrument);
+  const symbol = archive.instrument ?? instrumentFor(instrument);
   const last = root.series[seriesKey(instrument, frame)]?.history.at(-1);
   if (process && (!last || inspectBars(symbol, frame, [last], now).stale)) return true;
   return Boolean(visibleChart && tradingSession(symbol, now) && now - archive.series[frame].requestedAt >= 3 * MINUTE);

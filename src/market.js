@@ -1,4 +1,4 @@
-import { brokerWindows } from './broker/calendar.js';
+import { brokerNextClose, brokerWindows, isBrokerCoarse } from './broker/calendar.js';
 export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -236,23 +236,16 @@ export function hasGap(instrument, left, right) {
 }
 
 export function inspectBars(instrument, frame, bars, now) {
-  const confirmed = bars.filter(bar => !bar.displayOnly && bar.end + GRACE <= now);
+  const confirmed = bars.filter(bar => !bar.displayOnly && !bar.provisional &&
+    bar.end + GRACE <= now && (!instrument.brokerSource || !Number.isFinite(bar.availableAt) || bar.availableAt <= now));
   const latest = confirmed.at(-1);
   if (!latest) return { confirmed, message: 'In attesa di una candela confermata' };
-  const next = bars.find(bar => !bar.displayOnly && bar.t > latest.t);
+  const next = bars.find(bar => !bar.displayOnly && bar.t > latest.t &&
+    (!instrument.brokerSource || bar.t <= now && (!Number.isFinite(bar.availableAt) || bar.availableAt <= now)));
   const day = nyDate(latest.end);
   let expectedEnd = next?.end;
   if (!expectedEnd && instrument.brokerSource) {
-    const duration = frames[frame]?.ms ?? MINUTE;
-    const coarse = ['H1', 'H4', 'D1'].includes(frame);
-    for (const window of brokerWindows(instrument.brokerCalendar, latest.end, latest.end + 8 * DAY)) {
-      const first = Math.max(latest.end, window.start);
-      const start = (coarse ? Math.floor : Math.ceil)(first / duration) * duration;
-      if (start + duration > latest.end && (coarse ? start < window.end : start + duration <= window.end)) {
-        expectedEnd = start + duration;
-        break;
-      }
-    }
+    expectedEnd = brokerNextClose(instrument.brokerCalendar, latest, frames[frame]?.ms ?? MINUTE, isBrokerCoarse(frame));
   } else if (!expectedEnd) {
     for (let offset = 0; offset < 8; offset++) {
       const hours = session(instrument.market, day + offset * DAY);
@@ -264,6 +257,6 @@ export function inspectBars(instrument, frame, bars, now) {
   }
   const stale = Boolean(expectedEnd && expectedEnd + GRACE <= now);
   const marketOpen = Boolean(tradingSession(instrument, now));
-  return { confirmed, stale, message: stale ? 'Dati obsoleti o barra mancante' :
+  return { confirmed, stale, expectedEnd, message: stale ? 'Dati obsoleti o barra mancante' :
     marketOpen ? 'Feed aggiornato' : 'Sessione chiusa · ultimo dato disponibile' };
 }

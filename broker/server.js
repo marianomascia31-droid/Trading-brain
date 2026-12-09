@@ -134,7 +134,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         json(res, 200, { configured: true, connected: false, authorized: false });
         return;
       }
-      if (!authenticated) { json(res, 401, { error: 'Sessione demo da collegare' }); return; }
+      if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       active.expires = Date.now() + THIRTY_MINUTES;
       const demo = active.demo;
       if (action === 'status' && req.method === 'GET') {
@@ -147,26 +147,45 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         if (!(id > 0)) { json(res, 400, { error: 'Conto demo non valido' }); return; }
         await demo.select(id);
         json(res, 200, { ok: true });
-      } else if (action === 'bars' && req.method === 'GET') {
+      } else if ((action === 'bars' || action === 'fx-history') && req.method === 'GET') {
         const symbol = url.searchParams.get('symbol'), frame = url.searchParams.get('frame');
         const now = Date.now(), limit = integer(url.searchParams.get('limit')), before = integer(url.searchParams.get('before')) ?? now;
         const from = integer(url.searchParams.get('from')) ?? undefined;
         const account = integer(url.searchParams.get('account'));
-        if (!Object.hasOwn(SYMBOLS, symbol) || !Object.hasOwn(PERIODS, frame) || !(limit >= 1 && limit <= 5000) || !(account > 0) ||
+        const currency = url.searchParams.get('currency');
+        const validSeries = action === 'bars' ? Object.hasOwn(SYMBOLS, symbol) && Object.hasOwn(PERIODS, frame) : /^[A-Z]{3}$/.test(currency ?? '');
+        if (!validSeries || !(limit >= 1 && limit <= 5000) || !(account > 0) ||
             !(before > 0 && before <= now + 2000) || (from !== undefined && !(from >= 0 && from < before))) {
           json(res, 400, { error: 'Parametri storici demo non validi' }); return;
         }
-        json(res, 200, await demo.history(symbol, frame, before, from, limit, account));
+        json(res, 200, action === 'bars' ? await demo.history(symbol, frame, before, from, limit, account) :
+          await demo.conversionHistory(currency, before, from, limit, account));
       } else if (action === 'spec' && req.method === 'GET' && Object.hasOwn(SYMBOLS, url.searchParams.get('symbol'))) {
         json(res, 200, await demo.specification(url.searchParams.get('symbol')));
       } else json(res, 404, { error: 'Funzione non disponibile' });
     } catch (failure) {
       if (failure.code === 'ENOENT') { json(res, 404, { error: 'Pagina non disponibile' }); return; }
-      const code = [403, 409, 429].includes(failure.status) ? failure.status : 503;
+      const status = [403, 409, 422, 429, 502, 504].includes(failure.status) ? failure.status : 503;
       const backoff = failure.retryAt > Date.now() ? Math.ceil((failure.retryAt - Date.now()) / 1000) : 3;
-      json(res, code, { error: code === 403 ? 'Conto demo non autorizzato' : code === 409 ? 'Cambio conto demo in corso' : code === 429 ?
-        'Limite richieste cTrader demo' : 'Dati cTrader demo temporaneamente indisponibili' },
-      code === 429 ? { 'Retry-After': String(backoff) } : {});
+      const diagnostic = {
+        403: ['BROKER_ACCOUNT', 'Conto demo non autorizzato'],
+        409: ['BROKER_SWITCHING', 'Cambio conto demo in corso'],
+        422: ['BROKER_SYMBOL', 'Strumento demo indisponibile'],
+        429: ['BROKER_LIMIT', 'Limite richieste cTrader demo'],
+        504: ['BROKER_TIMEOUT', 'Timeout della risposta Open API']
+      };
+      const upstream = {
+        BROKER_SERIES_MISMATCH: 'La serie Open API non corrisponde a conto, strumento o timeframe richiesti',
+        BROKER_OHLC_INVALID: 'Serie OHLC cTrader non valida',
+        BROKER_UPSTREAM_REJECTED: 'Open API ha rifiutato la richiesta cTrader'
+      };
+      const [code, error] = (status === 422 && failure.code === 'BROKER_FX' ?
+        ['BROKER_FX', 'Coppia o calendario per il cambio storico cTrader indisponibile'] : diagnostic[status]) ??
+        (status === 502 && Object.hasOwn(upstream, failure.code) ? [failure.code, upstream[failure.code]] :
+          ['BROKER_UNAVAILABLE', 'Dati cTrader demo temporaneamente indisponibili']);
+      const providerCode = code === 'BROKER_UPSTREAM_REJECTED' ? failure.providerCode : undefined;
+      json(res, status, { code, error, ...(providerCode ? { providerCode } : {}) },
+        status === 429 ? { 'Retry-After': String(backoff) } : {});
     }
   });
   server.requestTimeout = 30_000;

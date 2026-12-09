@@ -18,7 +18,7 @@ export function segmentReports(reports, validation) {
 export function summaryCsv(results) {
   const cols = ['initial', 'final', 'profit', 'returnPercent', 'winRate', 'profitFactor', 'maxDrawdown',
     'maxDrawdownPercent', 'expectancy', 'count', 'maxWins', 'maxLosses', 'meanR', 'openPositions', 'insufficient'];
-  return ['variant,analysisOnly,capitalProfile,labScenario,currency,instrument,frame,processed,decisionChecks,gaps,capitalModel,threshold,fusionSetups,signals,entries,cancelled,unfilled,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,coverageByFrame,contextsEvaluated,contextsDirectional,contextsNeutral,contextsConflict,contextsMissing,contextsWarming,contextsDegraded,scoreDistribution,setupExclusions,scenarioKey,segment,fromUtc,toUtc,management,marginLimitPercent,peakMarginPercent,regimePairs,triggerDispositions,entryCancellations,executionAssumptions,coverageComplete,unavailableReason,' + cols.join(','),
+  return ['variant,analysisOnly,capitalProfile,labScenario,currency,instrument,frame,processed,decisionChecks,gaps,capitalModel,threshold,fusionSetups,signals,entries,cancelled,unfilled,peakMargin,denied,targetRate,lossRate,ruinObserved,ruinReduced,ruinZero,withoutBest,topFiveShare,coverageByFrame,contextsEvaluated,contextsDirectional,contextsNeutral,contextsConflict,contextsMissing,contextsWarming,contextsDegraded,scoreDistribution,setupExclusions,scenarioKey,segment,fromUtc,toUtc,management,marginLimitPercent,peakMarginPercent,regimePairs,triggerDispositions,entryCancellations,executionAssumptions,coverageComplete,unavailableReason,realizedNet,equityMarkedAt,firstFrozenGap,' + cols.join(','),
     ...results.map(result => [result.variant, Boolean(result.analysisOnly), result.capitalProfile, result.labLabel, result.currency ?? 'USD', result.instrument, result.frame,
       result.processed, result.decisionChecks, result.gaps, result.capitalModel, result.threshold, result.fusion?.enabled?.join('|'),
       result.executions?.signals, result.executions?.entries, result.executions?.cancelled, result.executions?.unfilled, result.peakMargin, result.denied, result.daily?.targetRate,
@@ -32,7 +32,7 @@ export function summaryCsv(results) {
       Number.isFinite(result.end) ? new Date(result.end).toISOString() : '',
       result.management, result.marginLimitPercent, result.peakMarginPercent, reportJson(result.regimePairs),
       reportJson(Object.fromEntries((result.funnel ?? []).map(row => [row.id, row.triggerDispositions]))),
-      reportJson(result.entryCancellations), reportJson(result.executionAssumptions), result.coverageComplete, result.unavailable,
+      reportJson(result.entryCancellations), reportJson(result.executionAssumptions), result.coverageComplete, result.unavailable, result.realizedNet, utc(result.equityMarkedAt), reportJson(result.firstFrozenGap),
       ...cols.map(key => result.analysisOnly || result.unavailable ? null : result.stats[key])].map(quote).join(','))].join('\r\n') + '\r\n';
 }
 export function dailyCsv(items) {
@@ -75,6 +75,8 @@ export function createBacktestZip(reports, { dataset, bounds }, extraAudit = [],
     ['trading-brain-giornaliero.csv', '\uFEFF' + dailyCsv(all)],
     ['trading-brain-storico-ohlc.csv', '\uFEFF' + historyCsv(dataset, bounds, all)],
     ['trading-brain-funnel.csv', '\uFEFF' + funnelCsv(all)],
+    ...(dataset.instrument.brokerCalendar ?
+      [['trading-brain-calendario-ctrader.json', JSON.stringify(dataset.instrument.brokerCalendar, null, 2)]] : []),
     ...(all.some(report => report.momentumAudit) ?
       [['trading-brain-audit-momentum.csv', '\uFEFF' + momentumAuditCsv(all)]] : []),
     ...(all.some(report => report.quantitativeAudit) ?

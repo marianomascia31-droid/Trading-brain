@@ -82,6 +82,8 @@ export function createSimulation(dataset, options) {
       if (bar.displayOnly || bar.provisional) return [];
       if (bar.t <= last || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) || !(bar.t < bar.end) ||
           bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) throw new RangeError('Serie canonica non valida: ' + key);
+      if (bar.quoteAvailableAt != null && (!Number.isFinite(bar.quoteAvailableAt) ||
+          bar.quoteAvailableAt > bar.t || !Number.isFinite(bar.quoteToEur))) throw new RangeError('Cambio storico non osservabile alla candela');
       for (const [field, minimum] of [['spreadTicks', 0], ['quoteToEur', Number.MIN_VALUE]]) {
         if (bar[field] !== undefined && (!Number.isFinite(bar[field]) || bar[field] < minimum)) {
           throw new RangeError('Metadato di esecuzione non valido: ' + field);
@@ -106,7 +108,7 @@ export function createSimulation(dataset, options) {
       if (event.at >= start) total++;
     }
   }
-  let state, archive, cursor, seen, gaps, gapLocked, lastTrigger, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts, regimes, entryCancellations, coreAudit;
+  let state, archive, cursor, seen, gaps, gapLocked, firstFrozenGap, lastTrigger, lastMonitoredBar, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts, regimes, entryCancellations, coreAudit;
   function reset() {
     state = initialState();
     coreAudit = variant === 'baseline' ? createMomentumAudit(instrument, threshold) : null;
@@ -116,7 +118,8 @@ export function createSimulation(dataset, options) {
     seen = [];
     gaps = 0;
     gapLocked = false;
-    lastTrigger = null;
+    firstFrozenGap = null;
+    lastTrigger = lastMonitoredBar = null;
     book = capital ? createCapitalBook(starting) : null;
     equity = [{ at: start, capital: starting }];
     trades = [];
@@ -172,7 +175,10 @@ export function createSimulation(dataset, options) {
       if (lastTrigger && bar.t <= lastTrigger.t) continue;
       if (lastTrigger && hasGap(instrument, lastTrigger.end, bar.t)) {
         if (visible) gaps++;
-        if (state.positions[instrument.id]) gapLocked = true;
+        if (state.positions[instrument.id]) {
+          gapLocked = true;
+          firstFrozenGap ??= { from: lastTrigger.end, to: bar.t, detectedAt: at };
+        }
         else {
           // No fill is invented inside an unknown segment.
           delete state.series[instrument.id + '|' + frame];
@@ -394,8 +400,11 @@ export function createSimulation(dataset, options) {
     }
     if (!visible) return false;
     seen.push(...accepted);
-    if (!gapLocked) equity.push({ at, capital: book ? capitalStatus(book).equity :
-      balance + (fill ? valueTrade(fill, bar.c, bar.end, costs).net : 0) });
+    if (!gapLocked) {
+      lastMonitoredBar = bar;
+      equity.push({ at, capital: book ? capitalStatus(book).equity :
+        balance + (fill ? valueTrade(fill, bar.c, bar.end, costs).net : 0) });
+    }
     return true;
   }
 
@@ -409,7 +418,7 @@ export function createSimulation(dataset, options) {
     const closed = book?.trades ?? trades;
     const active = book ? Object.keys(book.open).length : state.positions[instrument.id]?.entry ? 1 : 0;
     const stats = performance(starting, equity, closed, active, { groups: !lightweight });
-    const coverageComplete = !lightweight && seen.length === total && Boolean(seen.length &&
+    const coverageComplete = !lightweight && !gaps && !gapLocked && seen.length === total && Boolean(seen.length &&
       !hasGap(instrument, start, Math.max(start, seen[0].t - frames[frame].ms)) &&
       !inspectBars(instrument, frame, [seen.at(-1)], end).stale);
     const analysis = lightweight ? null : { ...outcomeDiagnostics(closed, Object.keys(observedDays)),
@@ -424,6 +433,16 @@ export function createSimulation(dataset, options) {
     } } : {};
     const pending = state.positions[instrument.id];
     const unfilled = pending?.status === 'pending' ? strategyKey(pending) : undefined;
+    const activeTrade = pending?.status === 'open' && pending.entry ? book?.open[pending.id] ?? fill : null;
+    const openTrades = !lightweight && activeTrade ? [{
+      ...activeTrade, instrument: instrument.id, frame, strategy: strategyKey(pending), direction: pending.direction,
+      entryAt: pending.entry.at, entryRaw: pending.entry.price, markAt: activeTrade.markAt ?? lastMonitoredBar?.end,
+      markPrice: activeTrade.markPrice ?? lastMonitoredBar?.c ?? null, markNet: activeTrade.markNet ?? (equity.at(-1)?.capital - balance),
+      initialStop: activeTrade.initialStop ?? pending.stop, target: pending.target, exitStop: pending.stop,
+      status: gapLocked ? 'frozen' : 'open', partials: activeTrade.partials,
+      managementEvents: pending.profit?.audit, reason: gapLocked ? 'Monitoraggio sospeso per lacuna' : 'Posizione aperta alla fine del periodo',
+      gapFrom: firstFrozenGap?.from, gapTo: firstFrozenGap?.to, gapDetectedAt: firstFrozenGap?.detectedAt
+    }] : [];
     return { variant, threshold, capitalModel,
       ...(historical ? { timeframes: Object.fromEntries(needed.map(frame => [frame, historical.stats[frame]])),
         ...(experimental ? { contexts: { ...contexts } } : {}) } : {}),
@@ -434,7 +453,9 @@ export function createSimulation(dataset, options) {
       ...(!lightweight ? { executionAssumptions: capital ? {
         initial: capital.initial, mode: capital.mode, riskPercent: capital.profiles[capital.profile],
         compound: capital.compound, cashRisk: capital.cashRisk, fixedLots: capital.fixedLots,
-        marginLimitPercent: capital.marginLimitPercent, daily: capital.daily, broker: capital.brokers[instrument.id]
+        marginLimitPercent: capital.marginLimitPercent, conversion: dataset.executionRates, spreadSource: dataset.instrument.brokerSource ?
+          'Ipotesi fissa salvo valori storici allegati; OHLC non equivale a bid/ask eseguibile' : undefined,
+        daily: capital.daily, broker: capital.brokers[instrument.id]
       } : { ...costs } } : {}),
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),
       scenarioKey: options.scenarioKey, segment: options.segment, regimePairs: { ...regimes }, ...(!lightweight ? { entryCancellations: [...entryCancellations] } : {}),
@@ -443,7 +464,8 @@ export function createSimulation(dataset, options) {
       ...(usesFusion ? { fusion: { mode: fusionOptions.mode ?? 'structure', enabled: fusionEnabled, decision: previous?.fusion ?? previous,
         activeZones: fusionModel.analysis.zones.filter(row => row.status === 'active').length } } : {}),
       ...(!lightweight ? { entryChecks: { ...entryChecks }, entryReasons: structuredClone(entryReasons), funnel: funnel.report(unfilled) } : {}), ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
-      equity: [...equity], trades: [...closed], stats, gaps, gapLocked, decisionChecks,
+      equity: [...equity], trades: [...closed], openTrades, stats, gaps, gapLocked, firstFrozenGap, decisionChecks,
+      realizedNet: (book?.balance ?? balance) - starting, equityMarkedAt: equity.at(-1)?.at,
       cancellations: state.operations.filter(operation => operation.status === 'cancelled').length,
       warnings: [...warnings, ...(gaps ? ['Lacune di mercato sul trigger: ' + gaps] : []),
         ...(gapLocked ? ['Posizione sospesa: percorso dei prezzi mancante dopo l’ingresso'] : [])] };

@@ -1,4 +1,5 @@
 import { MOMENTUM, evaluateMomentum, isMomentum, requiresMomentumGuide, momentumScheduledExit, momentumSpread } from './momentum/variants.js';
+import { brokerCalendarLabel, isBrokerCoarse } from './broker/calendar.js';
 import { createBrokerClient } from './broker/client.js';
 import { createBrokerPanel } from './broker/panel.js';
 import { createSetupControls } from './institutional/setup-controls.js';
@@ -8,7 +9,7 @@ import { institutionalSettings } from './institutional/price-action.js';
 import { adaptiveSettings } from './institutional/adaptive-risk.js';
 import { profitSettings } from './institutional/profit.js';
 import { compareReturns, importedCalendarAt, importCalendar, macroAssessment, reactionStudy, INTERMARKET } from './institutional/inputs.js';
-import { frames, MINUTE, instrumentFor, instruments, seriesKey } from './market.js';
+import { frames, inspectBars, MINUTE, instrumentFor, instruments, seriesKey, tradingSession } from './market.js';
 import { createFeed, createTwelveDataAdapter } from './feed.js';
 import { configure, ENTRY_AGE, initialState, processBatch } from './engine.js';
 import { baseline, strongest } from './strategy.js';
@@ -19,9 +20,9 @@ import { createChart, chartBars } from './chart.js';
 import { marketContext, updateMarketIntelligence } from './intelligence/context.js';
 import { intelligenceSeries } from './intelligence/integration.js';
 import { createIntelligencePanel } from './intelligence/panel.js';
-import { dataStatus, ingestNative, recordFeedFailure, requestAnchor, warmupRequest } from './multi-timeframe/data.js';
+import { dataStatus, ingestNative, recordFeedFailure, refreshDue, requestAnchor, warmupRequest } from './multi-timeframe/data.js';
 import { multiTimeframeContext, resolveRoles } from './multi-timeframe/analysis.js';
-import { multiDataFor } from './multi-timeframe/integration.js';
+import { migrateBrokerTiming, multiDataFor } from './multi-timeframe/integration.js';
 import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } from './multi-timeframe/budget.js';
 import { createRoleInputs, renderMultiPanel } from './multi-timeframe/panel.js';
 import { renderDiagnostics } from './diagnostics.js';
@@ -49,7 +50,7 @@ const isolatedPreview = document.querySelector('meta[name=trading-brain-storage]
 const platform = createBrowserPlatform(isolatedPreview ? 'preview' : 'standalone');
 const chart = createChart($('cv'), $('wrap'));
 const intelligence = createIntelligencePanel($('intelligence'), render);
-const failures = new Map(), pending = new Set();
+const failures = new Map(), pending = new Map();
 const frameList = Object.keys(frames);
 const roleInputs = createRoleInputs($('mtf-role-fields'));
 const date = time => time == null ? '—' : new Date(time).toLocaleString('it-IT');
@@ -66,25 +67,36 @@ let state = initialState(), store, twelveStore, id = instruments[0].id, frame = 
 let key = platform.readKey(), storageError = '', viewSince = Date.now(), instrumentSince = viewSince, expanded = false, drawing = '';
 let running = false, rerun = false, credentialVersion = 0;
 let scannerCursor = 0, openingCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
-let marketSource = 'twelve', brokerStatus = {}, brokerAccount = null, switchingSource = 0;
+const savedMarket = platform.readMarketSource();
+let marketSource = savedMarket.source, brokerAccount = savedMarket.account, brokerStatus = {}, switchingSource = 0;
+let loadingSource = null, sourceError = '', brokerWakeup, brokerWakeupAt = 0;
 const brokerApi = createBrokerClient();
 const sourceReady = () => marketSource === 'twelve' ? Boolean(key) :
   Boolean(brokerStatus.connected && brokerAccount && brokerStatus.selected === brokerAccount);
 function marketInstrument(symbol) {
   const base = instrumentFor(symbol), spec = brokerStatus.symbols?.[symbol];
   return base && spec && brokerStatus.selected ? { ...base, digits: spec.digits ?? base.digits, brokerSource: 'ctrader',
-    brokerAccount: brokerStatus.selected, brokerCalendar: spec.calendar } : null;
+    brokerAccount: brokerStatus.selected, quoteCurrency: spec.quoteCurrency, brokerCalendar: spec.calendar, brokerCalendarInfo: spec.calendarInfo } : null;
 }
-const currentInstrument = symbol => marketSource === 'ctrader' ? marketInstrument(symbol) ?? instrumentFor(symbol) : instrumentFor(symbol);
-const supported = symbol => marketSource === 'ctrader' ? Boolean(marketInstrument(symbol)?.brokerCalendar) : Boolean(instrumentFor(symbol) && !instrumentFor(symbol).brokerOnly);
+const calendarStamp = instrument => JSON.stringify(instrument?.brokerCalendar ?? null);
+const calendarRequested = series => series?.brokerCalendarAttempt ?? series?.brokerCalendarStamp;
+const brokerRetryAt = () => Math.max(brokerStatus.historyBudget?.retryAt ?? 0, brokerApi.retryAt);
+const brokerBudget = () => ({ ...brokerStatus.historyBudget, retryAt: brokerRetryAt() });
+const brokerCalendarChanged = (status, previous) =>
+  [...new Set([...Object.keys(status.symbols ?? {}), ...Object.keys(previous.symbols ?? {})])].some(symbol =>
+    JSON.stringify(status.symbols?.[symbol]?.calendar ?? null) !== JSON.stringify(previous.symbols?.[symbol]?.calendar ?? null));
+const currentInstrument = symbol => marketSource === 'ctrader' ?
+  (sourceReady() ? marketInstrument(symbol) : null) ?? state.multiTimeframe?.[symbol]?.instrument ?? instrumentFor(symbol) :
+  instrumentFor(symbol);
+const supported = symbol => marketSource === 'ctrader' ? Boolean(marketInstrument(symbol) || state.multiTimeframe?.[symbol]?.instrument?.brokerCalendar) : Boolean(instrumentFor(symbol) && !instrumentFor(symbol).brokerOnly);
 const liveQuotes = () => marketSource === 'ctrader' && sourceReady() ? brokerStatus.quotes ?? {} : {};
 const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key), () => twelveStore ?? store);
 const feed = createFeed({ read: request => marketSource === 'ctrader' ? brokerApi.read(request) : budgetedAdapter.read(request) });
 const paperFields = createCapitalFields($('paper-fields'));
 const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
-const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && twelveStore), openHistory: platform.openHistory,
+const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && twelveStore), openHistory: platform.openHistory, marketSource: () => marketSource,
   broker: { client: brokerApi, account: () => brokerStatus.connected ? brokerStatus.selected : null,
-    instrument: marketInstrument, quote: symbol => brokerStatus.quotes?.[symbol], openHistory: platform.openBrokerHistory } });
+    instrument: marketInstrument, quote: symbol => brokerStatus.quotes?.[symbol], fx: currency => brokerStatus.fx?.[currency], openHistory: platform.openBrokerHistory } });
 let appMode = 'live', liveTab = 'chart';
 const inBacktest = () => appMode === 'backtest';
 const selected = () => seriesKey(id, frame);
@@ -113,6 +125,19 @@ function momentumAssessment(current, archive, interval, bar, at, snapshot, histo
     context, snapshot: requiresMomentumGuide(current.decisionMode) ? snapshot(profileFor(current)) : null,
     spread: momentumSpread(spec, bar), spec, capitalAvailable: Boolean(spec && current.paperCapital?.enabled), partials: current.momentumPartials });
 }
+function scheduleBrokerResume() {
+  const at = brokerRetryAt();
+  if (at <= Date.now() || at === brokerWakeupAt) return;
+  clearTimeout(brokerWakeup);
+  brokerWakeupAt = at;
+  brokerWakeup = setTimeout(() => {
+    brokerWakeupAt = 0;
+    if (marketSource === 'ctrader' && platform.visible()) {
+      if (brokerRetryAt() > Date.now()) scheduleBrokerResume();
+      else void refresh();
+    }
+  }, at - Date.now() + 100);
+}
 function renderBrokerQuote() {
   const panel = $('broker-chart-quote'), quote = liveQuotes()[id];
   panel.hidden = !quote?.at;
@@ -120,42 +145,72 @@ function renderBrokerQuote() {
     'cTrader · Bid ' + format(id, quote.bid) + ' · Ask ' + format(id, quote.ask) +
     ' · Spread ' + format(id, quote.spread) + (Date.now() - quote.at > 15_000 ? ' · obsoleto' : '') : '';
 }
-async function activateMarket(source) {
+async function activateMarket(source, { restore = false } = {}) {
+  const account = source === 'ctrader' ? (restore ? savedMarket.account : brokerStatus.selected) : null;
+  if (source === 'ctrader' && !(account && (restore || brokerStatus.connected))) throw new Error('Seleziona un conto demo connesso');
   const sequence = ++switchingSource;
-  const account = source === 'ctrader' ? brokerStatus.selected : null;
-  if (source === 'ctrader' && !(account && brokerStatus.connected)) throw new Error('Seleziona un conto demo connesso');
-  const nextStore = source === 'ctrader' ? await platform.openBrokerState(account) : twelveStore;
-  if (!nextStore) throw new Error('Archivio locale della fonte non disponibile');
-  const next = await nextStore.read();
-  if (sequence !== switchingSource || source === 'ctrader' && account !== brokerStatus.selected) return;
-  credentialVersion++;
-  feed.invalidate();
-  simulator.invalidateBroker();
-  failures.clear();
-  pending.clear();
-  store = nextStore;
-  marketSource = source;
-  brokerAccount = account;
-  state = next;
-  id = next.view?.instrument && supported(next.view.instrument) ? next.view.instrument :
-    source === 'ctrader' ? Object.keys(brokerStatus.symbols ?? {}).find(supported) ?? 'XAU/USD' : 'XAU/USD';
-  frame = frames[next.view?.frame] ? next.view.frame : 'M15';
-  viewSince = instrumentSince = resumeAt = Date.now();
-  brokerPanel.setSource(source);
-  render();
-  void refresh();
+  loadingSource = sequence;
+  try {
+    const nextStore = source === 'ctrader' ? await platform.openBrokerState(account) : twelveStore;
+    if (!nextStore) throw new Error('Archivio locale della fonte non disponibile');
+    let next = await nextStore.read();
+    if (source === 'ctrader' && next.brokerTimingVersion !== 3) next = await nextStore.update(migrateBrokerTiming);
+    if (sequence !== switchingSource || !restore && source === 'ctrader' && account !== brokerStatus.selected) return;
+    if (!restore) platform.writeMarketSource(source, account);
+    credentialVersion++;
+    feed.invalidate();
+    simulator.invalidateBroker();
+    failures.clear();
+    pending.clear();
+    store = nextStore;
+    marketSource = source;
+    brokerAccount = account;
+    sourceError = '';
+    state = next;
+    id = next.view?.instrument && instrumentFor(next.view.instrument) &&
+      (restore || supported(next.view.instrument)) ? next.view.instrument :
+      source === 'ctrader' ? Object.keys(brokerStatus.symbols ?? {}).find(supported) ?? 'XAU/USD' : 'XAU/USD';
+    frame = frames[next.view?.frame] ? next.view.frame : 'M15';
+    viewSince = instrumentSince = resumeAt = Date.now();
+    brokerPanel.setSource(source);
+    render();
+    void refreshChart();
+    void refresh();
+  } finally {
+    if (loadingSource === sequence) loadingSource = null;
+  }
 }
+
 const brokerPanel = createBrokerPanel($('broker-panel'), {
   client: brokerApi, selectedInstrument: () => id,
   onStatus(status) {
     const previous = brokerStatus;
     brokerStatus = status;
-    if (marketSource !== 'ctrader') return;
+    if (marketSource !== 'ctrader' || loadingSource) return;
+    scheduleBrokerResume();
     if (status.selected !== brokerAccount && status.selected && status.connected) {
-      void activateMarket('ctrader').catch(() => {});
-    } else if (status.connected !== previous.connected) {
-      if (!status.connected) { credentialVersion++; feed.invalidate(); }
+      void activateMarket('ctrader').catch(error => { sourceError = error.message; render(); });
+    } else if (sourceReady() && brokerCalendarChanged(status, previous)) {
+      credentialVersion++;
+      feed.invalidate();
+      pending.clear();
+      failures.clear();
+      void refreshChart({ reconnect: true });
       void refresh();
+      render();
+    } else if (status.connected !== previous.connected || status.selected !== previous.selected || status.error !== previous.error) {
+      if (!sourceReady()) { credentialVersion++; feed.invalidate(); pending.clear(); }
+      else if (!previous.connected || previous.selected !== brokerAccount) {
+        failures.clear();
+        void refreshChart({ reconnect: true });
+      }
+      render();
+      void refresh();
+    }
+    if (JSON.stringify(status.symbols?.[id]?.calendarInfo) !== JSON.stringify(previous.symbols?.[id]?.calendarInfo)) render();
+    if ($('multi-timeframe').open || $('diagnostics').open) {
+      const current = status.historyBudget, before = previous.historyBudget;
+      if (current?.usedMinute !== before?.usedMinute || current?.retryAt !== before?.retryAt || current?.pending !== before?.pending) render();
     }
     renderBrokerQuote();
     if (liveTab === 'scanner') renderLivePanels();
@@ -165,7 +220,7 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
     finally { brokerPanel.setSource(marketSource); }
   },
   onSelect: () => simulator.invalidateBroker(),
-  onDisconnect: async () => { simulator.invalidateBroker(); if (marketSource === 'ctrader') await activateMarket('twelve'); }
+  onDisconnect: () => simulator.invalidateBroker()
 });
 const brokerToggle = $('broker-panel');
 brokerToggle.addEventListener('toggle', () => { if (brokerToggle.open) void brokerPanel.refresh(); });
@@ -174,6 +229,10 @@ setInterval(() => {
     void brokerPanel.refresh();
   }
 }, 1200);
+setInterval(() => {
+  void refreshChart();
+  void refreshBrokerMinutes();
+}, 12_000);
 const oauthReturn = new URL(location.href);
 if (oauthReturn.searchParams.has('broker')) {
   const result = oauthReturn.searchParams.get('broker');
@@ -372,10 +431,11 @@ function render() {
   for (const button of $('tfs').children) button.classList.toggle('on', button.dataset.frame === frame);
 
   const info = series?.info;
-  const status = storageError || (!store ? 'Apertura archivio locale…' : !sourceReady() ? (marketSource === 'ctrader' ? 'Feed cTrader demo non disponibile' : 'Inserisci la chiave Twelve Data') :
+  const calendarIssue = marketSource === 'ctrader' && sourceReady() && !instrument.brokerCalendar ? brokerCalendarLabel(instrument) : null;
+  const status = sourceError || storageError || calendarIssue || (!store ? 'Apertura archivio locale…' : !sourceReady() ? (marketSource === 'ctrader' ? (brokerStatus.error ?? 'Feed cTrader demo non disponibile · verifica Connessione broker') : 'Inserisci la chiave Twelve Data') :
     !platform.online() ? 'Offline · dati salvati' : !platform.visible() ? 'Pagina sospesa' : failures.get(selected()) ?? (pending.has(selected()) ? 'Aggiornamento…' :
       info?.message ?? 'In attesa del feed'));
-  $('feed').textContent = status + ' · ultimo dato ricevuto ' + date(info?.updatedAt) +
+  $('feed').textContent = status + ' · ultimo dato ricevuto ' + date(info?.updatedAt ?? display?.lastResponse?.at) +
     ' · ultima chiusura ' + date(info?.lastConfirmed) + (info?.lastConfirmed == null ? '' :
       ' · ' + Math.max(0, Math.floor((Date.now() - info.lastConfirmed) / MINUTE)) + ' min fa') + (last?.displayOnly ? ' · prezzo solo grafico' : last?.provisional ? ' · prezzo provvisorio' : '');
 
@@ -391,7 +451,7 @@ function render() {
   const triggerInfo = decisionMode && activeSeries ? dataStatus(activeSeries, decisionFrame, evaluationTime) : null;
   const roles = usesTopDown(state) && activeSeries ? rolesFor(state) : {};
   const missingRoles = Object.values(roles).filter(role => role && dataStatus(activeSeries, role, evaluationTime).status !== 'ready');
-  const usableDecision = triggerInfo?.status === 'ready' && !missingRoles.length && platform.online() && sourceReady() &&
+  const usableDecision = (marketSource !== 'ctrader' || instrument.brokerCalendar) && triggerInfo?.status === 'ready' && !missingRoles.length && platform.online() && sourceReady() &&
     decision?.candleCloseAt === triggerInfo.lastCloseAt ? decision : null;
   const lastClose = !position && marks.at(-1)?.type === 'CLOSE' ? marks.at(-1) : null;
   const ticket = tradeTicket({ instrument: id, position, mark, setup: usableDecision?.setup, best, paper: state.paperCapital,
@@ -466,7 +526,7 @@ function render() {
   const archive = state.marketIntelligence?.[selected()];
   const context = archive && (open || Object.values(layers).some(Boolean)) ? marketContext(archive, {
     asOf: Math.max(Date.now(), archive.observedAt ?? 0, archive.cursor?.end ?? 0), profile,
-    feed: { healthy: Boolean(info?.healthy && key && platform.online() && !failures.has(selected())), message: status }
+    feed: { healthy: Boolean(info?.healthy && sourceReady() && platform.online() && !failures.has(selected())), message: status }
   }) : null;
   intelligence.render(context, formatPrice);
   $('price-study').hidden = !study;
@@ -480,7 +540,9 @@ function render() {
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
     hasKey: sourceReady(), provider: marketSource === 'ctrader' ? 'cTrader demo' : 'Twelve Data', online: platform.online(), pending: pending.has(selected()),
-    failure: failures.get(selected()), isolated: isolatedPreview
+    brokerBudget: marketSource === 'ctrader' ? brokerBudget() : null,
+    calendar: marketSource === 'ctrader' ? brokerCalendarLabel(currentInstrument(id)) : null,
+    failure: failures.get(selected()) ?? (marketSource === 'ctrader' ? sourceError || brokerStatus.error : null), isolated: isolatedPreview
   });
   if ($('decision-diagnostics').open) {
     const trigger = decisionFrame;
@@ -500,8 +562,10 @@ function render() {
     const profile = state.multiProfile ?? 'intraday';
     const roles = state.multiRoles?.[profile];
     renderMultiPanel(panel, multi ? multiTimeframeContext(multi, now, { profile, roles }) : null,
-      budgetStatus(state.apiBudget ?? createBudget(), now), profile, formatPrice,
-      !sourceReady() ? 'Fonte dati non collegata.' : !platform.online() ? 'Offline · contesto dalla cache.' : '');
+      marketSource === 'ctrader' ? { provider: 'cTrader demo', ...brokerBudget() } :
+        { provider: 'Twelve Data', ...budgetStatus(state.apiBudget ?? createBudget(), now) }, profile, formatPrice,
+      !sourceReady() ? 'Fonte dati non collegata.' : !platform.online() ? 'Offline · contesto dalla cache.' : '',
+      multi && marketSource === 'ctrader' ? dataStatus(multi, 'M1', now) : null);
   }
 }
 
@@ -646,30 +710,42 @@ async function refreshSeries(instrument, interval, priority, process) {
   const series = seriesKey(instrument.id, interval);
   const version = credentialVersion, startedAt = Date.now();
   let minimumBars = 0;
-  pending.add(series);
+  if (pending.has(series)) return;
+  const job = {};
+  pending.set(series, job);
   render();
   try {
     const monitor = state.multiTimeframe?.[instrument.id];
     const nativeAnchor = monitor && requestAnchor(monitor, interval);
     minimumBars = monitor ? warmupRequest(monitor, interval, Math.max(startedAt, monitor.asOf)) : 0;
+    const recoveringCalendar = instrument.brokerSource && monitor?.series[interval]?.brokerCalendarStamp !== calendarStamp(instrument);
     const coreAnchor = process && state.series[series]?.history.at(-1);
     const anchor = [nativeAnchor, coreAnchor].filter(Boolean).sort((a, b) => a.t - b.t)[0];
-    const bootstrap = !nativeAnchor || process && !coreAnchor;
+    const bootstrap = recoveringCalendar || !nativeAnchor || process && !coreAnchor;
     const batch = await feed.read(instrument, interval, anchor, { priority, bootstrap, minBars: minimumBars });
     if (!batch || version !== credentialVersion) return;
     await change(current => {
       if (version !== credentialVersion) return;
       const symbol = instrument.id, historical = appMode !== 'live';
       const archive = multiDataFor(current, instrument, batch.requestedAt - 1);
+      if (instrument.brokerSource) archive.instrument = instrument;
       const asOf = Math.max(archive.asOf, batch.observedAt);
       ingestNative(archive, interval, batch, { asOf });
+      if (instrument.brokerSource) {
+        archive.series[interval].brokerCalendarStamp = calendarStamp(instrument);
+        archive.series[interval].brokerCalendarAttempt = null;
+      }
       if (batch.recoveryError && archive.series[interval].requestedAt === batch.requestedAt) {
         recordFeedFailure(archive, interval, batch.recoveryError, batch.observedAt, priority);
       }
+      if (interval === 'M1') return;
       if (minimumBars && archive.series[interval].requestedAt === batch.requestedAt) {
         archive.series[interval].warmupAttemptAt = batch.observedAt;
       }
       const snapshot = options => multiTimeframeContext(archive, asOf, options);
+      const verifiedBrokerFrames = options => !instrument.brokerSource || Boolean(instrument.brokerCalendar) &&
+        Object.values(resolveRoles(options.profile ?? 'intraday', options.roles)).filter(Boolean).every(name =>
+          archive.series[name].brokerCalendarStamp === calendarStamp(instrument));
       const experimental = isExperimental(current);
       const effectiveTrigger = operationalTrigger(current, symbol, id, frame, activeTrigger(current),
         !historical && platform.visible());
@@ -679,6 +755,13 @@ async function refreshSeries(instrument, interval, priority, process) {
       if (!historical) updateScanner(current, archive, interval, asOf, symbol, snapshot);
       if (!(activePosition || !historical && (process || isTrigger || cooldown))) return;
       const core = intelligenceSeries(current, instrument, interval);
+      if (instrument.brokerSource && isBrokerCoarse(interval) && !batch.validation?.blocked) {
+        const verified = new Map(archive.series[interval].native.map(bar => [bar.t, bar]));
+        for (const bar of current.series[series]?.history ?? []) {
+          const native = verified.get(bar.t);
+          if (native && ['o', 'h', 'l', 'c'].every(key => native[key] === bar[key])) bar.end = native.end;
+        }
+      }
       const reliable = trade => reliableMark(current, trade, batch.observedAt);
       const paper = paperCapitalHooks(current, instrument, interval, () => {
         const intelligence = archive.series[interval]?.intelligence;
@@ -689,12 +772,20 @@ async function refreshSeries(instrument, interval, priority, process) {
       processBatch(current, {
         instrument, frame: interval, ...batch,
         entryAfter: Math.max(scopeAt, resumeAt, usesDecision(current) ? current.decisionSince ?? 0 : 0),
-        allowEntries: isTrigger,
-        entryDecision: isMomentum(current.decisionMode) ? (bar, at) =>
-          momentumAssessment(current, archive, interval, bar, at, snapshot, current.series[series].history) :
+        allowEntries: isTrigger && asOf === batch.observedAt,
+        entryDecision: isMomentum(current.decisionMode) ? (bar, at) => {
+          if (requiresMomentumGuide(current.decisionMode) && !verifiedBrokerFrames(profileFor(current))) {
+            return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at,
+              reason: 'In attesa di storico verificato con il calendario cTrader corrente' };
+          }
+          return momentumAssessment(current, archive, interval, bar, at, snapshot, current.series[series].history);
+        } :
           experimental ? (bar, at) => {
           try {
-            const assessment = snapshot(profileFor(current));
+            const profile = profileFor(current);
+            if (!verifiedBrokerFrames(profile)) return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at,
+              reason: 'In attesa di storico verificato con il calendario cTrader corrente' };
+            const assessment = snapshot(profile);
             const trigger = assessment.frames[interval]?.data;
             if (trigger?.lastCloseAt !== bar.end || trigger.lastPrice !== bar.c) {
               return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at,
@@ -707,7 +798,10 @@ async function refreshSeries(instrument, interval, priority, process) {
           }
         } : undefined,
         onDecision: decision => { (current.decisions ??= {})[symbol] = decision; },
-        contextForExit: position => snapshot({ profile: position.setup.profile, roles: position.setup.roles }),
+        contextForExit: position => {
+          const options = { profile: position.setup.profile, roles: position.setup.roles };
+          return asOf === batch.observedAt && verifiedBrokerFrames(options) ? snapshot(options) : null;
+        },
         ...paper,
         scheduledExit: momentumScheduledExit,
         onFill: (position, bar, at) => {
@@ -742,20 +836,21 @@ async function refreshSeries(instrument, interval, priority, process) {
     emitLocalAlerts();
   } catch (error) {
     if (version !== credentialVersion) return;
+    if (instrument.brokerSource && error.status === 429) scheduleBrokerResume();
     if (process || selected() === series) failures.set(series, error.message);
     await change(current => {
       if (version !== credentialVersion) return;
       const monitor = multiDataFor(current, instrument, startedAt - 1);
-      if (monitor.series[interval].requestedAt <= startedAt) {
+      if ((monitor.series[interval]?.requestedAt ?? -1) <= startedAt) {
         recordFeedFailure(monitor, interval, error, Date.now(), priority);
+        if (instrument.brokerSource) monitor.series[interval].brokerCalendarAttempt = calendarStamp(instrument);
         if (error.kind !== 'budget' && minimumBars) monitor.series[interval].warmupAttemptAt = startedAt;
         if (error.kind !== 'budget' && interval === observedFeedFrame(current, instrument.id)) feedAlert(current, instrument.id, interval, 'unavailable', error.message, Date.now());
       }
     });
     emitLocalAlerts();
   } finally {
-    pending.delete(series);
-    render();
+    if (pending.get(series) === job) { pending.delete(series); render(); }
   }
 }
 
@@ -763,6 +858,7 @@ async function refreshOpening() {
   if (appMode !== 'live' || state.decisionMode !== 'opening-pulse' || !platform.visible() || !platform.online() || !sourceReady()) return;
   const now = Date.now();
   const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
+  if (marketSource === 'ctrader' && brokerRetryAt() > now) return;
   if (marketSource === 'twelve' && (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay - usage.reserve)) return;
   const symbols = [...new Set([id, ...(state.scanner?.watch ?? [])])];
   let selectedWindow, symbol;
@@ -791,8 +887,12 @@ async function refreshOpening() {
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let rows, error;
   try {
-    ({ bars: rows } = await (marketSource === 'ctrader' ? brokerApi : budgetedAdapter).read({ instrument, frame: 'M1', limit: 6,
-      before: selectedWindow.open, now: Date.now, priority: 'analysis', signal: controller.signal }));
+    const batch = await (marketSource === 'ctrader' ? brokerApi : budgetedAdapter).read({ instrument, frame: 'M1', limit: 6,
+      before: selectedWindow.open, now: Date.now, priority: 'analysis', signal: controller.signal });
+    if (marketSource === 'ctrader' && batch.validation?.blocked) {
+      throw new Error(Object.keys(batch.validation.reasons).join(' · ') || 'Barre M1 non idonee');
+    }
+    rows = batch.bars;
   } catch (failure) {
     const access = [401, 403, 404].includes(failure.status);
     error = { message: failure.message, retryAt: failure.retryAt ?? Date.now() + (access ? 15 : 3) * MINUTE };
@@ -809,6 +909,35 @@ async function refreshOpening() {
       feedAlert(current, symbol, 'M1', 'unavailable', error?.message ?? study.window.reason, at);
     } else if (study.window?.range) feedAlert(current, symbol, 'M1', 'ready', 'Range M1 confermato', at);
   });
+}
+
+// The visible cTrader chart must not wait for historical requests for other series.
+async function refreshChart({ reconnect = false } = {}) {
+  if (marketSource !== 'ctrader' || !store || !sourceReady() || !marketInstrument(id) ||
+      !platform.visible() || !platform.online() || appMode !== 'live' || liveTab !== 'chart' || brokerRetryAt() > Date.now()) return;
+  const archive = state.multiTimeframe?.[id], now = Math.max(Date.now(), archive?.asOf ?? 0);
+  const process = state.positions[id]?.frame === frame || state.cooldown[id]?.frame === frame ||
+    (!isPriceStudy(state.decisionMode) && (!isExperimental(state) || triggerFor(state) === frame));
+  const task = { instrument: id, frame, process };
+  const error = archive?.series[frame].error;
+  const calendarChanged = archive && calendarRequested(archive.series[frame]) !== calendarStamp(currentInstrument(id));
+  if (!calendarChanged && error?.retryAt > now && (!reconnect || !['network', 'access', 'timeout'].includes(error.kind))) return;
+  const last = archive?.series[frame].intelligence?.history.at(-1);
+  const closeDue = last && tradingSession(currentInstrument(id), now) &&
+    now - archive.series[frame].requestedAt >= 12_000 && inspectBars(currentInstrument(id), frame, [last], now).stale;
+  if (!calendarChanged && !reconnect && !closeDue && !requestIsDue(state, task, now, true)) return;
+  if (!calendarChanged && !reconnect && archive?.series[frame].requestedAt > now - 12_000) return;
+  await refreshSeries(currentInstrument(id), frame, state.positions[id]?.frame === frame ? 'operational' : 'analysis', process);
+}
+
+async function refreshBrokerMinutes() {
+  if (marketSource !== 'ctrader' || appMode !== 'live' || !store || !sourceReady() ||
+      !platform.visible() || !platform.online() || brokerRetryAt() > Date.now()) return;
+  const instrument = marketInstrument(id), archive = state.multiTimeframe?.[id];
+  const now = Math.max(Date.now(), archive?.asOf ?? 0);
+  if (!instrument || !archive || !archive.series.M1 || now - archive.series.M1.requestedAt < 30_000 ||
+      !refreshDue(archive, 'M1', now)) return;
+  await refreshSeries(instrument, 'M1', 'analysis', false);
 }
 
 async function refresh() {
@@ -828,6 +957,9 @@ async function refresh() {
       const plans = planLiveRequests({ root: state, selected: id, frame, trigger: activeTrigger(state),
         roles: state.decisionMode === 'momentum-scalping' ? { setup: 'M5' } : rolesFor(state), visible: platform.visible(), historical, cursor: scannerCursor });
       scannerCursor = plans.next;
+      if (marketSource === 'ctrader' && !historical && platform.visible()) {
+        plans.rows.push({ instrument: id, frame: 'M1', priority: 'analysis', process: false });
+      }
       if (platform.visible() && plans.rows.length) await change(current => {
         const now = Date.now(), monitoring = current.monitoring ??= {};
         const previous = monitoring.lastCycle && now - monitoring.lastCycle > 360_000 ? monitoring.lastCycle : null;
@@ -843,7 +975,7 @@ async function refresh() {
       for (const task of plans.rows) {
         const { instrument, frame: interval, priority, process } = task;
         if (activeStore !== store || !platform.online() || !sourceReady() || inBacktest()) break;
-        if (!supported(instrument)) continue;
+        if (marketSource === 'ctrader' ? !marketInstrument(instrument) : !supported(instrument)) continue;
         // A screen transition can happen while a request is in flight.
         if (historical !== (appMode !== 'live')) { rerun = true; break; }
         if (!platform.visible() && state.positions[instrument]?.frame !== interval) continue;
@@ -856,10 +988,13 @@ async function refresh() {
         const now = Math.max(Date.now(), monitor?.asOf ?? 0);
         const operational = priority === 'operational';
         const activeChart = !historical && liveTab === 'chart' && instrument === id && frame === interval;
-        if (!requestIsDue(state, task, now, activeChart)) continue;
-        const error = monitor?.series[interval].error;
+        const newCalendar = marketSource === 'ctrader' && monitor &&
+          calendarRequested(monitor.series[interval]) !== calendarStamp(currentInstrument(instrument));
+        if (!newCalendar && !requestIsDue(state, task, now, activeChart)) continue;
+        const error = monitor?.series[interval]?.error;
         const canUseReserve = operational && error?.kind === 'budget' && error.priority === 'analysis';
-        if (error?.retryAt > now && !canUseReserve) continue;
+        if (!newCalendar && error?.retryAt > now && !canUseReserve) continue;
+        if (marketSource === 'ctrader' && brokerRetryAt() > now) break;
         const usage = budgetStatus(state.apiBudget ?? createBudget(), now);
         if (marketSource === 'twelve' && (usage.blockedUntil > now || usage.usedMinute >= usage.perMinute || usage.usedDay >= usage.perDay)) break;
         if (marketSource === 'twelve' && !operational && usage.usedDay >= usage.perDay - usage.reserve) continue;
@@ -891,18 +1026,20 @@ for (const interval of frameList) {
 }
 
 function select(instrument, interval) {
-  if (!supported(instrument)) return;
+  if (instrument !== id && !supported(instrument)) return;
   if (id === instrument && frame === interval) return;
   if (instrument !== id) instrumentSince = Date.now();
   id = instrument;
   frame = interval;
   viewSince = Date.now();
   render();
+  const viewInstrument = currentInstrument(instrument);
   void change(current => {
     current.view = { instrument, frame: interval };
     storeStructureObservation(current, instrument, current.multiTimeframe?.[instrument], Date.now());
-    if (current.series[seriesKey(instrument, interval)]) intelligenceSeries(current, currentInstrument(instrument), interval);
+    if (current.series[seriesKey(instrument, interval)]) intelligenceSeries(current, viewInstrument, interval);
   });
+  void refreshChart();
   void refresh();
 }
 
@@ -1100,7 +1237,7 @@ function changeView(view) {
   const previous = appMode;
   appMode = mode;
   budgetedAdapter.setLivePaused(mode === 'backtest');
-  if (mode === 'backtest') feed.invalidate();
+  if (mode === 'backtest') { credentialVersion++; feed.invalidate(); pending.clear(); }
   liveTab = next;
   for (const button of $('app-mode').querySelectorAll('[data-mode]')) {
     const active = (button.dataset.mode === 'live' ? 'chart' : button.dataset.mode) === next;
@@ -1116,6 +1253,7 @@ function changeView(view) {
     void refresh();
   }
   render();
+  void refreshChart();
 }
 $('app-mode').onclick = event => {
   const mode = event.target.closest('button')?.dataset.mode;
@@ -1231,6 +1369,8 @@ function suspendMonitoring() {
 }
 function resumeMonitoring() {
   viewSince = instrumentSince = resumeAt = Date.now();
+  if (marketSource === 'ctrader') void brokerPanel.refresh();
+  void refreshChart();
   void refresh();
 }
 platform.lifecycle({ pause: suspendMonitoring, resume: resumeMonitoring, offline() {
@@ -1257,13 +1397,23 @@ try {
     id = state.view.instrument;
     frame = state.view.frame;
   }
-  if (state.series[selected()] && !state.marketIntelligence?.[selected()]) {
+  if (marketSource === 'twelve' && state.series[selected()] && !state.marketIntelligence?.[selected()]) {
     state = await store.update(current => intelligenceSeries(current, instrumentFor(id), frame));
   }
-  if (!state.multiTimeframe?.[id] && frameList.some(frame => state.series[seriesKey(id, frame)])) {
+  if (marketSource === 'twelve' && !state.multiTimeframe?.[id] && frameList.some(frame => state.series[seriesKey(id, frame)])) {
     state = await store.update(current => multiDataFor(current, instrumentFor(id), Date.now()));
   }
   viewSince = instrumentSince = Date.now();
+  if (savedMarket.source === 'ctrader') {
+    brokerPanel.setSource('ctrader');
+    try { await activateMarket('ctrader', { restore: true }); }
+    catch {
+      store = null;
+      state = initialState();
+      sourceError = 'Archivio cTrader non disponibile su questo dispositivo';
+    }
+    void brokerPanel.refresh();
+  }
   setInterval(refresh, 180_000);
   void refresh();
 } catch {
@@ -1306,6 +1456,7 @@ $('paper-capital-button').onclick = () => {
   $('paper-use-broker').hidden = marketSource !== 'ctrader';
   drawPaperCapital();
   $('paper-capital').showModal();
+  if (marketSource === 'ctrader' && !account?.settings.brokers[id]) void $('paper-use-broker').onclick();
 };
 $('paper-use-broker').onclick = async () => {
   const button = $('paper-use-broker'), account = brokerAccount, instrument = id;
@@ -1314,7 +1465,9 @@ $('paper-use-broker').onclick = async () => {
     if (!sourceReady() || marketSource !== 'ctrader') throw new Error('Collega e seleziona un conto demo');
     const spec = await brokerApi.specification(instrument);
     if (marketSource !== 'ctrader' || brokerStatus.selected !== account || id !== instrument) throw new Error('Fonte o strumento cambiato');
-    $('paper-error').textContent = paperFields.applyBroker(spec, liveQuotes()[instrument]);
+    if (!$('paper-capital').open) return;
+    const loaded = paperFields.applyBroker(spec, liveQuotes()[instrument], brokerStatus.fx?.[spec.quoteCurrency]);
+    $('paper-error').textContent = [...loaded.notes, ...loaded.missing].join(' ');
   } catch (error) { $('paper-error').textContent = error.message; }
   finally { button.disabled = false; }
 };

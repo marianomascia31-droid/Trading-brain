@@ -1,3 +1,4 @@
+import { brokerParameters } from './broker-inputs.js';
 import { capitalSettings, DEFAULT_BROKER, PROFILES, SIZING_MODES } from './engine.js';
 import { DAILY_TARGETS } from './daily.js';
 
@@ -11,6 +12,7 @@ const brokerLabels = {
 };
 export function createCapitalFields(container) {
   const fields = {};
+  let commissionQuotePerLot = null;
   function group(title) {
     const fieldset = document.createElement('fieldset');
     const legend = document.createElement('legend');
@@ -51,6 +53,7 @@ export function createCapitalFields(container) {
   for (const [id, { name }] of Object.entries(PROFILES)) field(rates, 'rate-' + id, name, 'number');
   const broker = group('Specifiche dello strumento');
   for (const [id, label] of Object.entries(brokerLabels)) field(broker, id, label, 'number');
+  fields.commissionPerLot.addEventListener('input', () => { commissionQuotePerLot = null; });
   const daily = group('Limiti giornalieri · Europe/Rome');
   const target = field(daily, 'target', 'Obiettivo € (0 = disattivato)', 'number');
   const targets = field(daily, 'targetPreset', 'Preset obiettivo', null,
@@ -62,6 +65,7 @@ export function createCapitalFields(container) {
   field(daily, 'stopAtTarget', 'Sospendi nuovi ingressi al raggiungimento dell’obiettivo', 'checkbox');
   const number = id => fields[id].value === '' ? NaN : Number(fields[id].value);
   function load(settings = capitalSettings(), instrument, locked = false) {
+    commissionQuotePerLot = settings.brokers[instrument]?.commissionQuotePerLot ?? null;
     const { initial, mode, profile, cashRisk, fixedLots, marginLimitPercent = 0, compound, profiles, brokers, daily } = settings;
     for (const [key, value] of Object.entries({ initial, mode, profile, cashRisk, fixedLots, marginLimitPercent,
       ...DEFAULT_BROKER, ...brokers[instrument], ...daily })) fields[key].value = value;
@@ -79,24 +83,22 @@ export function createCapitalFields(container) {
       profiles: Object.fromEntries(Object.keys(PROFILES).map(id => [id, number('rate-' + id)])),
       daily: { target: number('target'), lossLimit: number('lossLimit'), maxTrades: number('maxTrades'),
         stopAtTarget: fields.stopAtTarget.checked },
-      brokers: { ...brokers, [instrument]: Object.fromEntries(Object.keys(brokerLabels).map(key => [key, number(key)])) }
+      brokers: { ...brokers, [instrument]: { ...Object.fromEntries(Object.keys(brokerLabels).map(key => [key, number(key)])),
+        ...(commissionQuotePerLot != null ? { commissionQuotePerLot } : {}) } }
     });
   }
-  function applyBroker(spec, quote) {
-    const { contractSize, minLot, lotStep, tickSize } = spec;
-    if (![contractSize, minLot, lotStep, tickSize].every(value => Number.isFinite(value) && value > 0)) {
-      throw new Error('Dati cTrader incompleti per contratto, lotto o precisione');
-    }
-    const values = { contractSize, minLot, lotStep, tickSize, tickValue: 0 };
-    if (!spec.leverageId && spec.accountLeverage > 0) values.leverage = spec.accountLeverage;
-    if (quote?.at >= Date.now() - 15_000 && Number.isFinite(quote.spread) && quote.spread >= 0) {
-      values.spreadTicks = Number((quote.spread / tickSize).toFixed(6));
-    }
-    for (const [key, value] of Object.entries(values)) fields[key].value = value;
-    return 'Applicati contratto, lotti e precisione cTrader. Verifica cambio EUR, costi e leva prima di salvare.' +
-      (spec.leverageId ? ' Lo strumento ha leva a fasce: il simulatore usa la leva che imposti.' : '') +
-      (Object.hasOwn(values, 'spreadTicks') ? ' Spread dalla quotazione corrente come ipotesi.' : '');
+  function applyBroker(spec, quote, fx, options) {
+    const result = brokerParameters(spec, quote, fx, options);
+    for (const [key, value] of Object.entries(result.values)) fields[key].value = value;
+    commissionQuotePerLot = result.commissionQuotePerLot;
+    if (commissionQuotePerLot != null && number('quoteToEur') > 0) fields.commissionPerLot.value = commissionQuotePerLot * number('quoteToEur');
+    if (commissionQuotePerLot == null && number('commissionPerLot') === 0) fields.commissionPerLot.value = '';
+    return result;
+  }
+  function applyHistoricalRate(rate) {
+    fields.quoteToEur.value = rate;
+    if (commissionQuotePerLot != null) fields.commissionPerLot.value = commissionQuotePerLot * rate;
   }
   load();
-  return { load, read, applyBroker };
+  return { load, read, applyBroker, applyHistoricalRate };
 }

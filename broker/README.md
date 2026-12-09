@@ -43,3 +43,23 @@ Render Free sospende un servizio dopo 15 minuti senza traffico in ingresso. La s
 - I test locali usano risposte cTrader controllate. La verifica con un conto demo deve confermare consenso, connessione WebSocket, profondità storica, convenzione di chiusura H4/D1, calendari, latenza e specifiche di ciascun simbolo.
 
 [Riferimento OAuth cTrader](https://help.ctrader.com/open-api/account-authentication/) · [Protocollo JSON](https://help.ctrader.com/open-api/protocol-buffers-json/) · [Documentazione Open API](https://help.ctrader.com/open-api/) · [Messaggi Open API Spotware](https://github.com/spotware/openapi-proto-messages)
+
+## Diagnostica dello storico in V3.11.1
+
+La selezione cTrader demo e il timeframe vengono conservati su questo dispositivo. Se il gateway perde la sessione, il grafico mantiene le ultime candele salvate per quel conto, quando disponibili. Il passaggio a Twelve Data richiede una selezione esplicita. Un nuovo avvio del gateway può richiedere di riconnettere il conto demo, perché la sessione OAuth è in memoria.
+
+In **Diagnostica** si distinguono assenza di storico, scadenza della richiesta, errori HTTP del gateway, rifiuto Open API e validazione delle candele. I prezzi Bid e Ask mostrati sopra il grafico hanno un timestamp proprio. Le candele arrivano dallo storico cTrader e sono confermate solo dopo la chiusura del rispettivo intervallo e il margine di conferma. Se il calendario del broker è assente o una barra non ricade nella seduta, i prezzi OHLC validi restano consultabili sul grafico e le barre incompatibili sono escluse dal motore.
+
+## Calendario cTrader in V3.11.2
+
+Il gateway ottiene gli orari settimanali, il fuso e le festività da `ProtoOASymbolByIdRes` per il conto demo attivo. Pubblica il calendario normalizzato e lo stato della sua acquisizione in **Connessione broker** e **Diagnostica**. Gestisce fusi IANA e gli equivalenti Windows supportati, applicando le transizioni DST e le chiusure comunicate dal broker. Un errore sui dettagli simbolo lascia disponibili grafico e quotazioni. Il gateway ritenta la lettura; in assenza di un calendario interpretabile, le barre restano consultabili e il motore sospende l'uso operativo.
+
+Strategy Lab e Replay calcolano lo storico di riscaldamento tenendo conto delle aperture effettive. La cache OHLC cTrader distingue le versioni del calendario e il CSV preserva sia il bucket canonico sia il timestamp del primo tick. Per test storici datati, la copertura di festività e orari dipende dalle informazioni che il broker rende disponibili al momento della lettura.
+
+## Sincronizzazione multi-timeframe in V3.11.3
+
+Il pannello identifica le serie native cTrader e il traffico storico effettivo del gateway. M1 è una serie ausiliaria per la diagnostica e Opening Pulse. I cinque timeframe decisionali mantengono i ruoli esistenti. Il gateway espone richieste storiche inviate, coda e pausa Open API; lo scheduler sospende le letture storiche fino alla scadenza del blocco. Le richieste cTrader sono separate dal budget Twelve Data.
+
+Per H1, H4 e D1 il primo tick nativo non viene forzato su una griglia UTC. Una candela nativa successiva può documentare una chiusura anticipata. In assenza di questa evidenza, si attende almeno l'intervallo nominale, con una stima conservativa al cambio di ora legale e il normale margine di conferma. La freschezza usa la prossima chiusura prevista rispetto al calendario del broker. La stima cambia quando arriva una nuova barra e non crea una candela.
+
+L'aggiornamento ricostruisce le cache di analisi H1/H4/D1 dal broker e conserva il registro del conto demo. Strategy Lab mantiene distinti provider, conto e calendario. Il CSV riporta l'eventuale timestamp nativo che documenta una chiusura anticipata.

@@ -1,4 +1,4 @@
-const BUILD_VERSION = '3.12.1';
+const BUILD_VERSION = '3.13.0';
 const ASSETS = [
   './index.html',
   './manifest.webmanifest',
@@ -11,6 +11,7 @@ const ASSETS = [
   './src/capital/engine.js',
   './src/capital/operating-profiles.js',
   './src/capital/panel.js',
+  './src/capital/broker-inputs.js',
   './src/capital/paper.js',
   './src/capital/research.js',
   './src/chart-viewport.js',

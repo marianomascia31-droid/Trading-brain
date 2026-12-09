@@ -5,7 +5,7 @@ import { ALL_VARIANTS, FUSION_VARIANTS } from './data.js';
 import { isPriceStudy } from '../price-action/modules.js';
 import { FUSION } from '../institutional/decision.js';
 const COST_FIELDS = ['spreadBps', 'slippageBps', 'commissionBps', 'commissionFixed', 'overnightBps'];
-const BROKER_COSTS = ['spreadTicks', 'slippageTicks', 'commissionPerLot', 'overnightBps'];
+const BROKER_COSTS = ['spreadTicks', 'slippageTicks', 'commissionPerLot', 'commissionQuotePerLot', 'overnightBps'];
 
 function scale(config, fields, factor) {
   return { ...config, ...Object.fromEntries(fields.filter(key => config?.[key] != null).map(key => [key, config[key] * factor])) };
@@ -41,7 +41,7 @@ function momentumScenarios(options) {
       if (axis === 'costs') return [.5, 1.5, 2].map(factor => ({
         ...plan, scenarioKey: variant + '@costs-' + factor, labLabel: 'Attriti ×' + factor, costMultiplier: factor,
         capital: { ...capital, brokers: Object.fromEntries(Object.entries(capital.brokers).map(([id, spec]) =>
-          [id, scale(spec, ['spreadTicks', 'commissionPerLot', 'slippageTicks'], factor)])) }
+          [id, scale(spec, ['spreadTicks', 'commissionPerLot', 'commissionQuotePerLot', 'slippageTicks'], factor)])) }
       }));
       return [];
     })];

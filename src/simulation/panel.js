@@ -1,8 +1,10 @@
+import { euroRateAt, historicalEuroRates, withHistoricalEuroRates } from '../capital/broker-inputs.js';
 import { isMomentum } from '../momentum/variants.js';
+import { brokerCalendarLabel } from '../broker/calendar.js';
 import { memoryHistoryCache } from './history-cache.js';
-import { LIMIT_LABELS } from './request-queue.js';
+import { createHistoricalQueue, LIMIT_LABELS } from './request-queue.js';
 import { acquireSimulationHistory } from './acquire.js';
-import { historicalContextError, prepareHistoricalContext } from './historical-context.js';
+import { historicalContextError, historicalWarmup, prepareHistoricalContext } from './historical-context.js';
 import { createBacktestZip, dailyCsv, segmentReports, summaryCsv, validationCsv } from './exports.js';
 import { QUICK_FUSION, QUICK_GLOBAL_AUDIT, QUICK_MOMENTUM, QUICK_ORIGINAL_RISK, QUICK_ORIGINAL_HOLDOUT, quickFusionCapital, quickMomentumCapital } from './presets.js';
 import { createSetupControls } from '../institutional/setup-controls.js';
@@ -109,7 +111,7 @@ function comparisonTable(results) {
   return table;
 }
 
-export function createSimulationPanel(panel, { adapter, hasKey, openHistory, broker }) {
+export function createSimulationPanel(panel, { adapter, hasKey, openHistory, broker, marketSource }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
   const capitalFields = createCapitalFields($('sim-capital-fields'));
@@ -133,7 +135,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   const chart = createChart($('replay-canvas'), $('replay-chart'));
   const quickButtons = ['sim-quick-global', 'sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout'].map($);
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
-  const brokerCaches = new Map();
+  const brokerCaches = new Map(), specCache = new Map(), exchangeCache = new Map();
+  let sourceChosen = false, preparing = null;
   let completedHistory = null, historyCache, cacheVolatile = false, pausedAcquisition = null, currentAcquisition = null;
   let quotaTimer = null;
   let controller = null, generation = 0, lastReportAt = 0, chartKey = '', config = null;
@@ -150,7 +153,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-momentum-partials').hidden = !advanced || !momentumLabs.includes(inputs.lab.value) &&
       (!isMomentum(inputs.variant.value) || inputs.variant.value === 'momentum-pro');
     $('sim-reuse-label').hidden = inputs.source.value === 'csv';
-    $('sim-use-broker').hidden = inputs.source.value !== 'ctrader' || !advanced;
+    $('sim-use-broker').hidden = $('sim-broker-options').hidden = inputs.source.value !== 'ctrader' || !advanced;
     const target = $('sim-config-summary');
     target.replaceChildren();
     if (mode === 'backtest') {
@@ -190,6 +193,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         return;
       }
       summaryLine('Ipotesi di simulazione. Specifiche broker da verificare.', target);
+      if (inputs.source.value === 'ctrader') summaryLine(inputs.fxMode.value === 'history' ?
+        'Cambio storico da chiusure D1 cTrader già disponibili all’apertura. Lo spread corrente, se disponibile, è un’ipotesi fissa.' :
+        'Cambio fisso di simulazione, indipendente dalle quotazioni del periodo.', target);
       const c = capitalFields.read(inputs.instrument.value);
       const spec = c.brokers[inputs.instrument.value];
       const decimal = value => value.toLocaleString('it-IT', { maximumFractionDigits: 12 });
@@ -201,9 +207,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       summaryLine(inputs.instrument.value + ' · leva 1:' + spec.leverage + ' · unità/lotto ' + spec.contractSize + ' · min. ' +
         decimal(spec.minLot) + ' · incremento ' + decimal(spec.lotStep) + ' · tick ' + decimal(spec.tickSize) + ' · valore tick ' +
         (spec.tickValue ? decimal(spec.tickValue) : 'calcolato automaticamente') + ' · cambio di riserva ' + decimal(spec.quoteToEur) + ' EUR per unità quotata · margine massimo ' + (spec.marginCap ? spec.marginCap + ' €' : 'capitale disponibile'), target);
-      if (c.marginLimitPercent) summaryLine('Limite d’impiego margine: ' + decimal(c.marginLimitPercent) + '% del collaterale disponibile.', target);
+      summaryLine(c.marginLimitPercent ? 'Limite d’impiego margine ' + decimal(c.marginLimitPercent) + '% del collaterale.' :
+        'Tetto percentuale disattivato (0%). Il collaterale e il tetto in euro continuano a limitare il margine.', target);
       summaryLine('Spread ' + spec.spreadTicks + ' tick · slippage ' + spec.slippageTicks + ' tick per lato · commissione ' +
-        spec.commissionPerLot + ' € per lotto/lato · overnight ' + spec.overnightBps + ' bps. Spread e cambio del CSV prevalgono se presenti.', target);
+        (spec.commissionQuotePerLot != null ? spec.commissionQuotePerLot + ' in valuta quotata, convertita a ogni lato' :
+          spec.commissionPerLot + ' € per lotto/lato') + ' · overnight ' + spec.overnightBps + ' bps. Spread e cambio del CSV prevalgono se presenti.', target);
       summaryLine('Giornata Europe/Rome · obiettivo ' + (c.daily.target ? c.daily.target + ' €' : 'disattivato') +
         (c.daily.target && c.daily.stopAtTarget ? ' (stop ingressi)' : '') + ' · perdita massima ' +
         (c.daily.lossLimit ? c.daily.lossLimit + ' €' : 'disattivata') + ' · ingressi massimi ' + (c.daily.maxTrades || 'illimitati'), target);
@@ -472,7 +480,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         (row.minimumRR ? ' · R/R all’apertura ' + number(row.executionRR) + ' / minimo ' + number(row.minimumRR) : '')));
       stats.append(cancelled);
     }
-    if (report.gapLocked) stats.append(element('p', 'Valutazione sospesa all’ultimo prezzo noto prima della lacuna.'));
+    if (report.gapLocked) stats.append(element('p', 'Valutazione sospesa all’ultimo prezzo noto prima della lacuna.' +
+      (report.firstFrozenGap ? ' Intervallo ' + new Date(report.firstFrozenGap.from).toISOString() + ' – ' +
+        new Date(report.firstFrozenGap.to).toISOString() : '')));
+    if (report.openTrades?.length) stats.append(element('p', 'Risultato realizzato ' + number(report.realizedNet) + ' ' + (report.currency ?? 'USD') +
+      ' · equity valutata a ' + new Date(report.equityMarkedAt).toISOString() + ' · posizione aperta nel CSV.'));
+
     else if (s.openPositions) stats.append(element('div', 'Il capitale finale include la valutazione della posizione ancora aperta.'));
     const groups = $('sim-groups');
     groups.replaceChildren();
@@ -546,6 +559,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   $('sim-reset').onclick = () => { pause(); if (replay) { replay.reset(); updateReplay(true); } };
   $('replay-speed').onchange = () => { if (timer !== null) { pause(); play(); } };
   $('sim-cancel').onclick = () => {
+    if (preparing) { preparing.abort(); status('Configurazione broker annullata'); return; }
     pausedAcquisition = currentAcquisition;
     stopTask();
     $('sim-resume').hidden = !pausedAcquisition;
@@ -594,26 +608,46 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-opening-settings').hidden = inputs.dailyLimit.disabled = inputs.variant.value !== 'opening-pulse';
     $('sim-study-status').hidden = !isPriceStudy(inputs.variant.value);
   };
+  async function loadBrokerFields(symbol, account, historical = false, signal) {
+    if (!account || !broker.instrument(symbol)) throw new Error('Seleziona un conto demo e uno strumento disponibile');
+    const key = account + '|' + symbol;
+    const cached = specCache.get(key);
+    const pending = cached?.until > Date.now() ? cached.pending : broker.client.specification(symbol);
+    specCache.set(key, { pending, until: Date.now() + 30_000 });
+    let spec;
+    try { spec = await pending; }
+    catch (error) { specCache.delete(key); throw error; }
+    if (signal?.aborted || broker.account() !== account || inputs.instrument.value !== symbol || inputs.source.value !== 'ctrader') {
+      throw new Error('Fonte o strumento cambiato');
+    }
+    const result = capitalFields.applyBroker(spec, broker.quote(symbol), broker.fx?.(spec.quoteCurrency), { historical });
+    $('sim-broker-feedback').textContent = [...result.notes, ...result.missing].join(' ');
+    refreshPreflight();
+    return result;
+  }
   $('sim-use-broker').onclick = async () => {
-    const button = $('sim-use-broker'), instrument = inputs.instrument.value, account = broker?.account();
+    const button = $('sim-use-broker');
     button.disabled = true;
-    try {
-      if (!account || !broker.instrument(instrument)) throw new Error('Seleziona un conto demo e uno strumento disponibile');
-      const spec = await broker.client.specification(instrument);
-      if (broker.account() !== account || inputs.instrument.value !== instrument || inputs.source.value !== 'ctrader') {
-        throw new Error('Fonte o strumento cambiato');
-      }
-      $('sim-broker-feedback').textContent = capitalFields.applyBroker(spec, broker.quote(instrument));
-      refreshPreflight();
-    } catch (error) { $('sim-broker-feedback').textContent = error.message; }
+    try { await loadBrokerFields(inputs.instrument.value, broker?.account(), inputs.fxMode.value === 'history'); }
+    catch (error) { $('sim-broker-feedback').textContent = error.message; }
     finally { button.disabled = false; }
   };
-  inputs.source.onchange = () => { $('simulation-csv-label').hidden = inputs.source.value !== 'csv'; };
+  inputs.source.onchange = event => {
+    if (event) sourceChosen = true;
+    $('simulation-csv-label').hidden = inputs.source.value !== 'csv';
+    $('sim-broker-feedback').textContent = '';
+    refreshPreflight();
+  };
+  function choosePresetSource(preferred) {
+    return preferred === 'csv' && inputs.csv.files[0] ? 'csv' :
+      ['ctrader', 'twelve'].includes(inputs.source.value) ? inputs.source.value : marketSource?.() ?? 'twelve';
+  }
   inputs.variant.onchange();
   refreshPreflight();
   $('sim-quick-fusion').onclick = () => {
-    if (mode !== 'backtest' || running || worker) return;
-    for (const [name, value] of Object.entries(QUICK_FUSION)) inputs[name].value = value;
+    if (mode !== 'backtest' || running || worker || preparing) return;
+    const source = choosePresetSource(inputs.source.value);
+    for (const [name, value] of Object.entries({ ...QUICK_FUSION, source })) inputs[name].value = value;
     for (const name of ['atrMargin', 'minimumRR', 'trailingATR', 'latencyMinutes', 'simTargets', 'simFractions',
       'simProfitTrail', 'simReduction', 'simMacroBefore', 'simMacroAfter', 'paths', 'horizon', 'ruinPercent', 'losses', 'lossMultiple']) {
       inputs[name].value = inputs[name].defaultValue;
@@ -634,8 +668,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   };
 
   function applyMomentumPreset(preset) {
-    if (mode !== 'backtest' || running || worker) return;
-    for (const [name, value] of Object.entries(preset)) inputs[name].value = value;
+    if (mode !== 'backtest' || running || worker || preparing) return;
+    const source = choosePresetSource(preset.source === 'csv' ? 'csv' : inputs.source.value);
+    for (const [name, value] of Object.entries({ ...preset, source })) inputs[name].value = value;
     for (const name of ['latencyMinutes', 'paths', 'horizon', 'ruinPercent', 'losses', 'lossMultiple']) {
       inputs[name].value = inputs[name].defaultValue;
     }
@@ -656,7 +691,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   $('sim-quick-original-holdout').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_HOLDOUT);
 
   $('sim-quick-global').onclick = () => {
-    if (mode !== 'backtest' || running || worker) return;
+    if (mode !== 'backtest' || running || worker || preparing) return;
     const previous = completedHistory;
     const preset = { ...QUICK_GLOBAL_AUDIT };
     if (previous?.dataset.instrument.id === preset.instrument && previous.bounds.frames[0] === preset.frame) {
@@ -668,8 +703,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         preset.testDays = previous.validation.testDays;
       }
     }
-    if (inputs.csv.files[0] && (inputs.source.value === 'csv' || previous?.source === 'csv')) preset.source = 'csv';
-    else if (previous?.source === 'ctrader' && broker?.account()) preset.source = 'ctrader';
+    preset.source = choosePresetSource(inputs.source.value);
     applyMomentumPreset(preset);
     inputs.reuseHistory.checked = true;
     inputs.compare.checked = inputs.simRequireCalendar.checked = false;
@@ -739,9 +773,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
 
   form.onsubmit = async event => {
     event.preventDefault();
-    if (running || worker) return;
+    if (running || worker || preparing) return;
     const from = Date.parse(inputs.start.value + 'T00:00Z');
     const end = Date.parse(inputs.end.value + 'T00:00Z') + DAY;
+    const configuration = () => JSON.stringify([...new FormData(form)].map(([name, value]) => [name,
+      typeof value === 'string' ? value : value.name ? [value.name, value.size, value.lastModified] : null]));
+    const submitted = configuration();
     const source = inputs.source.value;
     const baseInstrument = instrumentFor(inputs.instrument.value);
     const account = source === 'ctrader' || source === 'csv' && baseInstrument?.brokerOnly ? broker?.account() : null;
@@ -755,17 +792,67 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const global = lab === GLOBAL_AUDIT_LAB;
     const variants = global ? globalAuditVariants : originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
-    let costs, risk, capital, research, filters, validation, opening, fusion;
+    let costs, risk, capital, research, filters, validation, opening, fusion, fxHistory;
     try {
       if ((global || originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
       if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
-      if (source === 'ctrader' && !(account && instrument?.brokerCalendar)) throw new Error('Collega un conto demo con strumento e calendario disponibili');
+      if (source === 'ctrader' && !account) throw new Error('Collega e seleziona un conto demo cTrader');
+      if (source === 'ctrader' && !instrument?.brokerCalendar) throw new Error(brokerCalendarLabel(instrument));
       if (source === 'twelve' && baseInstrument?.brokerOnly) throw new Error('CFD cTrader: seleziona cTrader demo come fonte');
       if (!instrument || !(from < end)) throw new Error('Intervallo date non valido');
       if (inputs.variant.value === 'opening-pulse') opening = openingSettings({ dailyLimit: Number(inputs.dailyLimit.value) });
       if (advanced) {
+        if (source === 'ctrader') {
+          preparing = new AbortController();
+          const job = preparing, started = generation;
+          const usesHistory = inputs.fxMode.value === 'history';
+          $('sim-start').disabled = true;
+          $('sim-cancel').hidden = false;
+          $('sim-cancel').textContent = 'Annulla configurazione broker';
+          status('Lettura specifiche e cambio cTrader');
+          try {
+            if (inputs.autoBroker.checked) {
+              const loaded = await loadBrokerFields(instrument.id, account, usesHistory, job.signal);
+              if (loaded.missing.length && !inputs.allowBrokerEstimates.checked) {
+                throw new Error(loaded.missing.join(' ') + ' Conferma le stime nel conto EUR o inserisci i valori verificati.');
+              }
+            }
+            if (usesHistory && instrument.quoteCurrency !== 'EUR') {
+              if (!instrument.quoteCurrency) throw new Error('Valuta quotata cTrader assente. Seleziona un cambio fisso esplicito.');
+              const exchangeFrom = Math.max(0, historicalWarmup(instrument, inputs.frame.value, from) - 8 * DAY);
+              const exchangeTo = Math.min(end, Date.now());
+              const key = [account, instrument.quoteCurrency, exchangeFrom, exchangeTo].join('|');
+              fxHistory = exchangeCache.get(key);
+              if (!fxHistory) {
+                const exchange = createHistoricalQueue({ read: request => broker.client.conversionHistory({
+                  currency: instrument.quoteCurrency, account, from: request.from, before: request.before, signal: request.signal
+                }) });
+                const response = await exchange.read({ instrument, frame: 'D1', signal: job.signal,
+                  from: exchangeFrom, before: exchangeTo }, event => {
+                  if (event.phase === 'waiting') status('Cambio cTrader · ' + (LIMIT_LABELS[event.limit] ?? event.detail));
+                });
+                if (job.signal.aborted) throw new Error('Configurazione broker annullata');
+                fxHistory = historicalEuroRates(response, Date.now());
+                if (exchangeCache.size >= 8) exchangeCache.delete(exchangeCache.keys().next().value);
+                exchangeCache.set(key, fxHistory);
+              }
+              const firstRate = euroRateAt(fxHistory, from);
+              if (!firstRate) throw new Error('Cambio storico cTrader indisponibile all’inizio del periodo.');
+              capitalFields.applyHistoricalRate(firstRate.rate);
+            } else if (usesHistory) capitalFields.applyHistoricalRate(1);
+            if (job.signal.aborted || generation !== started || inputs.instrument.value !== instrument.id ||
+                inputs.source.value !== source || broker.account() !== account || configuration() !== submitted) {
+              throw new Error('Configurazione annullata o modificata durante la lettura cTrader. Avvia un nuovo test.');
+            }
+          } finally {
+            if (preparing === job) preparing = null;
+            $('sim-cancel').hidden = true;
+            $('sim-start').disabled = false;
+          }
+          refreshPreflight();
+        }
         capital = capitalFields.read(instrument.id);
         research = researchSettings({ paths: Number(inputs.paths.value), horizon: Number(inputs.horizon.value),
           ruinFraction: Number(inputs.ruinPercent.value) / 100, losses: Number(inputs.losses.value),
@@ -798,12 +885,14 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
       historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion, momentumPartials: advanced && inputs.momentumPartials.checked };
     void run({ instrument, options, mode, source, account, macroFile: inputs.simCalendar.files[0],
-      file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked });
+      file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked, fxHistory,
+      rateMethod: source === 'ctrader' && advanced ? (inputs.fxMode.value === 'history' ? 'historical' : 'estimate') : null });
   };
 
   async function run(task) {
     stopTask();
-    const current = generation, { instrument, options, source, account, macroFile, file, reuse } = task;
+    const current = generation;
+    const { instrument, options, source, account, macroFile, file, reuse, fxHistory, rateMethod } = task;
     const { start: from, end, fusion } = options;
     const previous = completedHistory;
     const sameHistory = options.lab === GLOBAL_AUDIT_LAB && previous?.source === source &&
@@ -836,7 +925,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
       const framesNeeded = simulationFrames(options);
       let dataset;
-      const reusable = sameHistory && previous.dataset;
+      const reusable = sameHistory && (previous.rawDataset ?? previous.dataset);
       const plan = reusable && prepareHistoricalContext(reusable, options);
       if (reusable && (source === 'csv' || !historicalContextError(plan, reusable, options))) {
         dataset = reusable;
@@ -866,6 +955,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       }
       if (current !== generation) return;
       if (options.validation?.excludeEntireReviewedSample) dataset = withoutReviewedSample(dataset);
+      const rawDataset = dataset;
+      if (fxHistory) dataset = withHistoricalEuroRates(dataset, fxHistory, options.frame);
+      else if (rateMethod) dataset = { ...dataset, executionRates: rateMethod === 'estimate' ?
+        'Cambio fisso di simulazione' : 'Strumento quotato in EUR (1:1)' };
       currentAcquisition = null;
       clearCountdown();
       if (!dataset.series[options.frame]?.some(bar => bar.end >= from && bar.end < end)) {
@@ -899,7 +992,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
             if (data.error) { status(data.error); return; }
             reports = data.results;
             validationResult = data.validation ?? null;
-            completedHistory = { dataset, bounds: { start: from, end, frames: framesNeeded },
+            completedHistory = { dataset, rawDataset, bounds: { start: from, end, frames: framesNeeded },
               source, account, file, validation: options.validation };
             $('sim-export-history').hidden = $('sim-export-zip').hidden = false;
             $('sim-output').hidden = false;
@@ -924,10 +1017,14 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   }
   return {
     invalidateBroker() {
+      specCache.clear();
+      exchangeCache.clear();
+      preparing?.abort();
       if (currentAcquisition?.source === 'ctrader') { stopTask(); status('Acquisizione interrotta: conto demo cambiato'); }
     },
     select(next) {
       if (mode !== next) {
+        preparing?.abort();
         if (currentAcquisition) pausedAcquisition = currentAcquisition;
         pause();
         stopTask();
@@ -936,6 +1033,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       if (next === 'live') return;
       if (mode !== next) $('sim-output').hidden = true;
       mode = next;
+      if (!sourceChosen && marketSource) {
+        inputs.source.value = marketSource();
+        inputs.source.onchange();
+      }
       $('sim-resume').hidden = pausedAcquisition?.mode !== mode;
       $('sim-replay').hidden = mode !== 'replay';
       $('sim-comparison').hidden = mode !== 'backtest';

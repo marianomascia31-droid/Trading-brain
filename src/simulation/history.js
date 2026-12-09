@@ -4,7 +4,7 @@ const iso = time => Number.isFinite(time) ? new Date(time).toISOString() : '';
 const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
 const columns = ['record', 'symbol', 'timeframe', 'timestamp', 'end_utc', 'provider_timestamp', 'available_at', 'observed_at',
   'open', 'high', 'low', 'close', 'volume', 'spread_ticks', 'quote_to_eur', 'source', 'origin', 'source_timeframe', 'phase',
-  'status', 'reason', 'count', 'session_category'];
+  'status', 'reason', 'count', 'session_category', 'broker_next_open_utc', 'quote_available_at_utc'];
 
 export function historyCsv(dataset, { start, end, frames }, reports = []) {
   const lines = [columns.join(',')];
@@ -16,7 +16,7 @@ export function historyCsv(dataset, { start, end, frames }, reports = []) {
     const row = [record, symbol, frame, iso(t), iso(to), iso(bar?.sourceAt), iso(at), iso(observedAt),
       bar?.o, bar?.h, bar?.l, bar?.c, bar?.volume, bar?.spreadTicks, bar?.quoteToEur,
       dataset.source, ['local', 'historical-aggregate'].includes(bar?.source) ? 'aggregate' : bar ? 'native' : '', bar?.sourceFrame,
-      phase, status, reason, count, record === 'exclusion' ? sessionExclusionCategory(dataset.instrument, t, reason) : ''].map(quote).join(',');
+      phase, status, reason, count, record === 'exclusion' ? sessionExclusionCategory(dataset.instrument, t, reason) : '', iso(bar?.closedByNextAt), iso(bar?.quoteAvailableAt)].map(quote).join(',');
     if (!seen.has(row)) {
       seen.add(row);
       lines.push(row);

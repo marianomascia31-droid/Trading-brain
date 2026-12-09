@@ -21,9 +21,12 @@ function limiter(limit) {
   };
 }
 
-export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisconnect } = {}) {
+export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbolChanged, onDisconnect } = {}) {
   let socket, opening, heartbeat, nextHistory = 0, cooldown = 0, waitingHistory = 0, waitingOther = 0;
   const pending = new Map(), rate = limiter(20);
+  let historicalSent = [];
+  const historySpacingMs = 250;
+  const recentHistory = at => historicalSent.filter(time => time > at - 60_000);
   function dropped(current) {
     if (socket !== current) return;
     clearInterval(heartbeat);
@@ -55,6 +58,7 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
         if (socket !== current || typeof event.data !== 'string' || event.data.length > 12_000_000) return;
         let message;
         try { message = JSON.parse(event.data); } catch { return; }
+        if (message.payloadType === 2120) { onSymbolChanged?.(message.payload); return; }
         if (message.payloadType === 2131) { onSpot?.(message.payload); return; }
         if ([2164, 2148, 2147].includes(message.payloadType)) { current.close(); return; }
         const job = pending.get(message.clientMsgId);
@@ -68,7 +72,10 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
             const seconds = Number(message.payload?.retryAfter);
             cooldown = Math.max(cooldown, Date.now() + (seconds > 0 ? Math.min(seconds, 86400) * 1000 : 3000));
             job.reject(Object.assign(new Error('Limite Open API demo'), { status: 429, retryAt: cooldown }));
-          } else job.reject(new Error('cTrader ha rifiutato la richiesta in sola lettura'));
+          } else job.reject(Object.assign(new Error('cTrader ha rifiutato la richiesta in sola lettura'), {
+            status: 502, code: 'BROKER_UPSTREAM_REJECTED',
+            providerCode: /^[A-Z][A-Z0-9_]{0,59}$/.test(code) ? code : undefined
+          }));
         }
       });
     }).finally(() => { opening = null; });
@@ -78,7 +85,7 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
   function historicalTurn() {
     const turn = historyQueue.then(async () => {
       if (Date.now() < nextHistory) await delay(nextHistory - Date.now());
-      nextHistory = Date.now() + 250;
+      nextHistory = Date.now() + historySpacingMs;
     });
     historyQueue = turn.catch(() => {});
     return turn;
@@ -97,16 +104,20 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
       if (cooldown > Date.now()) await delay(cooldown - Date.now());
       if (history) await historicalTurn();
       await rate();
+      if (cooldown > Date.now()) throw Object.assign(new Error('Open API demo in pausa'), { status: 429, retryAt: cooldown });
       if (current !== socket || socket?.readyState !== 1) throw new Error('Connessione demo interrotta');
       const [payloadType, expected] = definition;
       const clientMsgId = randomUUID();
       return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(clientMsgId);
-          reject(new Error('Timeout risposta demo'));
+          reject(Object.assign(new Error('Timeout risposta demo'), { status: 504, code: 'BROKER_TIMEOUT' }));
         }, 12_000);
         pending.set(clientMsgId, { resolve, reject, expected, timer });
-        try { current.send(JSON.stringify({ payloadType, clientMsgId, payload })); }
+        try {
+          current.send(JSON.stringify({ payloadType, clientMsgId, payload }));
+          if (history) historicalSent = [...recentHistory(Date.now()), Date.now()];
+        }
         catch {
           pending.delete(clientMsgId);
           clearTimeout(timer);
@@ -115,7 +126,10 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onDisco
       });
     } finally { if (history) waitingHistory--; else waitingOther--; }
   }
-  return { connect, ask, close() {
+  return { connect, ask, historyBudget() {
+    return { usedMinute: recentHistory(Date.now()).length, spacingMs: historySpacingMs,
+      pending: waitingHistory, retryAt: cooldown || null };
+  }, close() {
     const current = socket;
     if (current) { dropped(current); current.close(); }
   }, get connected() { return socket?.readyState === 1; } };

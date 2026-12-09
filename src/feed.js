@@ -1,3 +1,4 @@
+import { isBrokerCoarse } from './broker/calendar.js';
 import { normalizeOpeningMinutes } from './price-action/opening-pulse.js';
 import { frames, hasGap, classifyFeedBars, seriesKey } from './market.js';
 
@@ -79,14 +80,15 @@ export function createFeed(adapter, now = Date.now) {
       jobs.clear();
     },
     read(instrument, frame, anchor, { priority, bootstrap = false, minBars = 0 } = {}) {
-      const key = seriesKey(instrument.id, frame);
+      const provider = instrument.brokerSource ? 'ctrader:' + instrument.brokerAccount : 'twelve';
+      const key = provider + '|' + seriesKey(instrument.id, frame);
       if (jobs.has(key)) return jobs.get(key).promise;
       const current = generation, requestedAt = now();
       const cursor = anchor?.t;
-      const elapsed = cursor === null || cursor === undefined ? 0 : (requestedAt - cursor) / frames[frame].ms;
+      const elapsed = cursor === null || cursor === undefined ? 0 : (requestedAt - cursor) / (frames[frame]?.ms ?? 60_000);
       const limit = Math.min(MAX_BARS, Math.max(minBars, cursor == null || bootstrap ? 300 : 12, Math.ceil(elapsed) + 10));
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15_000);
+      const timeout = setTimeout(() => controller.abort('timeout'), 15_000);
       const job = { controller };
       job.promise = Promise.resolve().then(async () => {
         const args = { instrument, frame, limit, now, priority, signal: controller.signal };
@@ -98,17 +100,18 @@ export function createFeed(adapter, now = Date.now) {
           const oldest = bars[0];
           let older;
           try {
-            older = pageResult(await adapter.read({ ...args, limit: MAX_BARS, before: oldest.sourceAt ?? oldest.t }));
+            older = pageResult(await adapter.read({ ...args, limit: MAX_BARS, before: (oldest.sourceAt ?? oldest.t) + Number(Boolean(instrument.brokerSource) && isBrokerCoarse(frame)) }));
           } catch (error) {
             if (!validation) throw error; // Compatibility with alternate adapters.
             recoveryError = error;
             break;
           }
-          if (!older.bars.length || older.bars.at(-1).t >= oldest.t) break;
-          bars = [...older.bars, ...bars];
+          const prefix = instrument.brokerSource && isBrokerCoarse(frame) ? older.bars.filter(bar => bar.t < oldest.t) : older.bars;
+          if (!prefix.length || prefix.at(-1).t >= oldest.t) break;
+          bars = [...prefix, ...bars];
           if (validation && older.validation?.rejected) validation.blocked = true;
         }
-        if (current !== generation || controller.signal.aborted) return null;
+        if (current !== generation) return null;
         return { bars, requestedAt, observedAt: now(), ...(validation ? { displayBars, validation, recoveryError } : {}) };
       }).catch(error => {
         if (current !== generation) return null;

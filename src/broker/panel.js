@@ -1,3 +1,5 @@
+import { brokerCalendarLabel } from './calendar.js';
+
 export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect, onDisconnect, selectedInstrument }) {
   const $ = id => panel.querySelector('#' + id);
   const format = value => Number.isFinite(value) ? Number(value).toLocaleString('it-IT', { maximumFractionDigits: 8 }) : '—';
@@ -6,10 +8,12 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
     $('broker-state').textContent = !last?.configured ? 'Backend cTrader non configurato' : last.connected ?
       (last.selected ? 'Conto demo connesso · sola lettura' : 'Seleziona un conto demo') :
       (last.retryAt ? 'Riconnessione automatica in corso' : 'Connessione demo assente');
-    $('broker-diagnostics').textContent = last?.error ?? '';
     $('broker-account-info').textContent = last?.account ?
       'Saldo ' + format(last.account.balance) + ' · Equity stimata ' + format(last.account.equity) + ' ' + (last.account.currency ?? '') : '';
     const symbol = selectedInstrument(), quote = last?.quotes?.[symbol];
+    const calendar = last?.symbols?.[symbol];
+    $('broker-diagnostics').textContent = [last?.error, last?.selected && calendar ?
+      brokerCalendarLabel({ brokerCalendar: calendar.calendar, brokerCalendarInfo: calendar.calendarInfo }) : null].filter(Boolean).join(' · ');
     const spec = details?.symbol === symbol ? details.value : last?.symbols?.[symbol];
     $('broker-prices').textContent = quote?.at ?
       'Bid ' + format(quote.bid) + ' · Ask ' + format(quote.ask) + ' · Spread ' + format(quote.spread) +

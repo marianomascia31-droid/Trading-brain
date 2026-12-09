@@ -1,5 +1,5 @@
 import { MOMENTUM, isMomentum, requiresMomentumGuide } from '../momentum/variants.js';
-import { brokerBarStatus } from '../broker/calendar.js';
+import { brokerBarStatus, brokerNominalEnd, brokerWindows, isBrokerCoarse } from '../broker/calendar.js';
 import { SETUPS } from '../institutional/setups.js';
 import { FUSION } from '../institutional/decision.js';
 import { STUDY_IDS } from '../price-action/modules.js';
@@ -98,6 +98,12 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
       if (!Number.isFinite(value) || value < minimum) throw new Error(source + ' non valido alla riga ' + (i + 2));
       quote[field] = value;
     }
+    if (row.quote_available_at_utc) {
+      quote.quoteAvailableAt = parseTimestamp(row.quote_available_at_utc);
+      if (!Number.isFinite(quote.quoteToEur) || quote.quoteAvailableAt > parseTimestamp(row[timestamp])) {
+        throw new Error('Cambio non ancora osservabile alla riga ' + (i + 2));
+      }
+    }
     if (quotes.has(key) && JSON.stringify(quotes.get(key)) !== JSON.stringify(quote)) {
       throw new Error('Dati di esecuzione discordanti per la stessa candela');
     }
@@ -108,12 +114,18 @@ export function importCsv(text, instrument, defaultFrame, now = Date.now()) {
   const series = {}, warnings = [];
   for (const [frame, rows] of input) {
     const brokerRows = canonicalBroker ? rows.map(row => {
-      const t = parseTimestamp(row.datetime), end = parseTimestamp(row.end_utc);
+      const t = parseTimestamp(row[timestamp]), sourceAt = parseTimestamp(row.datetime), end = parseTimestamp(row.end_utc);
       const [o, h, l, c] = ['open', 'high', 'low', 'close'].map(key => Number(row[key]));
-      const bar = { t, sourceAt: t, end, o, h, l, c, ...(row.volume && Number.isFinite(Number(row.volume)) ? { volume: Number(row.volume) } : {}) };
-      if (end - t !== simulationFrameSize(frame) || ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
+      const bar = { t, sourceAt, end, o, h, l, c, ...(row.volume && Number.isFinite(Number(row.volume)) ? { volume: Number(row.volume) } : {}) };
+      const size = simulationFrameSize(frame);
+      const maximumEnd = isBrokerCoarse(frame) ? brokerNominalEnd(instrument.brokerCalendar, t, size) : t + size;
+      const evidence = row.broker_next_open_utc ? parseTimestamp(row.broker_next_open_utc) : null;
+      const shortened = end < maximumEnd && isBrokerCoarse(frame) && evidence === end &&
+        brokerWindows(instrument.brokerCalendar, evidence, evidence + MINUTE).length > 0;
+      if (end > maximumEnd || end <= t || end !== maximumEnd && !shortened ||
+          sourceAt < t || sourceAt >= end || ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) ||
           l > Math.min(o, c) || h < Math.max(o, c) || brokerBarStatus(instrument, frame, bar)) throw new Error('Barra cTrader incompatibile con il calendario corrente');
-      return bar;
+      return shortened ? { ...bar, closedByNextAt: evidence } : bar;
     }).sort((a, b) => a.t - b.t) : null;
     if (brokerRows?.some((bar, i) => i && (brokerRows[i - 1].t === bar.t || brokerRows[i - 1].end > bar.t))) {
       throw new Error('Barre cTrader duplicate o sovrapposte');
@@ -161,7 +173,8 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
       signal?.addEventListener('abort', cancel, { once: true });
       const timeout = setTimeout(cancel, 15_000);
       try {
-        const batch = await adapter.read({ instrument, frame, before, now, limit: 5000,
+        const overlap = page > 0 && instrument.brokerSource && isBrokerCoarse(frame);
+        const batch = await adapter.read({ instrument, frame, before: before + Number(Boolean(overlap)), now, limit: 5000,
           signal: controller.signal, priority: 'analysis' });
         for (const bar of batch.displayBars ?? []) {
           if (bar.displayOnly && bar.end >= from && bar.t < end) excluded.set(bar.sourceAt, {
@@ -212,5 +225,5 @@ export async function fetchHistory(adapter, instrument, framesNeeded, { start, e
     acquisition[frame] = { from, complete: reached, issue };
     if (!reached) warnings.push(frame + ': la finestra richiesta può essere incompleta');
   }
-  return { instrument, series, warnings, exclusions, acquisition, source: 'Twelve Data storico · disponibilità modellata' };
+  return { instrument, series, warnings, exclusions, acquisition, source: (adapter.sourceName ?? (instrument.brokerSource ? 'cTrader demo' : 'Twelve Data')) + ' storico · disponibilità modellata' };
 }

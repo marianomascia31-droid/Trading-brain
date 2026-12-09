@@ -29,7 +29,9 @@ export function brokerSettings(options) {
   for (const key of ['marginCap', 'tickValue', 'spreadTicks', 'commissionPerLot', 'slippageTicks', 'overnightBps']) {
     if (!finite(spec[key], 0)) throw new RangeError('Specifica broker non valida: ' + key);
   }
-  return Object.fromEntries(Object.keys(DEFAULT_BROKER).map(key => [key, spec[key]]));
+  if (spec.commissionQuotePerLot != null && !finite(spec.commissionQuotePerLot, 0)) throw new RangeError('Tariffa nella valuta quotata non valida');
+  return { ...Object.fromEntries(Object.keys(DEFAULT_BROKER).map(key => [key, spec[key]])),
+    ...(spec.commissionQuotePerLot != null ? { commissionQuotePerLot: spec.commissionQuotePerLot } : {}) };
 }
 
 export function capitalSettings(options = {}) {
@@ -75,6 +77,9 @@ export function capitalBudget(balance, settings) {
   return settings.mode === 'auto' && settings.cashRisk > 0 ? Math.min(percent, settings.cashRisk) : percent;
 }
 
+const commissionAt = (spec, rate) => spec.commissionQuotePerLot == null ?
+  spec.commissionPerLot : spec.commissionQuotePerLot * rate;
+
 export function sizeCapitalPosition(position, settings, free, balance, quote = {}) {
   const broker = settings.brokers[position.instrument];
   if (!broker) return { reason: 'Specifiche broker assenti per ' + position.instrument };
@@ -90,8 +95,9 @@ export function sizeCapitalPosition(position, settings, free, balance, quote = {
   const pointEur = (spec.tickValue > 0 ? spec.tickValue / spec.tickSize : spec.contractSize) * spec.quoteToEur;
   const notional = entryPrice * spec.contractSize * spec.quoteToEur;
   const marginPerLot = notional / spec.leverage;
-  const lossPerLot = side * (entryPrice - stopPrice) * pointEur + spec.commissionPerLot * 2;
-  const marginLots = free / (marginPerLot + spec.commissionPerLot);
+  const commission = commissionAt(spec, spec.quoteToEur);
+  const lossPerLot = side * (entryPrice - stopPrice) * pointEur + commission * 2;
+  const marginLots = free / (marginPerLot + commission);
   const factor = position.setup?.riskFactor ?? 1;
   if (!finite(factor, Number.MIN_VALUE, 1)) return { reason: 'Riduzione del rischio non valida' };
   const budget = settings.mode === 'lots' ? null : capitalBudget(balance, settings) * factor;
@@ -107,7 +113,7 @@ export function sizeCapitalPosition(position, settings, free, balance, quote = {
   if (settings.mode === 'lots' && lots > marginLots + 1e-10) {
     return { reason: 'Margine insufficiente per il lotto fisso' };
   }
-  if (!Number.isFinite(lots) || lots <= 0 || lots * (marginPerLot + spec.commissionPerLot) > free + 1e-7 ||
+  if (!Number.isFinite(lots) || lots <= 0 || lots * (marginPerLot + commission) > free + 1e-7 ||
       (budget !== null && lots * lossPerLot > budget + 1e-7)) return { reason: 'Dimensionamento fuori dai limiti' };
   return { trade: {
     id: position.id, strategy: position.setup?.strategyId ?? 'baseline', instrument: position.instrument,
@@ -128,7 +134,7 @@ export function valueCapitalTrade(trade, price, at, quote = {}) {
   const exitPrice = Math.max(0, roundedExecution(price, -direction, exitSpec));
   const gross = direction * (price - trade.entryRaw) * pointEur * lots;
   const friction = gross - direction * (exitPrice - trade.entryPrice) * pointEur * lots;
-  const fees = 2 * lots * spec.commissionPerLot;
+  const fees = lots * (commissionAt(spec, spec.quoteToEur) + commissionAt(spec, exitRate));
   const nights = Math.max(0, Math.floor(at / DAY) - Math.floor(trade.entryAt / DAY));
   const overnight = nights * trade.notional * spec.overnightBps / 10_000;
   const net = gross - friction - fees - overnight;

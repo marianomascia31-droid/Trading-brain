@@ -1,5 +1,5 @@
 import { demoProtocol, PERIODS } from './protocol.js';
-import { decodeBars, integer, mapSymbols, money, PERIOD_MS, symbolDetails, updateQuote } from './model.js';
+import { decodeBars, euroPairs, integer, mapSymbols, money, PERIOD_MS, symbolDetails, updateQuote } from './model.js';
 
 const minute = 60_000;
 export async function exchangeToken(settings, params, fetcher = globalThis.fetch) {
@@ -30,16 +30,28 @@ export function demoAccounts(result, allowed) {
 export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now } = {}) {
   let tokens = credentials, chosen = null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
   let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
+  let fxPairs = {}, fxQuotes = {};
+  let metadataJob, metadataDue = 0, metadataGeneration = 0;
   let nextReconnect = 0, retry = 0, lastAccountRequest = null, accountJob, selecting = false;
   const wire = protocol({
     onSpot(event) {
       if (!event || integer(event.ctidTraderAccountId) !== chosen) return;
       const name = Object.keys(mapped).find(key => integer(mapped[key].symbolId) === integer(event.symbolId));
       if (name) quotes[name] = updateQuote(quotes[name], event, now());
+      const currency = Object.keys(fxPairs).find(key => fxPairs[key].id === integer(event.symbolId));
+      if (currency) fxQuotes[currency] = updateQuote(fxQuotes[currency], event, now());
+    },
+    onSymbolChanged(event) {
+      if (chosen !== null && integer(event?.ctidTraderAccountId) === chosen) {
+        metadataDue = 0;
+        metadataGeneration++;
+      }
     },
     onDisconnect() {
       active = false;
+      metadataGeneration++;
       quotes = {};
+      fxQuotes = {};
       if (!closed && !inFlight) schedule();
     }
   });
@@ -51,6 +63,43 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     timer = setTimeout(() => { timer = null; void ready().catch(() => {}); }, wait);
     timer.unref?.();
   }
+  async function readSymbolDetails() {
+    if (metadataJob) return metadataJob;
+    const generation = metadataGeneration, account = chosen, catalog = mapped;
+    const ids = [...new Set([...Object.values(catalog).map(row => integer(row.symbolId)), ...Object.values(fxPairs).map(pair => pair.id)])];
+    if (account === null || !ids.length) return;
+    const job = (async () => {
+      let details, failure;
+      try {
+        details = await wire.ask('symbol', { ctidTraderAccountId: account, symbolId: ids });
+        if (integer(details?.ctidTraderAccountId) !== account || details.symbol != null && !Array.isArray(details.symbol)) throw new Error('Risposta dettagli discordante');
+      } catch (error) {
+        failure = error;
+      }
+      if (closed || generation !== metadataGeneration || chosen !== account) return;
+      const updated = {};
+      for (const [name, light] of Object.entries(catalog)) {
+        const row = details?.symbol?.find(item => integer(item.symbolId) === integer(light.symbolId));
+        const spec = symbolDetails(row, light, assets);
+        if (failure) {
+          const detail = failure.status === 504 ? 'Timeout Open API sui dettagli strumento' :
+            failure.status === 429 ? 'Limite Open API sui dettagli strumento' : 'Acquisizione Open API dei dettagli non riuscita';
+          updated[name] = { ...(symbols[name] ?? spec), calendar: null, calendarInfo: { status: 'error', detail } };
+        } else updated[name] = spec;
+      }
+      for (const pair of Object.values(fxPairs)) {
+        const row = details?.symbol?.find(item => integer(item.symbolId) === pair.id);
+        pair.calendar = symbolDetails(row, { symbolName: pair.label }, assets).calendar;
+      }
+      symbols = updated;
+      const valid = Object.values(symbols).every(spec => spec.calendar) && Object.values(fxPairs).every(pair => pair.calendar);
+      metadataDue = Math.max(now() + (valid ? 15 * minute : 30_000), failure?.retryAt ?? 0);
+    })();
+    metadataJob = job;
+    try { await job; }
+    finally { if (metadataJob === job) metadataJob = null; }
+  }
+
   async function ready({ reset = false } = {}) {
     if (closed) throw new Error('Sessione demo scaduta');
     if (inFlight) return inFlight;
@@ -69,17 +118,17 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         if (!accounts.some(account => account.id === chosen)) { chosen = null; throw new Error('Conto demo da selezionare'); }
         await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
         const catalog = await wire.ask('symbols', accountPayload());
+        metadataGeneration++;
+        metadataJob = null;
         mapped = mapSymbols(catalog.symbol ?? [], settings.symbols);
-        const ids = Object.values(mapped).map(row => integer(row.symbolId));
         const assetsResult = await wire.ask('assets', accountPayload());
         assets = new Map((assetsResult.asset ?? []).map(row => [integer(row.assetId), String(row.name).slice(0, 12)]));
+        fxPairs = euroPairs(catalog.symbol ?? [], assets,
+          new Set([...Object.values(mapped).map(row => assets.get(integer(row.quoteAssetId))), 'USD']));
+        const ids = [...new Set([...Object.values(mapped).map(row => integer(row.symbolId)), ...Object.values(fxPairs).map(pair => pair.id)])];
         symbols = {};
         if (ids.length) {
-          const details = await wire.ask('symbol', { ...accountPayload(), symbolId: ids });
-          for (const [name, light] of Object.entries(mapped)) {
-            const row = (details.symbol ?? []).find(row => integer(row.symbolId) === integer(light.symbolId));
-            if (row) symbols[name] = symbolDetails(row, light, assets);
-          }
+          await readSymbolDetails();
           await wire.ask('spots', { ...accountPayload(), symbolId: ids, subscribeToSpotTimestamp: true });
         }
       }
@@ -119,6 +168,22 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     })().catch(() => {}).finally(() => { accountJob = null; });
     return accountJob;
   }
+  async function readHistory(symbol, frame, before, from, limit) {
+    const lower = from ?? Math.max(0, before - (limit + 8) * PERIOD_MS[frame] * 2);
+    const account = chosen;
+    const result = await wire.ask('bars', { ...accountPayload(), symbolId: symbol, period: PERIODS[frame],
+      toTimestamp: before - 1, fromTimestamp: lower, count: limit });
+    if (chosen !== account || integer(result.ctidTraderAccountId) !== account ||
+        (result.symbolId != null && integer(result.symbolId) !== symbol) ||
+        (integer(result.period) !== PERIODS[frame] && result.period !== frame)) throw Object.assign(new Error('Serie demo discordante'), { status: 502, code: 'BROKER_SERIES_MISMATCH' });
+    try {
+      const decoded = decodeBars(result.trendbar ?? [], frame, lower, before, { preserveValid: true });
+      if (decoded.rejected && !decoded.bars.length) throw new Error('Nessuna trendbar valida');
+      return { ...decoded, more: result.hasMore === true };
+    } catch {
+      throw Object.assign(new Error('Serie OHLC del broker non valida'), { status: 502, code: 'BROKER_OHLC_INVALID' });
+    }
+  }
   return {
     async select(id) {
       if (selecting) throw Object.assign(new Error('Cambio conto demo in corso'), { status: 409 });
@@ -132,6 +197,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
           mapped = {};
           symbols = {};
           quotes = {};
+          fxQuotes = {};
           lastAccount = null;
           lastAccountRequest = null;
           await ready({ reset: true });
@@ -141,22 +207,29 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     },
     async status() {
       if (!active && !inFlight && !timer) { try { await ready(); } catch { /* Return the connection status. */ } }
-      if (active) void accountSnapshot();
+      if (active) {
+        void accountSnapshot();
+        if (now() >= metadataDue) void readSymbolDetails();
+      }
       return { connected: active, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
-        at: age || null, retryAt: nextReconnect || null, error };
+        fx: Object.fromEntries(Object.entries(fxPairs).flatMap(([currency, pair]) => {
+          const quote = fxQuotes[currency], mid = quote && (quote.bid + quote.ask) / 2;
+          return quote?.at && mid > 0 ? [[currency, { rate: pair.inverse ? 1 / mid : mid, at: quote.at, pair: pair.label }]] : [];
+        })), at: age || null, retryAt: nextReconnect || null, historyBudget: wire.historyBudget?.(), error };
     },
     async history(name, frame, before, from, limit, requestedAccount) {
       await ready();
       if (chosen === null || requestedAccount !== chosen) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
-      if (!Object.hasOwn(mapped, name) || !Object.hasOwn(PERIODS, frame)) throw new Error('Strumento o conto demo indisponibile');
-      const lower = from ?? Math.max(0, before - (limit + 8) * PERIOD_MS[frame] * 2);
-      const account = chosen, symbol = integer(mapped[name].symbolId);
-      const result = await wire.ask('bars', { ...accountPayload(), symbolId: symbol, period: PERIODS[frame],
-        toTimestamp: before - 1, fromTimestamp: lower, count: limit });
-      if (chosen !== account || integer(result.ctidTraderAccountId) !== account ||
-          (result.symbolId != null && integer(result.symbolId) !== symbol) ||
-          (integer(result.period) !== PERIODS[frame] && result.period !== frame)) throw new Error('Serie demo discordante');
-      return { bars: decodeBars(result.trendbar ?? [], frame, lower, before), more: result.hasMore === true };
+      if (!Object.hasOwn(mapped, name) || !Object.hasOwn(PERIODS, frame)) throw Object.assign(new Error('Strumento demo indisponibile'), { status: 422, code: 'BROKER_SYMBOL' });
+      return readHistory(integer(mapped[name].symbolId), frame, before, from, limit);
+    },
+    async conversionHistory(currency, before, from, limit, requestedAccount) {
+      await ready();
+      if (chosen === null || requestedAccount !== chosen) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
+      const pair = Object.hasOwn(fxPairs, currency) ? fxPairs[currency] : null;
+      if (!pair?.calendar) throw Object.assign(new Error('Cambio storico cTrader indisponibile'), { status: 422, code: 'BROKER_FX' });
+      return { ...await readHistory(pair.id, 'D1', before, from, limit), pair: pair.label,
+        calendar: pair.calendar, inverse: pair.inverse };
     },
     async specification(name) {
       await ready();
