@@ -1,10 +1,11 @@
 const DAY = 86_400_000;
 const BLOCK = 5, REPS = 999, MIN_DAYS = 30;
 const FIRST_AUDITED_DAY = Date.UTC(2026, 8, 21);
+export const LAST_AUDITED_EXCLUSIVE = Date.UTC(2026, 11, 10);
 const REVIEWED_START = Date.UTC(2026, 10, 19), REVIEWED_END = Date.UTC(2026, 11, 5);
 
-export function overlapsAuditArchive(windows) {
-  return windows.some(({ start, end }) => start < REVIEWED_END && end > FIRST_AUDITED_DAY);
+export function overlapsAuditArchive(windows, reviewedEnd = REVIEWED_END) {
+  return windows.some(({ start, end }) => start < reviewedEnd && end > FIRST_AUDITED_DAY);
 }
 
 export function withoutReviewedSample(dataset) {

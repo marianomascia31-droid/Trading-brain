@@ -1,3 +1,4 @@
+import { ADAPTIVE_SELECTOR, MOMENTUM_FILTERS } from '../strategies/optimization.js';
 import { MOMENTUM, isMomentum, requiresMomentumGuide } from '../momentum/variants.js';
 import { brokerBarStatus, brokerNominalEnd, brokerWindows, isBrokerCoarse } from '../broker/calendar.js';
 import { SETUPS } from '../institutional/setups.js';
@@ -17,7 +18,8 @@ export const FUSION_VARIANTS = Object.entries(SETUPS).map(([id, setup]) => [FUSI
 export const fusionVariantSetup = variant => Object.hasOwn(SETUPS, variant?.slice(FUSION.length + 1)) &&
   variant.startsWith(FUSION + '/') ? variant.slice(FUSION.length + 1) : null;
 
-export const ALL_VARIANTS = [...VARIANTS, ...Object.entries(MOMENTUM), ...BASELINE_VARIANTS, [FUSION, 'Institutional Fusion'], ...FUSION_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)])]
+export const ALL_VARIANTS = [...VARIANTS, ...Object.entries(MOMENTUM), ...BASELINE_VARIANTS, [FUSION, 'Institutional Fusion'], ...FUSION_VARIANTS, ...STUDY_IDS.map(id => [id, strategyLabel(id)]), ...Object.entries(MOMENTUM_FILTERS),
+  [ADAPTIVE_SELECTOR, 'Selettore di regime · sperimentale']]
   .map(([id, label]) => [id, variantLabel(id, label)]);
 export const simulationFrameSize = frame => frame === 'M1' ? MINUTE : frames[frame].ms;
 

@@ -34,7 +34,8 @@ function aggregate(rows) {
   return { count: rows.length, wins, losses, net, expectancy: rows.length ? net / rows.length : null,
     profitFactor: loss > 0 ? gain / loss : null, fees, friction, overnight, meanR: mean(rows, 'r'),
     meanMFE_R: mean(rows, 'mfeR'), meanMAE_R: mean(rows, 'maeR'), meanStopATR: mean(rows, 'initialStopATR'),
-    meanStopDistance: mean(rows, 'initialStopDistance'), meanEntryNATR: mean(rows, 'entryNATR'), maxConsecutiveLosses };
+    meanStopDistance: mean(rows, 'initialStopDistance'), meanEntryNATR: mean(rows, 'entryNATR'),
+    meanDurationMinutes: mean(rows, 'durationMinutes'), maxConsecutiveLosses };
 }
 
 // Descriptive attribution within one scenario and window. Each dimension is a different partition
@@ -68,7 +69,7 @@ export function quantitativeTradeAudit(trades) {
 
 export function quantitativeAuditCsv(reports) {
   const metrics = ['count', 'wins', 'losses', 'net', 'expectancy', 'profitFactor', 'fees', 'friction', 'overnight',
-    'meanR', 'meanMFE_R', 'meanMAE_R', 'meanStopATR', 'meanStopDistance', 'meanEntryNATR', 'maxConsecutiveLosses'];
+    'meanR', 'meanMFE_R', 'meanMAE_R', 'meanStopATR', 'meanStopDistance', 'meanEntryNATR', 'maxConsecutiveLosses', 'meanDurationMinutes'];
   const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
   const date = value => Number.isFinite(value) ? new Date(value).toISOString() : '';
   return [['variant','scenarioKey','segment','fromUtc','toUtc','currency','dimension','bucket',...metrics].join(','),

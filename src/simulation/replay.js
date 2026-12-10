@@ -1,7 +1,9 @@
+import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, momentumFilter } from '../strategies/optimization.js';
+import { commonWindow } from './common-window.js';
 import { quantitativeTradeAudit } from './quantitative-audit.js';
 import { createMomentumAudit } from '../momentum/audit.js';
 import { evaluateMomentum, isMomentum, requiresMomentumGuide, momentumFillIssue, momentumProfitPlan, momentumScheduledExit, momentumSpread } from '../momentum/variants.js';
-import { managementPlan } from './management.js';
+import { managementPlan, observeResearchExit, researchRisk } from './management.js';
 import { historicalContextError, ingestHistorical, prepareHistoricalContext, requiresHistoricalContext } from './historical-context.js';
 import { contextAvailability } from '../multi-timeframe/availability.js';
 import { enabledFusionSetups } from '../institutional/setups.js';
@@ -10,19 +12,20 @@ import { importedCalendarAt } from '../institutional/inputs.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
 import { CHART_LIMIT } from '../chart-viewport.js';
-import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, GLOBAL_AUDIT_LAB, ORIGINAL_RISK_LAB, strategyExclusion } from './lab.js';
+import { auditLabs, momentumLabs, countEntryCheck, createFunnel, ENTRY_CHECKS, labScenarios, GLOBAL_AUDIT_LAB, OPTIMIZATION_LAB, ORIGINAL_RISK_LAB, strategyExclusion } from './lab.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, STUDY_GATE } from '../price-action/modules.js';
 import { ingestOpeningMinutes, openingSettings } from '../price-action/opening-pulse.js';
 import { configure, initialState, processBatch } from '../engine.js';
 import { frames, GRACE, hasGap, inspectBars, MINUTE } from '../market.js';
-import { baselineFilters, baselineQualityGate, isBaseline, stopReferenceATR, weekendCutoff, weekendEntryAllowed } from './baseline-variants.js';
-import { compareOutOfSample, expandingSelection, overlapsAuditArchive, validationWindows, withoutReviewedSample } from './validation.js';
+import { baselineFilters, baselineQualityGate, isBaseline, isOptimizedMomentum, stopReferenceATR, weekendCutoff, weekendEntryAllowed } from './baseline-variants.js';
+import { compareOutOfSample, expandingSelection, LAST_AUDITED_EXCLUSIVE, overlapsAuditArchive, validationWindows, withoutReviewedSample } from './validation.js';
 import { dailyEquity, outcomeDiagnostics, recordEntry, signalDiagnostics, trackExcursion, tradeDiagnostics } from '../capital/diagnostics.js';
 import { marketContext } from '../intelligence/context.js';
 import { multiTimeframeContext } from '../multi-timeframe/analysis.js';
 import { createMultiData, ingestNative } from '../multi-timeframe/data.js';
 import { baseline } from '../strategy.js';
 import { strategies } from '../strategies/registry.js';
+import { riskSettings } from '../strategies/risk.js';
 import { evaluateDecision } from '../strategies/decision.js';
 import { simulationFrames, simulationFrameSize, simulationRoles, ALL_VARIANTS, fusionVariantSetup } from './data.js';
 import { allocateCapital, capitalSettings, capitalStatus, createCapitalBook, markCapital, settleCapital, settleCapitalPartial } from '../capital/engine.js';
@@ -85,6 +88,9 @@ export function createSimulation(dataset, options) {
   if (capital && !capital.brokers[instrument.id]) throw new RangeError('Specifiche broker richieste per ' + instrument.id);
   const fusionOptions = options.fusion ?? {};
   const momentum = isMomentum(variant);
+  const researchManagement = options.researchManagement;
+  const needsResearchRisk = ['atr-stop', 'structural-target'].includes(researchManagement);
+  const researchSettings = needsResearchRisk ? riskSettings(risk) : null;
   const planProfit = momentum ? undefined : options.management ? managementPlan(options.management) : fusionOptions.profit;
   const regimePair = snapshot => {
     const { roles, frames } = snapshot ?? {};
@@ -292,8 +298,9 @@ export function createSimulation(dataset, options) {
           contexts.evaluated++;
           contexts[availability.kind]++;
           if (availability.kind === 'valid' || availability.kind === 'neutral') decisionChecks++;
-          const ordinary = fusionOnly ? null : evaluateDecision(current, { at: time, previous, settings,
-            enabledStrategies: variant === 'multi' ? undefined : [variant] });
+          const decide = variant === ADAPTIVE_SELECTOR ? evaluateAdaptiveSelector : evaluateDecision;
+          const ordinary = fusionOnly ? null : decide(current, { at: time, previous, settings,
+            enabledStrategies: ['multi', ADAPTIVE_SELECTOR].includes(variant) ? undefined : [variant] });
           if (!usesFusion) return ordinary;
           const macro = importedCalendarAt(fusionOptions.calendar, time);
           const fusion = evaluateFusion(fusionModel, current, { mode: fusionOptions.mode, at: time, settings,
@@ -326,11 +333,20 @@ export function createSimulation(dataset, options) {
                 { observedSeparately: true });
             }
           }
+          if (decision.market?.regime) countEntryCheck(regimes, 'Regime 3.14 · ' + decision.market.regime + ' / ' + decision.market.strength);
           previous = decision;
         },
         contextForExit: position => getSnapshot({ profile: position.setup.profile, roles: position.setup.roles }),
         decisionDelay: delay,
-        entryFilter: variant === 'baseline' ? undefined : (candle, result) => {
+        entryPlan: needsResearchRisk ? (bar, result, choice) => {
+          const technical = researchManagement === 'structural-target' ? context() : null;
+          const risk = researchRisk(researchManagement, { bar, result, choice, context: technical, settings: researchSettings });
+          return risk ? { strategyId: variant, risk, profitMode: researchManagement, reason: 'Piano di rischio sperimentale' } : null;
+        } : undefined,
+        onHold: ['momentum-exit', 'regime-exit', 'structural-target'].includes(researchManagement) ?
+          (position, bar, time) => observeResearchExit(position, bar, time, context(), researchManagement) : undefined,
+        entryFilter: variant === 'baseline' ? undefined : (candle, result, choice) => {
+          if (isOptimizedMomentum(variant)) return momentumFilter(variant, context(), choice.direction, at);
           if (variant === 'baseline-weekend') return weekendEntryAllowed(instrument, frame, candle, at + delay);
           const spread = broker ? (quote(candle).spreadTicks ?? broker.spreadTicks) * broker.tickSize : candle.c * costs.spreadBps / 10_000;
           const referenceATR = variant === 'baseline-stop-atr' ?
@@ -394,7 +410,7 @@ export function createSimulation(dataset, options) {
             funnel.execution(strategyKey(position), 'closed');
             Object.assign(closed, tradeDiagnostics(snapshot, closed), {
               setupId: position.setup?.setupId, target: position.target, exitStop: position.stop,
-              management: position.setup?.profitMode ?? options.management ?? (position.profit ? 'configured' : 'original'),
+              management: position.setup?.profitMode ?? options.researchManagement ?? options.management ?? (position.profit ? 'configured' : 'original'),
               finalTargetLabel: position.profit?.plan.partialsEnabled && position.exit.reason.startsWith('TARGET') ? 'TP' + position.profit.targets.length : null,
               managementEvents: position.profit?.audit ?? []
             });
@@ -476,7 +492,7 @@ export function createSimulation(dataset, options) {
       executions: { ...executions, unfilled: Number(Boolean(unfilled)), closed: stats.count },
       ...(!lightweight && history ? { history } : {}),
       ...(!lightweight && coreAudit ? { momentumAudit: coreAudit.report(closed) } : {}),
-      ...(!lightweight && (coreAudit || options.lab === GLOBAL_AUDIT_LAB) ? { quantitativeAudit: quantitativeTradeAudit(closed) } : {}),
+      ...(!lightweight && (coreAudit || [GLOBAL_AUDIT_LAB, OPTIMIZATION_LAB].includes(options.lab)) ? { quantitativeAudit: quantitativeTradeAudit(closed) } : {}),
       ...(!lightweight ? { executionAssumptions: capital ? {
         initial: capital.initial, mode: capital.mode, riskPercent: capital.profiles[capital.profile],
         compound: capital.compound, cashRisk: capital.cashRisk, fixedLots: capital.fixedLots,
@@ -490,11 +506,15 @@ export function createSimulation(dataset, options) {
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),
       scenarioKey: options.scenarioKey, segment: options.segment, regimePairs: { ...regimes }, ...(!lightweight ? { entryCancellations: [...entryCancellations] } : {}),
       management: momentum ? variant === 'momentum-pro' ? 'pro' : options.momentumPartials ? 'partials' : 'original' :
-        options.management ?? (planProfit?.enabled ? 'configured' : 'original'),
+        options.researchManagement ?? options.management ?? (planProfit?.enabled ? 'configured' : 'original'),
       ...(usesFusion ? { fusion: { mode: fusionOptions.mode ?? 'structure', enabled: fusionEnabled, decision: previous?.fusion ?? previous,
         activeZones: fusionModel.analysis.zones.filter(row => row.status === 'active').length } } : {}),
       ...(!lightweight ? { entryChecks: { ...entryChecks }, entryReasons: structuredClone(entryReasons), funnel: funnel.report(unfilled) } : {}), ...studyReport, ...details, analysis, coverageComplete, source: dataset.source, frame, instrument: instrument.id, start, end, total, processed: seen.length,
       equity: [...equity], trades: [...closed], openTrades, stats, gaps, gapLocked, firstFrozenGap, decisionChecks,
+      ...(!lightweight ? { coverage: { requestedStart: options.requestedWindow?.start ?? start,
+        requestedEnd: options.requestedWindow?.end ?? end, firstOpen: seen[0]?.t ?? null,
+        lastObserved: seen.length ? (seen.at(-1).availableAt ?? seen.at(-1).end + GRACE) : null,
+        available: total, excluded: options.excludedBars ?? 0 } } : {}),
       realizedNet: (book?.balance ?? balance) - starting, equityMarkedAt: equity.at(-1)?.at,
       cancellations: state.operations.filter(operation => operation.status === 'cancelled').length,
       warnings: [...warnings, ...(gaps ? ['Lacune di mercato sul trigger: ' + gaps] : []),
@@ -515,7 +535,7 @@ export function createSimulation(dataset, options) {
 export function runValidation(dataset, options, onProgress) {
   const originalRisk = options.lab === ORIGINAL_RISK_LAB;
   const global = options.lab === GLOBAL_AUDIT_LAB;
-  const fixedLab = global || originalRisk || auditLabs.includes(options.lab) || momentumLabs.includes(options.lab);
+  const fixedLab = global || options.lab === OPTIMIZATION_LAB || originalRisk || auditLabs.includes(options.lab) || momentumLabs.includes(options.lab);
   if (options.lab && !fixedLab || options.capitalComparison) {
     throw new RangeError('La validazione richiede scenari di soglia, costi e rischio fissati');
   }
@@ -539,11 +559,14 @@ export function runValidation(dataset, options, onProgress) {
     });
   }
   const reference = options.lab === 'fusion-thresholds' ? 'baseline@80' : 'baseline';
-  const matchedReference = momentumLabs.includes(options.lab) ? (run => {
+  const matchedReference = options.lab === OPTIMIZATION_LAB ? (run => {
+    const suffix = run.variant.slice(run.strategy.length);
+    return suffix.startsWith('@costs-') ? 'baseline' + suffix : 'baseline';
+  }) : momentumLabs.includes(options.lab) ? (run => {
     const suffix = run.variant.slice(run.strategy.length);
     return run.strategy !== 'baseline' && !suffix.startsWith('@rr-') ? 'baseline' + suffix : 'baseline';
   }) : undefined;
-  const descriptiveOnly = global || overlapsAuditArchive(windows);
+  const descriptiveOnly = overlapsAuditArchive(windows, LAST_AUDITED_EXCLUSIVE);
   return { training, windows, runs, comparison: compareOutOfSample(runs, reference, matchedReference, { descriptiveOnly }),
     selection: descriptiveOnly || options.validation.outOfSampleOnly || scenarios || variants.some(isMomentum) ? null : expandingSelection(training, runs, windows) };
 }
@@ -572,9 +595,22 @@ export function runComparison(dataset, options, onProgress) {
     capitalScenarios(capitalSettings(options.capital)).map(item => ({
       variant: options.variant ?? options.variants[0], capital: item.settings, capitalLabel: item.label
     })) : options.variants.map(variant => ({ variant })));
-  const acquisition = { ...options, variants: variants.map(run => run.variant) };
-  const historicalPlan = options.historical ? prepareHistoricalContext(dataset, acquisition) : null;
-  const global = options.lab === GLOBAL_AUDIT_LAB;
+  let acquisition = { ...options, variants: variants.map(run => run.variant) };
+  let historicalPlan = options.historical ? prepareHistoricalContext(dataset, acquisition) : null;
+  const requestedWindow = { start: options.start, end: options.end };
+  if (options.coverageMode === 'common') {
+    const required = simulationFrames(acquisition);
+    const window = commonWindow(dataset.instrument, historicalPlan?.series ?? dataset.series, required, requestedWindow);
+    if (!window) throw new RangeError('Storico insufficiente: nessun segmento continuo condiviso tra i timeframe richiesti');
+    options = { ...options, ...window, requestedWindow };
+    acquisition = { ...acquisition, ...window };
+    if (historicalPlan && (window.start !== requestedWindow.start || window.end !== requestedWindow.end)) {
+      historicalPlan = prepareHistoricalContext(dataset, acquisition);
+    }
+  }
+  const excludedBars = (dataset.exclusions ?? []).filter(row => row.frame === options.frame &&
+    (row.bar?.t ?? row.at) >= requestedWindow.start && (row.bar?.t ?? row.at) < requestedWindow.end).length;
+  const global = [GLOBAL_AUDIT_LAB, OPTIMIZATION_LAB].includes(options.lab);
   const coverageError = historicalPlan ? historicalContextError(historicalPlan, dataset, acquisition) : null;
   if (telemetry) telemetry.prepareMs += globalThis.performance.now() - beginning;
   if (coverageError && !global) throw new RangeError(coverageError);
@@ -588,7 +624,7 @@ export function runComparison(dataset, options, onProgress) {
     const frames = simulationFrames({ profile: 'scalping', ...settings, variants: [variant] }).join('|');
     const captureHistory = Boolean(settings.captureHistory && !captured.has(frames));
     if (captureHistory) captured.add(frames);
-    const replay = createSimulation(dataset, { ...settings, stopAtUnknownPosition: true, captureHistory, historicalPlan, timelineCache,
+    const replay = createSimulation(dataset, { ...settings, excludedBars, stopAtUnknownPosition: true, captureHistory, historicalPlan, timelineCache,
       momentumContextCache: !global || isBaseline(variant) || isMomentum(variant) ? momentumContextCache : undefined });
     let count = 0;
     const progress = () => onProgress?.(run.scenarioKey ?? variant, count, index + 1, variants.length);

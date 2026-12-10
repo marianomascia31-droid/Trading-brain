@@ -47,10 +47,11 @@ export function saveQuickProfile(storage, profile) {
   storage.setItem(PROFILE_KEY, JSON.stringify(quickProfile(profile)));
 }
 
-export function quickPeriod({ holdout = false, now = Date.now() } = {}) {
+export function quickPeriod({ holdout = false, now = Date.now(), observedUntil = REVIEWED_END } = {}) {
   const today = Math.floor(now / DAY) * DAY;
   if (!holdout) return { start: date(today - 14 * DAY), end: date(today - DAY), validation: '' };
-  const evaluationStart = Math.max(today - 21 * DAY, REVIEWED_END);
+  const cutoff = today - observedUntil >= 3 * DAY ? observedUntil : REVIEWED_END;
+  const evaluationStart = Math.max(today - 21 * DAY, cutoff);
   if (today - evaluationStart < 3 * DAY) throw new RangeError('Lo storico successivo al campione già analizzato è ancora troppo breve.');
   return { start: date(Math.min(evaluationStart - 14 * DAY, Date.UTC(2026, 10, 5))),
     end: date(today - DAY), evaluationStart: date(evaluationStart), validation: 'holdout' };

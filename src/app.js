@@ -1,3 +1,7 @@
+import { MANAGEMENT, RESEARCH_MANAGEMENT, observeResearchExit, researchRisk } from './simulation/management.js';
+import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, MOMENTUM_FILTERS, momentumFilter } from './strategies/optimization.js';
+import { baselineQualityGate, isOptimizedMomentum } from './simulation/baseline-variants.js';
+import { FUSION_VARIANTS, fusionVariantSetup } from './simulation/data.js';
 import { MOMENTUM, evaluateMomentum, isMomentum, requiresMomentumGuide, momentumScheduledExit, momentumSpread } from './momentum/variants.js';
 import { brokerCalendarLabel, isBrokerCoarse } from './broker/calendar.js';
 import { createBrokerClient } from './broker/client.js';
@@ -60,6 +64,8 @@ const reason = {
   TARGET: 'Take profit', TARGET_GAP: 'Gap favorevole: fill al target',
   SCORE_OPPOSTO: 'Score opposto: fill all’apertura successiva',
   INVALIDAZIONE_STRUTTURALE: 'Invalidazione strutturale',
+  DETERIORAMENTO_MOMENTUM: 'Deterioramento del momentum',
+  CAMBIO_REGIME: 'Cambio di regime',
   DURATA_MOMENTUM: 'Durata massima Momentum',
   CAMBIO_SCENARIO: 'Cambio di scenario confermato'
 };
@@ -102,11 +108,13 @@ let appMode = 'live', liveTab = 'chart';
 const inBacktest = () => appMode === 'backtest';
 const selected = () => seriesKey(id, frame);
 const individual = root => strategies.some(entry => entry.id === root.decisionMode);
-const isExperimental = root => ['experimental', FUSION].includes(root.decisionMode) || individual(root);
+const fusionOnly = root => root.decisionMode === FUSION || Boolean(fusionVariantSetup(root.decisionMode));
+const liveMomentumFilter = mode => mode === 'baseline-no-range' || isOptimizedMomentum(mode);
+const isExperimental = root => ['experimental', ADAPTIVE_SELECTOR].includes(root.decisionMode) || fusionOnly(root) || individual(root);
 const enabledFor = root => individual(root) ? [root.decisionMode] : root.enabledStrategies;
 const usesTopDown = root => isExperimental(root) || requiresMomentumGuide(root.decisionMode);
 const usesDecision = root => isExperimental(root) || isMomentum(root.decisionMode);
-const usesFusion = root => root.decisionMode === FUSION || root.decisionMode === 'experimental' && root.fusionOptions?.multi;
+const usesFusion = root => fusionOnly(root) || root.decisionMode === 'experimental' && root.fusionOptions?.multi;
 const effectiveRisk = root => riskSettings({ minimumScore: root.config.threshold, ...(root.experimentalRisk ?? {}) });
 const profileFor = root => ({ profile: root.multiProfile ?? 'intraday', roles: root.multiRoles?.[root.multiProfile ?? 'intraday'] });
 const rolesFor = root => {
@@ -457,7 +465,9 @@ function render() {
     decision?.candleCloseAt === triggerInfo.lastCloseAt ? decision : null;
   const lastClose = !position && marks.at(-1)?.type === 'CLOSE' ? marks.at(-1) : null;
   const ticket = tradeTicket({ instrument: id, position, mark, setup: usableDecision?.setup, best, paper: state.paperCapital,
-    fallbackName: position ? 'baseline' : study?.id ?? (individual(state) || isMomentum(state.decisionMode) ? state.decisionMode : experimental ? 'Multi-strategia sperimentale' : 'baseline') });
+    fallbackName: position ? position.strategyId ?? 'baseline' : study?.id ?? (individual(state) ||
+      liveMomentumFilter(state.decisionMode) || isMomentum(state.decisionMode) || state.decisionMode === ADAPTIVE_SELECTOR ||
+      fusionOnly(state) ? state.decisionMode : experimental ? 'Multi-strategia sperimentale' : 'baseline') });
   const title = position ? (position.direction > 0 ? 'BUY' : 'SELL') :
     study ? 'Solo analisi' : !state.config.enabled ? 'Ingressi sospesi' :
       { forming: 'Setup in formazione', confirmed: 'Setup confermato', invalidated: 'Setup invalidato' }[usableDecision?.state] ?? 'NO TRADE';
@@ -472,6 +482,12 @@ function render() {
   const badge = $('badge'), heading = node('b', title);
   if (position) heading.className = position.direction > 0 ? 'ticket-buy' : 'ticket-sell';
   const compact = [heading, node('span', ticket.name), ...(ticket.score != null ? [node('span', 'Score tecnico ' + ticket.score + '/100' + (!mark && !info?.healthy ? ' · ultimo dato valido' : ''))] : [])];
+  const regime = position?.setup?.classifiedRegime ?? mark?.regime ?? usableDecision?.market?.regime ?? position?.setup?.regime;
+  if (regime) compact.push(node('span', 'Regime ' + regime));
+  if (position?.setup?.researchMode || position?.strategyId && liveMomentumFilter(position.strategyId) ||
+      !position && (state.decisionMode === ADAPTIVE_SELECTOR || liveMomentumFilter(state.decisionMode))) {
+    compact.push(node('span', 'Paper · validazione indipendente pendente'));
+  }
   if (position?.setup?.setupName) compact.push(node('span', position.setup.setupName));
   if (position) compact.push(node('span', position.capitalStatus === 'denied' ? 'Segnale tecnico' :
     position.entry ? 'Posizione virtuale' : 'Attesa esecuzione'));
@@ -503,6 +519,9 @@ function render() {
     if (ticket.projected != null) detail.append(node('p', (ticket.estimated ? 'Stima al riferimento' : 'Stima al target') +
       ' · spread, slippage e commissioni inclusi · overnight escluso'));
     const plan = position?.setup ?? usableDecision?.setup;
+    detail.append(node('p', id + ' · Timeframe ' + (position?.frame ?? plan?.frame ?? decisionFrame) +
+      (regime ? ' · Regime ' + regime : '') + ' · Validazione indipendente pendente'));
+    if (plan?.invalidation && !plan.expiresAt) detail.append(node('p', 'Invalidazione · ' + plan.invalidation));
     if (plan?.expiresAt) detail.append(node('p', 'Valido fino a ' + date(plan.expiresAt) + ' · ' + plan.invalidation));
     if (!position?.profit && plan?.targets?.length > 1) {
       detail.append(node('p', plan.targets.map((target, i) => 'TP' + (i + 1) + ' ' + formatPrice(target)).join(' · ')));
@@ -636,7 +655,8 @@ function macroAlerts(current, now) {
 }
 
 function decideMarket(current, instrument, snapshot, at, archive, previous) {
-  const ordinary = current.decisionMode === FUSION ? null : evaluateDecision(snapshot, {
+  const decide = current.decisionMode === ADAPTIVE_SELECTOR ? evaluateAdaptiveSelector : evaluateDecision;
+  const ordinary = fusionOnly(current) ? null : decide(snapshot, {
     at, settings: effectiveRisk(current), enabledStrategies: enabledFor(current), previous
   });
   if (!usesFusion(current)) return ordinary;
@@ -646,10 +666,12 @@ function decideMarket(current, instrument, snapshot, at, archive, previous) {
   const models = current.fusion ??= {};
   const model = models[seriesKey(instrument.id, trigger)] ??= createFusion(options.price);
   const known = archive.series[trigger].intelligence?.history ?? [];
-  if (row?.data.status === 'ready') observeFusion(model, instrument, known, at, row.context, options.setups);
+  const isolated = fusionVariantSetup(current.decisionMode);
+  const setups = isolated ? { ...options.setups, enabled: [isolated] } : options.setups;
+  if (row?.data.status === 'ready') observeFusion(model, instrument, known, at, row.context, setups);
   const broker = current.paperCapital?.settings.brokers[instrument.id];
   const fusion = evaluateFusion(model, snapshot, {
-    mode: options.mode, at, settings: effectiveRisk(current), adaptive: options.adaptive, enabledSetups: options.setups?.enabled,
+    mode: options.mode, at, settings: effectiveRisk(current), adaptive: options.adaptive, enabledSetups: setups?.enabled,
     account: current.paperCapital, guard: current.riskGuard, requireAccount: true,
     macro: importedCalendarAt(options.calendar, at), macroRules: macroOptions(options, instrument.id), spreadTicks: broker?.spreadTicks, tickSize: broker?.tickSize
   });
@@ -770,11 +792,41 @@ async function refreshSeries(instrument, interval, priority, process) {
         return intelligence?.cursor && intelligence.observedAt <= batch.observedAt ?
           marketContext(intelligence, { asOf: batch.observedAt }) : null;
       }, reliable);
+      const filterMode = current.decisionMode;
+      const filtered = liveMomentumFilter(filterMode);
+      const preset = filtered ? current.paperManagement ?? 'original' : null;
+      let contextBar = null, technicalContext = null;
+      const technicalAt = bar => {
+        if (contextBar === bar.end) return technicalContext;
+        contextBar = bar.end;
+        technicalContext = null;
+        const intelligence = archive.series[interval]?.intelligence;
+        if (instrument.brokerSource && archive.series[interval]?.brokerCalendarStamp !== calendarStamp(instrument) ||
+            intelligence?.cursor?.end !== bar.end || intelligence.observedAt > asOf) return null;
+        technicalContext = marketContext(intelligence, { asOf });
+        return technicalContext;
+      };
       const scopeAt = symbol === id ? (experimental ? instrumentSince : viewSince) : current.scanner?.enabledAt ?? 0;
       processBatch(current, {
         instrument, frame: interval, ...batch,
         entryAfter: Math.max(scopeAt, resumeAt, usesDecision(current) ? current.decisionSince ?? 0 : 0),
         allowEntries: isTrigger && asOf === batch.observedAt,
+        ...(filtered ? { strategy: { ...baseline, id: filterMode, managementPreset: preset,
+          version: baseline.version + '+' + filterMode + (preset === 'original' ? '' : '+' + preset) + '/1' },
+          entryFilter: (bar, result, choice) => {
+            const context = technicalAt(bar);
+            return isOptimizedMomentum(filterMode) ? momentumFilter(filterMode, context, choice.direction, asOf) :
+              baselineQualityGate(filterMode, { result, context });
+          },
+          entryPlan: ['atr-stop', 'structural-target'].includes(preset) ? (bar, result, choice) => {
+            const risk = researchRisk(preset, { bar, result, choice, context: technicalAt(bar), settings: effectiveRisk(current) });
+            return risk ? { strategyId: filterMode, name: strategyLabel(filterMode), risk, reason: 'Piano di rischio sperimentale' } : null;
+          } : undefined } : {}),
+        onHold: (position, bar, at) => {
+          if (Object.hasOwn(RESEARCH_MANAGEMENT, position.managementPreset)) {
+            observeResearchExit(position, bar, at, technicalAt(bar), position.managementPreset);
+          }
+        },
         entryDecision: isMomentum(current.decisionMode) ? (bar, at) => {
           if (requiresMomentumGuide(current.decisionMode) && !verifiedBrokerFrames(profileFor(current))) {
             return { state: 'noTrade', candleCloseAt: bar.end, observedAt: at,
@@ -814,6 +866,8 @@ async function refreshSeries(instrument, interval, priority, process) {
           return paper.onFill?.(position, bar, at);
         },
         onSignal: (signal, position, bar) => {
+          const regime = position.setup?.classifiedRegime ?? technicalAt(bar)?.regime;
+          if (regime) signal.regime = regime;
           paper.onSignal?.(signal, position, bar);
           tradeAlert(current, signal, position, estimatePaperTrade(current.paperCapital, position));
         },
@@ -1019,6 +1073,8 @@ for (const item of instruments) {
   button.append(node('b', item.name), node('span', item.label));
   $('dd').append(button);
 }
+for (const [mode, label] of [['baseline-no-range', 'Momentum No Range'], ...Object.entries(MOMENTUM_FILTERS),
+  [ADAPTIVE_SELECTOR, 'Selettore di regime'], ...FUSION_VARIANTS]) $('decision-mode').add(new Option(label + ' · sperimentale', mode));
 for (const [mode, label] of Object.entries(MOMENTUM)) $('decision-mode').add(new Option(label + ' · sperimentale', mode));
 for (const entry of strategies) $('decision-mode').add(new Option(strategyLabel(entry.id, entry.name) + ' · individuale', entry.id));
 for (const interval of frameList) {
@@ -1448,12 +1504,17 @@ function drawPaperCapital() {
   if (!days.children.length) days.append(node('li', 'Nessun giorno registrato'));
 }
 
+for (const [mode, label] of Object.entries({ ...MANAGEMENT, ...RESEARCH_MANAGEMENT })) {
+  $('paper-optimization-management').add(new Option(label, mode));
+}
+
 $('paper-capital-button').onclick = () => {
   const account = state.paperCapital;
   $('paper-instrument').textContent = id;
   $('paper-error').textContent = '';
   $('paper-enabled').checked = Boolean(account?.enabled);
   $('paper-momentum-partials').checked = Boolean(state.momentumPartials);
+  $('paper-optimization-management').value = state.paperManagement ?? 'original';
   const preferred = state.operatingProfiles?.[state.operatingProfile]?.risk;
   paperFields.load(account?.settings ?? capitalSettings({ profile: preferred }), id, Boolean(account?.book.trades.length || Object.keys(account?.book.open ?? {}).length));
   $('paper-use-broker').hidden = marketSource !== 'ctrader';
@@ -1489,6 +1550,9 @@ $('paper-form').onsubmit = async event => {
       const partials = $('paper-momentum-partials').checked;
       if (Boolean(current.momentumPartials) !== partials) clearExperimentalSetups(current);
       current.momentumPartials = partials;
+      const management = $('paper-optimization-management').value;
+      if (management !== (current.paperManagement ?? 'original')) clearExperimentalSetups(current);
+      current.paperManagement = management;
     });
     if (storageError) $('paper-error').textContent = storageError;
     else $('paper-capital').close();

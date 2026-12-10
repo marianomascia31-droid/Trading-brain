@@ -1,3 +1,4 @@
+import { MOMENTUM_FILTERS } from '../strategies/optimization.js';
 import { atr } from '../indicators.js';
 import { frames, GRACE, nyDate, session, tradingSession } from '../market.js';
 
@@ -7,7 +8,8 @@ export const BASELINE_VARIANTS = [
   ['baseline-spread', 'Baseline · filtro spread/stop'],
   ['baseline-weekend', 'Baseline · chiusura pre-weekend']
 ];
-export const isBaseline = id => id === 'baseline' || BASELINE_VARIANTS.some(([key]) => id === key);
+export const isOptimizedMomentum = id => Object.hasOwn(MOMENTUM_FILTERS, id);
+export const isBaseline = id => id === 'baseline' || isOptimizedMomentum(id) || BASELINE_VARIANTS.some(([key]) => id === key);
 
 export const DEFAULT_FILTERS = Object.freeze({ minStopATR: 1, maxStopATR: 2, maxSpreadStop: 0.1, latencyMinutes: 0 });
 export function baselineFilters(options = {}) {

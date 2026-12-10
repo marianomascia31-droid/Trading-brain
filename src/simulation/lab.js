@@ -1,6 +1,7 @@
+import { ADAPTIVE_SELECTOR, MOMENTUM_FILTERS } from '../strategies/optimization.js';
 import { MOMENTUM } from '../momentum/variants.js';
 import { PROFILES } from '../capital/engine.js';
-import { MANAGEMENT } from './management.js';
+import { MANAGEMENT, RESEARCH_MANAGEMENT } from './management.js';
 import { ALL_VARIANTS, FUSION_VARIANTS } from './data.js';
 import { isPriceStudy } from '../price-action/modules.js';
 import { FUSION } from '../institutional/decision.js';
@@ -12,7 +13,9 @@ function scale(config, fields, factor) {
 }
 
 export const GLOBAL_AUDIT_LAB = 'global-audit';
-export const globalAuditVariants = ALL_VARIANTS.map(([id]) => id).filter(id => !isPriceStudy(id));
+export const globalAuditVariants = ALL_VARIANTS.map(([id]) => id).filter(id => !isPriceStudy(id) && !Object.hasOwn(MOMENTUM_FILTERS, id) && id !== ADAPTIVE_SELECTOR);
+export const OPTIMIZATION_LAB = 'strategy-optimization';
+export const optimizationVariants = ['baseline', 'baseline-no-range', ...Object.keys(MOMENTUM_FILTERS), ADAPTIVE_SELECTOR];
 export const ORIGINAL_RISK_LAB = 'original-risk';
 export const auditLabs = ['management', 'margin', 'fusion-thresholds'];
 export const momentumLabs = ['momentum', 'momentum-thresholds', 'momentum-risk', 'momentum-costs', 'momentum-parameters'];
@@ -72,6 +75,20 @@ export function labScenarios(options) {
     if (!options.capital) throw new RangeError('Il confronto globale richiede capitale avanzato EUR');
     return globalAuditVariants.map(id => ({ variant: id, scenarioKey: id,
       ...(id === 'baseline' ? { management: 'original' } : {}) }));
+  }
+  if (lab === OPTIMIZATION_LAB) {
+    if (!options.capital) throw new RangeError('L’ottimizzazione richiede capitale avanzato EUR');
+    const base = optimizationVariants.map(variant => ({ variant, scenarioKey: variant }));
+    const management = Object.entries(MANAGEMENT).filter(([id]) => id !== 'original').map(([id, labLabel]) =>
+      ({ variant: 'baseline-no-range', management: id, scenarioKey: 'baseline-no-range@' + id, labLabel }));
+    const research = Object.entries(RESEARCH_MANAGEMENT)
+      .map(([id, labLabel]) => ({ variant: 'baseline-no-range', researchManagement: id,
+        scenarioKey: 'baseline-no-range@' + id, labLabel }));
+    const stresses = base.filter(row => ['baseline', 'baseline-no-range', ADAPTIVE_SELECTOR].includes(row.variant)).flatMap(row =>
+      [1.5, 2].map(factor => ({ ...row, scenarioKey: row.variant + '@costs-' + factor, costMultiplier: factor,
+        labLabel: 'Costi ×' + factor, capital: { ...options.capital,
+          brokers: Object.fromEntries(Object.entries(options.capital.brokers).map(([id, spec]) => [id, scale(spec, BROKER_COSTS, factor)])) } })));
+    return [...base, ...management, ...research, ...stresses];
   }
   if (lab === ORIGINAL_RISK_LAB) return originalRiskScenarios(options);
   if (momentumLabs.includes(lab)) return momentumScenarios(options);

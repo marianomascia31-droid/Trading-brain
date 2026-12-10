@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.13.6</title>
+<title>Trading Brain V3.14.0</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -354,6 +354,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <form id="paper-form">
     <label><input id="paper-enabled" type="checkbox"> Attiva dimensionamento e limiti per nuovi ingressi</label>
     <label><input id="paper-momentum-partials" type="checkbox"> Tre target sperimentali per Momentum Plus, Precision, Adaptive e Scalping</label>
+    <details><summary>Gestione sperimentale Momentum</summary>
+      <label>Piano per nuovi segnali No Range e filtri <select id="paper-optimization-management"></select></label>
+    </details>
     <details><summary>Capitale, broker e limiti</summary><button id="paper-use-broker" type="button" hidden>Carica specifiche cTrader</button><div id="paper-fields" class="capital-fields"></div></details>
     <button>Salva</button> <button id="paper-close" type="button">Chiudi</button>
     <div id="paper-error" role="status"></div>
@@ -442,6 +445,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
       <button id="sim-quick-momentum" type="button" hidden>Test rapido Momentum<small>Original e cinque varianti</small></button>
       <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion<small>Fusion e sei setup isolati</small></button>
       <button id="sim-quick-original-holdout" type="button" hidden>Test fuori campione<small>Strategie su un periodo separato</small></button>
+      <button id="sim-quick-optimization" type="button" hidden>Ottimizza strategie<small>Confronto sperimentale sullo storico comune</small></button>
       <button id="sim-quick-original-risk" type="button" hidden>Test rischio e margine<small>Confronto delle configurazioni del capitale</small></button>
     </div>
     <div id="sim-quick-consent" hidden>
@@ -465,8 +469,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option><option value="ctrader">cTrader demo storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
+    <label>Copertura <select name="coverageMode"><option value="integral">Periodo integrale</option><option value="common">Segmento comune completo</option></select></label>
     <label id="sim-lab-selector" hidden>Confronto Strategy Lab
-      <select name="lab"><option value="">Strategie o profili</option><option value="global-audit">Globale · strategie operative</option><option value="original-risk">Original · rischio e margine</option><option value="momentum">Momentum · confronto completo</option><option value="momentum-thresholds">Momentum · soglie 70 / 80 / 90</option><option value="momentum-risk">Momentum · profili di rischio</option><option value="momentum-costs">Momentum · stress dei costi</option><option value="momentum-parameters">Momentum · sensibilità al R/R</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option><option value="management">Gestione Fusion e Core Momentum</option><option value="margin">Limiti margine Fusion (30 / 50 / 70%)</option><option value="fusion-thresholds">Fusion e Core Momentum · soglie 70 / 80 / 90</option></select>
+      <select name="lab"><option value="">Strategie o profili</option><option value="global-audit">Globale · strategie operative</option><option value="strategy-optimization">Ottimizzazione · varianti sperimentali</option><option value="original-risk">Original · rischio e margine</option><option value="momentum">Momentum · confronto completo</option><option value="momentum-thresholds">Momentum · soglie 70 / 80 / 90</option><option value="momentum-risk">Momentum · profili di rischio</option><option value="momentum-costs">Momentum · stress dei costi</option><option value="momentum-parameters">Momentum · sensibilità al R/R</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option><option value="management">Gestione Fusion e Core Momentum</option><option value="margin">Limiti margine Fusion (30 / 50 / 70%)</option><option value="fusion-thresholds">Fusion e Core Momentum · soglie 70 / 80 / 90</option></select>
     </label>
     <label id="sim-compare-label" hidden><span><input name="compare" type="checkbox" checked> Confronta le strategie operative</span></label>
     <label id="sim-momentum-partials" hidden><span><input name="momentumPartials" type="checkbox"> Tre target sperimentali per Momentum Plus, Precision, Adaptive e Scalping</span></label>

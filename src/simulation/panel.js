@@ -14,7 +14,7 @@ import { createSetupControls } from '../institutional/setup-controls.js';
 import { importCalendar } from '../institutional/inputs.js';
 import { adaptiveSettings } from '../institutional/adaptive-risk.js';
 import { profitSettings } from '../institutional/profit.js';
-import { auditLabs, momentumLabs, momentumVariants, GLOBAL_AUDIT_LAB, globalAuditVariants, ORIGINAL_RISK_LAB, ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
+import { auditLabs, momentumLabs, momentumVariants, GLOBAL_AUDIT_LAB, globalAuditVariants, OPTIMIZATION_LAB, optimizationVariants, ORIGINAL_RISK_LAB, ENTRY_CHECKS, FUNNEL_TOTALS, funnelCsv } from './lab.js';
 import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { isPriceStudy, studyLines, STUDY_GATE } from '../price-action/modules.js';
 import { openingSettings } from '../price-action/opening-pulse.js';
@@ -30,7 +30,7 @@ import { riskSettings } from '../strategies/risk.js';
 import { createCapitalFields } from '../capital/panel.js';
 import { researchSettings } from '../capital/research.js';
 import { baselineFilters } from './baseline-variants.js';
-import { validationWindows, withoutReviewedSample } from './validation.js';
+import { LAST_AUDITED_EXCLUSIVE, validationWindows, withoutReviewedSample } from './validation.js';
 
 const DAY = frames.D1.ms;
 
@@ -141,7 +141,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   for (const [name, value] of Object.entries(DEFAULT_COSTS)) inputs[name].value = value;
 
   const chart = createChart($('replay-canvas'), $('replay-chart'));
-  const quickButtons = ['sim-quick-global', 'sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout'].map($);
+  const quickButtons = ['sim-quick-global', 'sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout', 'sim-quick-optimization'].map($);
   const profileStorage = () => { try { return globalThis.localStorage; } catch { return null; } };
   let labProfile = loadQuickProfile(profileStorage()), pendingPreset, quickTiming, preparedZip, retryTask, elapsedTimer;
   const activeHistory = () => running || Boolean(preparing || worker);
@@ -416,11 +416,20 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     if (report.segment) stats.prepend(element('p', (report.segment === 'development' ? 'Sviluppo' : 'Fuori campione') +
       ' · ' + dateValue(report.start) + ' → ' + dateValue(report.end) +
       (report.equity ? '' : ' · curva giornaliera')));
+    if (report.coverage) {
+      const c = report.coverage;
+      const date = value => value == null ? '—' : new Date(value).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+      stats.prepend(element('p', 'Richiesto ' + date(c.requestedStart) + ' – ' + date(c.requestedEnd) +
+        ' · elaborato ' + date(c.firstOpen) + ' – ' + date(c.lastObserved) +
+        ' · ' + report.processed + '/' + c.available + ' candele · ' + c.excluded + ' escluse · ' + report.gaps + ' lacune' +
+        (report.gapLocked ? ' · posizione congelata' : '') + (report.coverageComplete ? ' · copertura completa' : ' · copertura parziale')));
+    }
     if (report.quantitativeAudit) {
       const audit = element('details', '');
-      audit.append(element('summary', 'Audit quantitativo · suddivisione per regime al segnale'));
-      for (const row of report.quantitativeAudit.filter(item => item.dimension === 'regime al segnale')) {
-        audit.append(element('p', row.bucket + ' · n ' + row.count + ' · netto ' + number(row.net) +
+      audit.append(element('summary', 'Analisi per regime, lato, sessione e settimana'));
+      for (const row of report.quantitativeAudit.filter(item => ['regime al segnale', 'lato', 'sessione all’ingresso',
+        'settimana UTC di chiusura'].includes(item.dimension))) {
+        audit.append(element('p', row.dimension + ' · ' + row.bucket + ' · n ' + row.count + ' · netto ' + number(row.net) +
           ' · expectancy ' + number(row.expectancy) + ' · MFE/MAE ' + number(row.meanMFE_R) + '/' + number(row.meanMAE_R) + ' R'));
       }
       stats.append(audit);
@@ -696,6 +705,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   };
   const presets = {
     'sim-quick-global': QUICK_GLOBAL_AUDIT, 'sim-quick-momentum': QUICK_MOMENTUM, 'sim-quick-fusion': QUICK_FUSION,
+    'sim-quick-optimization': { ...QUICK_GLOBAL_AUDIT, lab: OPTIMIZATION_LAB, coverageMode: 'common' },
     'sim-quick-original-risk': QUICK_ORIGINAL_RISK, 'sim-quick-original-holdout': { ...QUICK_ORIGINAL_HOLDOUT, lab: GLOBAL_AUDIT_LAB }
   };
   function renderQuickProfile() {
@@ -785,7 +795,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-resume').hidden = true;
     try {
       const holdout = id === 'sim-quick-original-holdout';
-      const period = quickPeriod({ holdout });
+      const period = quickPeriod({ holdout, observedUntil: LAST_AUDITED_EXCLUSIVE });
       const kickoff = performance.now() - startup;
       if (labProfile.source === 'ctrader') await connectSimulationBroker(broker, job.signal, status);
       else if (!hasKey()) throw new Error('Configura la chiave Twelve Data nella vista Mercato live.');
@@ -841,7 +851,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const test = result.comparison;
     const section = element('details', '');
     section.open = true;
-    section.append(element('summary', 'Fuori campione · ' + result.windows.length + ' finestre'),
+    section.append(element('summary', (test.descriptiveOnly ? 'Validazione retrospettiva' : 'Fuori campione') + ' · ' + result.windows.length + ' finestre'),
       element('p', 'Regole fisse e capitale azzerato al valore iniziale a ogni finestra. ' +
         (test.descriptiveOnly ? 'Confronto retrospettivo descrittivo. Nessuna inferenza statistica su questi risultati.' :
           'Bootstrap circolare di ' + test.blockDays + ' giorni, confronto con Baseline, correzione di Holm.')));
@@ -932,7 +942,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const capitalComparison = !lab && mode === 'backtest' && advanced && $('sim-capital-compare').checked;
     const originalRisk = lab === ORIGINAL_RISK_LAB;
     const global = lab === GLOBAL_AUDIT_LAB;
-    const variants = global ? globalAuditVariants : originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
+    const optimization = lab === OPTIMIZATION_LAB;
+    const variants = global ? globalAuditVariants : optimization ? optimizationVariants : originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
     let costs, risk, capital, research, filters, validation, opening, fusion, fxHistory, fxCacheKey;
     if (advanced && (source === 'ctrader' || selectedPreset) && !inputs.allowBrokerEstimates.checked) {
@@ -942,7 +953,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       return;
     }
     try {
-      if ((global || originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
+      if ((global || optimization || originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
       if (capitalModel === 'standard') costs = standardCosts();
       risk = riskSettings(Object.fromEntries(['atrMargin', 'minimumRR', 'trailingATR'].map(key => [key, Number(inputs[key].value)])));
@@ -1039,7 +1050,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       filters = baselineFilters({ minStopATR: Number(inputs.minStopATR.value), maxStopATR: Number(inputs.maxStopATR.value),
         maxSpreadStop: Number(inputs.maxSpreadPercent.value) / 100, latencyMinutes: Number(inputs.latencyMinutes.value) });
       if (mode === 'backtest' && inputs.validation.value) {
-        if (capitalComparison || lab && !global && !originalRisk && !auditLabs.includes(lab) && !momentumLabs.includes(lab)) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
+        if (capitalComparison || lab && !global && !optimization && !originalRisk && !auditLabs.includes(lab) && !momentumLabs.includes(lab)) throw new Error('Per la validazione fuori campione usa una configurazione fissata e un confronto separato');
         validation = { evaluationStart: Date.parse(inputs.evaluationStart.value + 'T00:00Z'),
           testDays: Number(inputs.testDays.value), excludeEntireReviewedSample: originalRisk, excludeFusionSample: auditLabs.includes(lab) || momentumLabs.includes(lab), outOfSampleOnly: inputs.validation.value === 'holdout' };
         validationWindows({ start: from, end, ...validation });
@@ -1053,6 +1064,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       return;
     }
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
+      coverageMode: mode === 'backtest' && !validation ? inputs.coverageMode.value : 'integral',
       historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion, momentumPartials: advanced && inputs.momentumPartials.checked };
     timing.configuration = performance.now() - timing.startup - (timing.connection ?? 0) - (timing.kickoff ?? 0);
     void run({ instrument, options, mode, source, account, timing, macroFile: inputs.simCalendar.files[0],

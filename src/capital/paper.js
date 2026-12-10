@@ -1,3 +1,4 @@
+import { MANAGEMENT, managementPlan } from '../simulation/management.js';
 import { isMomentum, momentumFillIssue, momentumProfitPlan } from '../momentum/variants.js';
 import { prepareProfit, profitBar } from '../institutional/profit.js';
 import { atr } from '../indicators.js';
@@ -45,8 +46,10 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
         }
         const { lots, margin, entryPrice, initialRisk } = result.trade;
         const strategy = position.setup?.strategyId;
-        const profit = prepareProfit(position, result.trade,
-          isMomentum(strategy) ? momentumProfitPlan(position.setup) : root.fusionOptions?.profit);
+        const preset = position.managementPreset;
+        const plan = Object.hasOwn(MANAGEMENT, preset) ? managementPlan(preset) :
+          preset ? undefined : isMomentum(strategy) ? momentumProfitPlan(position.setup) : root.fusionOptions?.profit;
+        const profit = prepareProfit(position, result.trade, plan);
         if (profit) position.profit = profit;
         position.capitalPlan = { lots, margin, entryPrice, initialRisk };
       } else position.capitalReason = result.reason;
@@ -57,7 +60,7 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
       if (!trade) return evaluateExit();
       const last = context?.();
       const pivot = position.direction > 0 ? last?.structure?.internal.low : last?.structure?.internal.high;
-      const swing = position.setup?.strategyId === 'momentum-pro' && pivot?.broken ? null : pivot?.price;
+      const swing = (position.setup?.strategyId === 'momentum-pro' || position.managementPreset === 'structure') && pivot?.broken ? null : pivot?.price;
       const bars = root.series[seriesKey(position.instrument, position.frame)]?.history.slice(-300) ?? [];
       const result = profitBar(position, trade, bar, observedAt, { delay: decisionDelay, confirmedATR: atr(bars).at(-1),
         swing: last?.lastBar?.end <= bar.end ? swing : null, abnormal: last?.lastBar?.end === bar.end && last.volatility.abnormal, reliable: healthy, exit: evaluateExit });

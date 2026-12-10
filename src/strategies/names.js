@@ -1,8 +1,12 @@
+import { ADAPTIVE_SELECTOR, MOMENTUM_FILTERS } from './optimization.js';
 import { MOMENTUM } from '../momentum/variants.js';
 
 const names = {
+  ...Object.fromEntries(Object.entries(MOMENTUM_FILTERS).map(([id, name]) => [id, [name]])),
+  [ADAPTIVE_SELECTOR]: ['Selettore di regime'],
   ...Object.fromEntries(Object.entries(MOMENTUM).map(([id, name]) => [id, [name]])),
   baseline: ['Core Momentum', 'Baseline V2'],
+  'baseline-no-range': ['Momentum No Range'],
   trend: ['Trend Flow', 'Trend Following'],
   pullback: ['Trend Recovery', 'Pullback'],
   breakout: ['Level Break', 'Breakout'],
@@ -23,6 +27,7 @@ export function strategyReason(reason) {
 }
 
 export function variantLabel(id, previous) {
+  if (id === 'baseline-no-range') return strategyLabel(id);
   if (id.startsWith('baseline-')) return previous.replace(/^Baseline\b/, strategyLabel('baseline'));
   return strategyLabel(id, previous);
 }

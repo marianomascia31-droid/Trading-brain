@@ -41,6 +41,8 @@ function openIntent(state, instrument, frame, bar, now, result, choice, strategy
   const position = {
     id, instrument: instrument.id, frame, direction: choice.direction, status: 'pending',
     strategyVersion: strategy.version, signalAt: now, reference: bar.c, atr: result.atr,
+    ...(strategy.id ? { strategyId: strategy.id } : {}),
+    ...(strategy.managementPreset ? { managementPreset: strategy.managementPreset } : {}),
     ...(setup ? { setup: structuredClone(setup), risk: { ...setup.risk } } : {})
   };
   state.positions[instrument.id] = position;
@@ -48,7 +50,7 @@ function openIntent(state, instrument, frame, bar, now, result, choice, strategy
     reference: bar.c, score: choice.score, contributions: choice.contributions,
     reason: setup?.reason ?? 'Soglia tecnica raggiunta',
     ...(setup ? { strategyName: setup.name, risk: { ...setup.risk }, decisionVersion: setup.decisionVersion } :
-      { threshold: state.config.threshold })
+      { threshold: state.config.threshold, ...(strategy.id ? { strategyName: strategy.id } : {}) })
   }));
 }
 
@@ -70,7 +72,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit, entryPlan, onHold
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -155,7 +157,10 @@ export function processBatch(state, {
             position.exitIntent = { ...opposite, reference: bar.c, observedAt, strategyVersion: strategy.version };
           }
         }
-        if (!exit) onPositionMark?.(position, bar, observedAt);
+        if (!exit) {
+          if (!blocked && !revisions) onHold?.(position, bar, observedAt);
+          onPositionMark?.(position, bar, observedAt);
+        }
       }
       continue;
     }
@@ -191,7 +196,9 @@ export function processBatch(state, {
     const choice = strongest(result);
     if (!(choice.score >= state.config.threshold)) { check?.('threshold'); continue; }
     if (entryFilter && !entryFilter(bar, result, choice)) { check?.('filter'); continue; }
-    openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy);
+    const plan = entryPlan?.(bar, result, choice);
+    if (entryPlan && !plan) { check?.('filter'); continue; }
+    openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy, plan);
     onSignal?.(state.signals.at(-1), state.positions[id], bar);
     check?.('entered');
   }

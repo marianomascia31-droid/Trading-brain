@@ -1,3 +1,4 @@
+import { MANAGEMENT, managementPlan } from '../simulation/management.js';
 import { momentumProfitPlan } from '../momentum/variants.js';
 import { partialLots } from '../institutional/profit.js';
 import { capitalStatus, sizeCapitalPosition, valueCapitalTrade } from '../capital/engine.js';
@@ -18,13 +19,16 @@ export function estimatePaperTrade(paper, position) {
 function projectTrade(trade, target, idea) {
   const quote = { quoteToEur: trade.spec.quoteToEur, spreadTicks: trade.spec.spreadTicks };
   const existing = idea.profit;
-  const plan = momentumProfitPlan(idea.setup ?? idea);
-  if (!plan) return valueCapitalTrade(trade, target, trade.entryAt, quote).net;
-  const prices = existing?.targets ?? idea.setup?.targets ?? idea.targets;
-  if (!prices?.length) return valueCapitalTrade(trade, target, trade.entryAt, quote).net;
+  const realized = (trade.partials ?? []).reduce((sum, fill) => sum + fill.net, 0);
+  const preset = idea.managementPreset;
+  const plan = existing?.plan ?? (Object.hasOwn(MANAGEMENT, preset) ? managementPlan(preset) : momentumProfitPlan(idea.setup ?? idea));
+  if (!plan?.partialsEnabled) return realized + valueCapitalTrade(trade, target, trade.entryAt, quote).net;
+  const prices = existing?.targets ?? idea.setup?.targets ?? idea.targets ??
+    plan.targets.map(fraction => trade.entryRaw + (target - trade.entryRaw) * fraction);
+  if (!prices?.length || prices.some(price => !Number.isFinite(price))) return realized + valueCapitalTrade(trade, target, trade.entryAt, quote).net;
   const initialLots = existing?.baseLots ?? trade.lots;
   let lots = trade.lots;
-  let net = (trade.partials ?? []).reduce((sum, fill) => sum + fill.net, 0);
+  let net = realized;
   for (let i = existing?.next ?? 0; i < prices.length - 1; i++) {
     const size = partialLots({ ...trade, lots }, initialLots * plan.fractions[i]);
     if (size > 0) net += valueCapitalTrade({ ...trade, lots: size }, prices[i], trade.entryAt, quote).net;
