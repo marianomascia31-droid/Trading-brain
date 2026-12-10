@@ -1,3 +1,4 @@
+import { androidShell, saveAndroidFile } from '../android-platform.js';
 import { acquireEuroHistory, euroRateAt, withHistoricalEuroRates } from '../capital/broker-inputs.js';
 import { isMomentum } from '../momentum/variants.js';
 import { brokerCalendarLabel } from '../broker/calendar.js';
@@ -61,6 +62,10 @@ const element = (tag, text) => {
 const dateValue = time => new Date(time).toISOString().slice(0, 10);
 
 function saveFile(name, blob) {
+  if(androidShell) {
+    void saveAndroidFile(name,blob).catch(error=>{document.getElementById('simulation-status').textContent=error.message;});
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -1067,7 +1072,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       coverageMode: mode === 'backtest' && !validation ? inputs.coverageMode.value : 'integral',
       historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion, momentumPartials: advanced && inputs.momentumPartials.checked };
     timing.configuration = performance.now() - timing.startup - (timing.connection ?? 0) - (timing.kickoff ?? 0);
-    void run({ instrument, options, mode, source, account, timing, macroFile: inputs.simCalendar.files[0],
+    const comparison = { model: inputs.compareModel.checked, intelligence: inputs.compareIntelligence.checked,
+      referenceFile: inputs.intermarketCsv.files[0], referenceSymbol: inputs.intermarketSymbol.value };
+    void run({ instrument, options, mode, source, account, timing, comparison, macroFile: inputs.simCalendar.files[0],
       file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked, fxHistory, fxCacheKey,
       rateMethod: source === 'ctrader' && advanced ? (inputs.fxMode.value === 'history' ? 'historical' : 'estimate') : null });
   };
@@ -1079,7 +1086,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   async function run(task) {
     stopTask({ clock: false });
     const current = generation;
-    const { instrument, options, source, account, macroFile, file, reuse, fxHistory, fxCacheKey, rateMethod } = task;
+    const { instrument, options, source, account, macroFile, file, reuse, fxHistory, fxCacheKey, rateMethod, comparison } = task;
     const timing = task.timing ?? { startup: performance.now(), brokerRequests: broker?.client.requestCount ?? 0 };
     startElapsed(timing.startup);
     const historyStart = performance.now();
@@ -1112,9 +1119,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     try {
       if (macroFile?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
-      if (inputs.compareModel.checked) {
+      if (comparison?.model) {
         const model=researchModel?.();
-        if (inputs.compareIntelligence.checked || options.validation || task.mode!=='backtest') throw Error('Avvia il confronto ML separatamente in modalità backtest');
+        if (options.validation || task.mode!=='backtest') throw Error('Avvia il confronto ML separatamente in modalità backtest');
         if(!model || options.start<=model.observedThrough)throw Error('Importa un modello e scegli un periodo interamente successivo ai dati osservati dal modello');
         options.variants=['baseline'];
         options.lab=null;
@@ -1122,10 +1129,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         options.scenarios=[{variant:'baseline',scenarioKey:'baseline',labLabel:'Original'},
           {variant:'baseline',scenarioKey:'baseline@ml',labLabel:'Original · filtro ML di ricerca',model}];
       }
-      if (inputs.compareIntelligence.checked) {
+      if (comparison?.intelligence) {
         if (options.validation || task.mode !== 'backtest') throw Error('Avvia il confronto Intelligence in modalità backtest senza un secondo confronto');
-        const referenceFile = inputs.intermarketCsv.files[0];
-        const symbol=inputs.intermarketSymbol.value;
+        const candidate=options.scenarios?.find(row=>row.model);
+        const referenceFile = comparison.referenceFile;
+        const symbol=comparison.referenceSymbol;
         if(!macroFile || !referenceFile || symbol===instrument.id)throw Error('Per il confronto servono il calendario point-in-time e un CSV guida di un altro strumento');
         if(referenceFile.size>15_000_000)throw Error('CSV guida troppo grande');
         const reference=importCsv(await referenceFile.text(),instrumentFor(symbol),options.frame);
@@ -1135,6 +1143,9 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         options.capitalComparison=false;
         options.scenarios=['technical','macro','intermarket','full'].map(mode=>({variant:'baseline',scenarioKey:'baseline@'+mode,
           labLabel:'Intelligence · '+mode,intelligence:{mode,references,requireData:true}}));
+        if(candidate)options.scenarios.push(candidate,{...candidate,scenarioKey:'baseline@full-ml',labLabel:'Intelligence + ML · ricerca',
+          intelligence:{mode:'full',references,requireData:true}});
+
       }
       const framesNeeded = simulationFrames(options);
       let dataset;

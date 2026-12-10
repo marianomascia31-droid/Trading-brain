@@ -35,3 +35,9 @@ test('regressione logistica apprende, salva i vincoli cronologici e non opera in
   assert.ok(researchPrediction(a,rows[1].x,a.observedThrough+1).score>50);
   assert.throws(()=>readResearchModel({...a,state:'production'}));
 });
+
+test('il modello rifiuta artefatti con parametri o finestre alterati',()=>{
+ const raw={version:'tb-logistic/1',state:'research-only',features:[...FEATURES],trainedThrough:0,observedThrough:1,
+   model:{mean:FEATURES.map(()=>0),scale:FEATURES.map(()=>0),weights:Array(FEATURES.length*2).fill(0),bias:0,prior:.5}};
+ assert.throws(()=>readResearchModel(raw),/modello/i);
+});

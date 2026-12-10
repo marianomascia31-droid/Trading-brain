@@ -1,6 +1,11 @@
 const BLS = 'https://www.bls.gov/schedule/news_release/bls.ics';
 const treasuryUrl = year => 'https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/' +
   year + '/all?type=daily_treasury_yield_curve&field_tdr_date_value=' + year + '&page&_format=csv';
+const SERIES=Object.freeze({
+  CUSR0000SA0:'CPI USA · indice destagionalizzato', CES0000000001:'Occupazione non agricola USA · migliaia',
+  LNS14000000:'Disoccupazione USA · percentuale', WPUFD4:'PPI final demand USA · indice'
+});
+const BLS_SERIES='https://api.bls.gov/publicAPI/v1/timeseries/data/';
 const hour = 3_600_000, day = 24 * hour;
 const eastern = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York', dateStyle: 'short', timeStyle: 'medium' });
 
@@ -57,8 +62,20 @@ export function parseTreasury(text, knownAt) {
   return [...rows.values()].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,20);
 }
 
-export function macroFeed(fetcher = fetch, clock = Date.now) {
-  let cached, inFlight;
+export function parseBlsSeries(text,id,knownAt) {
+  const result=JSON.parse(text);
+  const series=result.Results?.series?.find(row=>row.seriesID===id);
+  if(result.status!=='REQUEST_SUCCEEDED'||!Array.isArray(series?.data)||!Object.hasOwn(SERIES,id))throw Error('Serie BLS indisponibile');
+  const rows=series.data.filter(row=>/^M(0[1-9]|1[0-2])$/.test(row.period)&&/^20\d{2}$/.test(row.year)&&
+    typeof row.value==='string'&&row.value.trim()&&Number.isFinite(Number(row.value)))
+    .map(row=>({period:row.year+'-'+row.period.slice(1),value:Number(row.value)}))
+    .filter(row=>row.period<=new Date(knownAt).toISOString().slice(0,7))
+    .sort((a,b)=>b.period.localeCompare(a.period)).slice(0,2);
+  if(!rows.length)throw Error('Valori mensili BLS assenti');
+  return {id,name:SERIES[id],url:BLS_SERIES+id,knownAt,rows};
+}
+export function macroFeed(fetcher = fetch, clock = Date.now, {observations=true}={}) {
+  let cached, inFlight, monthly;
   return async () => {
     if (cached?.expiresAt > clock()) return cached;
     if (inFlight) return inFlight;
@@ -71,14 +88,23 @@ export function macroFeed(fetcher = fetch, clock = Date.now) {
     };
     inFlight = (async () => {
       const started = clock(), year = new Date(started).getUTCFullYear();
+      const monthlies = !observations || monthly?.until > started ? null : Promise.allSettled(
+        Object.keys(SERIES).map(id=>read(BLS_SERIES+id).then(body=>parseBlsSeries(body,id,clock())))
+      );
       const results = await Promise.allSettled([
         read(BLS).then(body=>parseReleaseSchedule(body,clock())),
         read(treasuryUrl(year)).then(body=>parseTreasury(body,clock()))
       ]);
+      if(monthlies) {
+        const rows=(await monthlies).flatMap(row=>row.status==='fulfilled'?[row.value]:[]);
+        monthly={status:rows.length===4?'ready':rows.length?'partial':'unavailable',rows,
+          until:clock()+(rows.length===4?6*hour:10*60_000)};
+      }
       const fetchedAt = clock(), expiresAt = fetchedAt + (results.every(r=>r.status==='fulfilled') ? 10 : 1) * 60_000;
       const source = (result,url,key) => result.status==='fulfilled' ? {status:'ready',url,[key]:result.value} :
         {status:'unavailable',url,[key]:[]};
-      cached = {fetchedAt,expiresAt,calendar:source(results[0],BLS,'events'),treasury:source(results[1],treasuryUrl(year),'rows')};
+      cached = {fetchedAt,expiresAt,calendar:source(results[0],BLS,'events'),treasury:source(results[1],treasuryUrl(year),'rows'),
+        indicators:monthly??{status:'unavailable',rows:[]}};
       return cached;
     })().finally(()=>{inFlight=null;});
     return inFlight;

@@ -1,0 +1,4 @@
+/artifacts/
+/android/local.properties
+*.jks
+*.keystore

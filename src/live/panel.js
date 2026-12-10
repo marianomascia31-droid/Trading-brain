@@ -101,7 +101,8 @@ export function createLivePanels(documentRoot, handlers) {
   };
   $('alert-permission').onclick = async () => {
     try {
-      const status = globalThis.Notification ? await Notification.requestPermission() : 'unavailable';
+      const status = handlers.requestPermission ? await handlers.requestPermission() :
+        globalThis.Notification ? await Notification.requestPermission() : 'unavailable';
       $('alert-feedback').textContent = { granted: 'Permesso disponibile. Attiva e salva le notifiche locali.',
         denied: 'Permesso negato dal browser', default: 'Richiesta chiusa', unavailable: 'API notifiche non disponibile' }[status];
     } catch { $('alert-feedback').textContent = 'Permesso notifiche non disponibile in questo browser'; }

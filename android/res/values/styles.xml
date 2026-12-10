@@ -1,0 +1,9 @@
+<resources>
+    <style name="TradingBrainBase" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101827</item>
+        <item name="android:colorAccent">#62DDB5</item>
+        <item name="android:statusBarColor">#101827</item>
+        <item name="android:navigationBarColor">#101827</item>
+    </style>
+    <style name="TradingBrainTheme" parent="TradingBrainBase" />
+</resources>

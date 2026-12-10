@@ -226,6 +226,13 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
     simulator.brokerUpdated();
     if (marketSource !== 'ctrader' || loadingSource) return;
     scheduleBrokerResume();
+    if (status.connected !== previous.connected && (previous.selected || status.selected)) {
+      const at=Date.now();
+      void change(current=>{
+        recordAlert(current,{id:'gateway|'+Boolean(status.connected)+'|'+at,
+          types:[status.connected?'connection':'feed'],at,reason:status.connected?'cTrader demo riconnesso':'cTrader demo disconnesso'});
+      });
+    }
     if (status.selected !== brokerAccount && status.selected && status.connected) {
       void activateMarket('ctrader').catch(error => { sourceError = error.message; render(); });
     } else if (sourceReady() && brokerCalendarChanged(status, previous)) {
@@ -289,6 +296,7 @@ function clearExperimentalSetups(root) {
 
 const localAlerts = platform.alerts;
 const livePanels = createLivePanels(document, {
+  requestPermission: platform.alerts.requestPermission,
   saveScanner: async options => {
     await change(current => { current.scanner = options; });
     void refresh();
@@ -423,6 +431,11 @@ function renderMacro() {
   }
   const yields=recent?.treasury?.rows[0];
   if(yields)items.push(node('p','U.S. Treasury · '+yields.date+' · 2Y '+yields.y2+'% · 10Y '+yields.y10+'%'));
+  for(const item of recent?.indicators?.rows??[]) {
+    const [currently,previous]=item.rows;
+    items.push(node('p',item.name+' · '+currently.period+' '+currently.value+
+      (previous?' · '+previous.period+' '+previous.value:'')+' · acquisizione '+italy.format(item.knownAt)));
+  }
   if(context.intermarket) {
     items.push(node('p','Intermarket · '+context.intermarket.risk));
     for(const row of context.intermarket.markets) items.push(node('p',row.symbol+' · '+(row.ready ?
@@ -457,7 +470,7 @@ $('paper-halt').onclick=()=>void change(root=>{
   if(paperHalted(root))updateExecution(root,{mode:modeOf(root),halted:false},at);
   else paperEmergency(root,'stop',at);
   clearExperimentalSetups(root);
-  if(paperHalted(root))recordAlert(root,{id:'paper-halt|'+at,at,types:['loss'],reason:'Kill Switch paper attivato'});
+  if(paperHalted(root))recordAlert(root,{id:'paper-halt|'+at,at,types:['halt'],reason:'Kill Switch paper attivato'});
 });
 $('paper-cancel').onclick=()=>void change(root=>{paperEmergency(root,'cancel',Date.now());clearExperimentalSetups(root);});
 $('paper-close').onclick=()=>void change(root=>{paperEmergency(root,'close',Date.now());clearExperimentalSetups(root);});
@@ -989,7 +1002,13 @@ async function refreshSeries(instrument, interval, priority, process) {
             position.cancelReason = 'Capitale avanzato disattivato prima dell’ingresso';
             return false;
           }
-          return paper.onFill?.(position, bar, at);
+          const accepted=paper.onFill?.(position, bar, at);
+          if(accepted!==false && position.capitalStatus!=='denied') recordAlert(current,{
+            id:position.id+'|entry',types:['entry'],at,instrument:position.instrument,frame:position.frame,
+            strategy:position.setup?.name??position.strategyId,reference:position.entry.price,stop:position.stop,target:position.target,
+            risk:position.capitalPlan?.initialRisk,reason:'Posizione paper aperta'
+          });
+          return accepted;
         },
         onSignal: (signal, position, bar) => {
           const regime = position.setup?.classifiedRegime ?? technicalAt(bar)?.regime;

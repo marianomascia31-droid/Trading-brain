@@ -1,3 +1,4 @@
+import { androidShell, nativeAlerts } from './android-platform.js';
 import { openHistoryCache } from './simulation/history-cache.js';
 import { localAlertAdapter } from './live/alerts.js';
 import { openStore } from './storage.js';
@@ -32,7 +33,7 @@ export function createBrowserPlatform(scope, browser = globalThis) {
     },
     online: () => browser.navigator.onLine,
     visible: () => !browser.document.hidden,
-    alerts: localAlertAdapter(browser),
+    alerts: androidShell ? nativeAlerts : localAlertAdapter(browser),
     lifecycle({ pause, resume, offline }) {
       const shown = event => { if (event.persisted) resume(); };
       const visibility = () => { if (browser.document.hidden) pause(); else resume(); };
@@ -48,6 +49,7 @@ export function createBrowserPlatform(scope, browser = globalThis) {
       };
     },
     async registerUpdates(onWaiting) {
+      if (androidShell) return null;
       const worker = browser.navigator.serviceWorker;
       if (!browser.isSecureContext || !worker) return null;
       const registration = await worker.register('./sw.js', { scope: './', updateViaCache: 'none' });

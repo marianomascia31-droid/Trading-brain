@@ -133,3 +133,33 @@ export function createDemoOms({journal,transport,verifiedAccount,enabled=false,c
     async halt() { const session=await account();await journal.exclusive(session.id,()=>journal.halt(session.id)); }
   };
 }
+
+// Pure protocol compilation. A separate authorized demo channel would still
+// have to confirm fills and broker-side protection before exposing execution.
+export function demoOpenApiRequest(command,snapshot) {
+  const id=command.account;
+  if(!Number.isSafeInteger(id)||snapshot?.accountId!==id||snapshot.isLive!==false)throw Error('Messaggio riservato al conto demo');
+  const account={ctidTraderAccountId:id};
+  if(command.action==='cancel')return {message:'ProtoOACancelOrderReq',payload:{...account,orderId:command.orderId}};
+  if(command.action==='amend')return {message:'ProtoOAAmendPositionSLTPReq',payload:{...account,positionId:command.positionId,
+    stopLoss:command.stop,takeProfit:command.target}};
+  if(['close','partial-close'].includes(command.action)){
+    const position=snapshot.positions.find(item=>item.id===command.positionId);
+    const volume=command.action==='close'?position?.volume:command.volume;
+    if(!Number.isSafeInteger(volume)||volume<=0)throw Error('Volume Open API in centesimi di unità richiesto');
+    return {message:'ProtoOAClosePositionReq',payload:{...account,positionId:command.positionId,volume}};
+  }
+  if(command.action!=='open')throw Error('Messaggio demo non consentito');
+  const spec=snapshot.specs?.[command.symbol], quote=snapshot.quotes?.[command.symbol];
+  const base=command.side==='BUY'?quote?.ask:quote?.bid,direction=command.side==='BUY'?1:-1;
+  const relativeStopLoss=Math.ceil(direction*(base-command.stop)*100000-1e-8);
+  const relativeTakeProfit=Math.floor(direction*(command.target-base)*100000+1e-8);
+  if(!Number.isSafeInteger(spec?.symbolId)||!Number.isSafeInteger(spec?.slippageInPoints)||spec.slippageInPoints<=0||
+    !Number.isSafeInteger(command.volume)||command.volume<=0||!Number.isSafeInteger(relativeStopLoss)||relativeStopLoss<=0||
+    !Number.isSafeInteger(relativeTakeProfit)||relativeTakeProfit<=0||spec.limitedRisk!==false) {
+    throw Error('Specifica ordine, slippage o protezioni demo non confermati');
+  }
+  return {message:'ProtoOANewOrderReq',payload:{...account,symbolId:spec.symbolId,orderType:'MARKET_RANGE',
+    tradeSide:command.side,volume:command.volume,clientOrderId:fingerprint(command).slice(0,50),baseSlippagePrice:base,
+    slippageInPoints:spec.slippageInPoints,relativeStopLoss,relativeTakeProfit}};
+}

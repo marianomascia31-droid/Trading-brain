@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemoOms,demoAuthorization } from '../broker/demo-oms.js';
+import { createDemoOms,demoAuthorization,demoOpenApiRequest } from '../broker/demo-oms.js';
 import { paperEmergency } from '../src/live/execution-control.js';
 import { initialState,processBatch } from '../src/engine.js';
 import { GRACE } from '../src/market.js';
@@ -84,4 +84,16 @@ test('motore Solo segnali pubblica BUY senza creare una posizione paper',()=>{
     observedAt:bars[i].end+GRACE,strategy,signalOnly:true});
   assert.equal(state.signals.at(-1)?.type,'BUY');
   assert.equal(state.positions.gold,undefined);
+});
+
+test('compilatore Open API demo conserva i centesimi di unità e SL/TP relativi',()=>{
+  const snapshot={accountId:7,isLive:false,quotes:{'XAU/USD':{ask:100,bid:99.95}},specs:{'XAU/USD':{symbolId:12,slippageInPoints:8,limitedRisk:false}}};
+  const command={...trade,account:7,volume:100};
+  const {message,payload}=demoOpenApiRequest(command,snapshot);
+  assert.equal(message,'ProtoOANewOrderReq');
+  assert.equal(payload.volume,100);
+  assert.equal(payload.relativeStopLoss,100000);
+  assert.equal(payload.relativeTakeProfit,300000);
+  assert.equal(payload.clientOrderId.length,50);
+  assert.throws(()=>demoOpenApiRequest(command,{...snapshot,isLive:true}),/demo/);
 });

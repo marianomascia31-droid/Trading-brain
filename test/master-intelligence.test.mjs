@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseReleaseSchedule, parseTreasury, macroFeed } from '../broker/macro.js';
+import { parseReleaseSchedule, parseTreasury, parseBlsSeries, macroFeed } from '../broker/macro.js';
 import { intelligenceAssessment, intermarketContext } from '../src/research/intelligence.js';
 const at=Date.parse('2026-03-08T10:00Z');
 const ics=value=>'BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nDTSTART;TZID=US-Eastern:'+value+
@@ -21,7 +21,7 @@ test('provider cache richieste concorrenti e segnala degradazione indipendente',
   const read=macroFeed(async url=>{
     calls++;
     return url.includes('bls')?new Response(ics('20260309T083000')):new Response('unavailable',{status:503});
-  },()=>at);
+  },()=>at,{observations:false});
   const [a,b]=await Promise.all([read(),read()]);
   assert.equal(a,b);
   assert.equal(calls,2);
@@ -46,4 +46,14 @@ test('rendimenti confrontati sullo stesso intervallo, controllando conferma e fr
   assert.equal(intermarketContext(bars,{a:bars},observed).markets[0].series[2].correlation,1);
   assert.equal(intermarketContext(bars,{a:bars.slice(0,-1)},observed).status,'unavailable');
   assert.equal(intermarketContext(bars,{a:bars},observed+31*60000).status,'unavailable');
+});
+
+test('BLS via API separa periodo mensile e istante osservato, esclude annuali e futuri',()=>{
+ const id='CUSR0000SA0';
+ const text=JSON.stringify({status:'REQUEST_SUCCEEDED',Results:{series:[{seriesID:id,data:[
+   {year:'2026',period:'M04',value:'10'},{year:'2026',period:'M03',value:'11'},
+   {year:'2026',period:'M02',value:'12'},{year:'2025',period:'M13',value:'20'}
+ ]}]}});
+ assert.deepEqual(parseBlsSeries(text,id,at).rows,[{period:'2026-03',value:11},{period:'2026-02',value:12}]);
+ assert.equal(parseBlsSeries(text,id,at).knownAt,at);
 });

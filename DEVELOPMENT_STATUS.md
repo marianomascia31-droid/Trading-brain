@@ -1,14 +1,12 @@
-# Trading Brain · percorso verso V4.0
+# Trading Brain · stato persistente
 
-## Base
+Il ramo locale `feature/v4-development` parte dalla V3.14 `2baf9b0`. Render serve ancora la V3.14. GitHub Pages è fuori dal rilascio del candidato.
 
-Il ramo locale `feature/v4-development` parte da `2baf9b0`. Il ramo remoto seguito da Render serve la V3.14 e `/healthz` risponde HTTP 200. La suite della base ha 276 test. Il deploy precedente V3.13.6 e il commit locale di rollback sono conservati. Lo sviluppo avviene su un ramo separato.
-
-## Checkpoint
-
-| Versione | Stato | Evidenze | Prossimo passaggio |
+| Versione | Commit o tag locale | Prove registrate | Limiti e ripresa |
 |---|---|---|---|
-| V3.15 | Checkpoint locale `v3.15-development` | 5 test mirati, 9 eventi BLS e 20 righe Treasury da fonti reali | Pipeline cronologica ML |
-| V3.16 | Checkpoint locale `v3.16-development` | 3 test mirati, 656 osservazioni reali descrittive, Brier peggiore del riferimento | Motore paper e predisposizione OMS demo |
-| V3.17 | Checkpoint locale `v3.17-development` | 6 test su sicurezza, idempotenza, conto demo e Kill Switch paper | Shell Android e build |
-| V4.0 | Da avviare | Java 21 disponibile, verifica SDK Android 35 in corso | Build nativa ibrida, notifiche e regressione completa |
+| V3.15 | `96d1245` · `v3.15-development` | Fonti reali BLS e Treasury, fixture DST, latenza e rendimenti sincroni | Guida e calendario vintage comuni per confronti reali |
+| V3.16 | `44015f0` · `v3.16-development` | 656 osservazioni reali già note nei fold, confronto su 2.218 M5 Pepperstone | Brier peggiore del riferimento. Inferenza operativa disattivata |
+| V3.17 | `0b04ac0` · `v3.17-development` | Fixture OMS, account demo, riconciliazione e Kill Switch paper | Trasporto broker demo e suo OAuth restano interdetti |
+| V4.0 | `v4.0-release-candidate` | 296 test Node 22, PWA upgrade, worker e ZIP in Chromium, APK debug compilato e verificato | Verifica fisica Android 15 e firma release prima della pubblicazione |
+
+Il candidato è pronto per la revisione e le prove fisiche. Il pacchetto Android debug e il checksum sono nel workspace sotto `artifacts/`. La compilazione si riproduce con `android/build.sh`, JDK 21, piattaforma Android 35, Build Tools 35.0.0 e una chiave debug privata. Il profilo WebView non importa automaticamente i cookie Chrome. Render va mantenuto sulla V3.14 fino ad approvazione finale.
