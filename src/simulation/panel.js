@@ -107,19 +107,25 @@ function drawEquity(canvas, points) {
   ctx.stroke();
 }
 function comparisonTable(results) {
-  const table = element('table', ''), head = element('tr', '');
-  for (const title of ['Strategia', 'Segnali · ingressi · chiusi', 'Netto / DD', 'Expectancy / PF', 'Copertura']) head.append(element('th', title));
-  table.append(head);
+  const table = element('table', ''), head = table.createTHead().insertRow(), body = table.createTBody();
+  const labels = ['Strategia', 'Segnali · ingressi · chiusi', 'Netto / DD', 'Expectancy / PF', 'Copertura'];
+  for (const title of labels) {
+    const cell = element('th', title);
+    cell.scope = 'col';
+    head.append(cell);
+  }
   for (const report of results) {
     const s = report.stats;
     const availability = report.analysisOnly ? STUDY_GATE : report.unavailable ? 'Dati insufficienti' : report.gapLocked || report.coverageComplete === false ? 'Campione parziale' : !report.decisionChecks ? 'Nessuna valutazione con dati sufficienti' : s.insufficient ? 'Campione < 30' : 'Da validare';
     const row = element('tr', '');
     const metrics = report.analysisOnly || report.unavailable ? ['—', '—', '—'] : [[report.executions.signals, report.executions.entries, s.count].join(' · '),
       number(s.profit) + ' / ' + number(s.maxDrawdownPercent) + '%', number(s.expectancy) + ' / ' + number(s.profitFactor)];
-    for (const value of [resultLabel(report), ...metrics, availability]) {
-      row.append(element('td', value));
-    }
-    table.append(row);
+    [resultLabel(report), ...metrics, availability].forEach((value, index) => {
+      const cell = element('td', value);
+      cell.dataset.caption = labels[index];
+      row.append(cell);
+    });
+    body.append(row);
   }
   return table;
 }

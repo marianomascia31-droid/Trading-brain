@@ -10,3 +10,7 @@ Il ramo locale `feature/v4-development` parte dalla V3.14 `2baf9b0`. Render serv
 | V4.0 | `v4.0-release-candidate` | 296 test Node 22, PWA upgrade, worker e ZIP in Chromium, APK debug compilato e verificato | Verifica fisica Android 15 e firma release prima della pubblicazione |
 
 Il candidato è pronto per la revisione e le prove fisiche. Il pacchetto Android debug e il checksum sono nel workspace sotto `artifacts/`. La compilazione si riproduce con `android/build.sh`, JDK 21, piattaforma Android 35, Build Tools 35.0.0 e una chiave debug privata. Il profilo WebView non importa automaticamente i cookie Chrome. Render va mantenuto sulla V3.14 fino ad approvazione finale.
+
+## Candidato mobile 4.0.1
+
+Dal commit `c5fb959`, il ramo `feature/v4-development` include Dashboard, barra inferiore, sottomenu, grafico a pieno schermo e Strategy Lab compatto. La build debug usa versionCode 40001 e la stessa firma della 4.0.0. La prossima verifica è l’aggiornamento sul telefono Android 15 con la sessione cTrader esistente. [Rapporto UI e prove](docs/v4-mobile-ui.md)

@@ -1,5 +1,6 @@
-const BUILD_VERSION = '4.0.0';
+const BUILD_VERSION = '4.0.1';
 const ASSETS = [
+  './src/mobile-shell.js',
   './src/android-platform.js',
   './src/research/intelligence.js',
   './src/research/ml.js',

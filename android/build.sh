@@ -10,7 +10,8 @@ trap 'rm -rf "$build"' EXIT
     echo 'Android SDK Platform 35 e Build Tools 35.0.0 richiesti.' >&2
     exit 2
 }
-output=${1:-"$repo/artifacts/trading-brain-4.0.0-debug.apk"}
+version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$repo/android/AndroidManifest.xml")
+output=${1:-"$repo/artifacts/trading-brain-$version-debug.apk"}
 mkdir -p "$(dirname -- "$output")" "$build/classes" "$build/dex" "$build/java" "$build/assets/web"
 cp -R "$repo/src" "$repo/icons" "$build/assets/web/"
 cp "$repo/index.html" "$repo/manifest.webmanifest" "$repo/pwa-assets.js" "$build/assets/web/"

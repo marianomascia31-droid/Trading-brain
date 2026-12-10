@@ -6,14 +6,14 @@ test('manifest Android dispone di identificativo separato, target 35 e permessi 
   const text=await readFile(new URL('../android/AndroidManifest.xml',import.meta.url),'utf8');
   assert.match(text,/package="it.tradingbrain.app"/);
   assert.match(text,/android:targetSdkVersion="35"/);
-  assert.match(text,/android:versionName="4.0.0"/);
+  assert.match(text,/android:versionName="4.0.1"/);
   assert.match(text,/android:usesCleartextTraffic="false"/);
   assert.match(text,/POST_NOTIFICATIONS/);
   assert.doesNotMatch(text,/READ_EXTERNAL_STORAGE|SCHEDULE_EXACT_ALARM|FOREGROUND_SERVICE|AccessibilityService/);
 });
 test('bridge Android conferma chunk, gestisce permission e instrada una notifica',async()=>{
   const nav=Object.getOwnPropertyDescriptor(globalThis,'navigator');
-  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{userAgent:'Test TradingBrainAndroid/4.0.0'}});
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{userAgent:'Test TradingBrainAndroid/4.0.1'}});
   const old=globalThis.addEventListener;
   let listen;
   globalThis.addEventListener=(_type,fn)=>{listen=fn;};

@@ -6,9 +6,9 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.twelvedata.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="theme-color" content="#121820">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V4.0.0</title>
+<title>Trading Brain V4.0.1</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -173,128 +173,215 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #macro-center input[type="number"]{max-width:5rem}
 #research-center input[type="file"]{max-width:100%}
 #macro-status,#research-status{overflow-wrap:anywhere}
+/* Trading Brain mobile design tokens */
+:root{--surface-edge:16px;--radius-card:16px;--radius-action:11px;--touch:44px;--control:#b6c8ff;--control-ink:#17274d;--focus:#94afff}
+:root:not([data-theme="light"]){color-scheme:dark;--bg:#0e131d;--sf:#141c29;--tx:#eef2fa;--mu:#a9b5c8;--bd:#293547;--gr:#1b2636;--up:#54d5a1;--dn:#f28a94;--cl:#9cb7ff;--ac:#b6c8ff;--ac2:#17274d}
+:root[data-theme="light"]{color-scheme:light;--bg:#f4f6fb;--sf:#fff;--tx:#172136;--mu:#515f76;--bd:#d9e0ed;--gr:#e8eef9;--up:#087347;--dn:#af2439;--cl:#345cb4;--ac:#2c4fa5;--ac2:#fff;--control:#e7eeff;--control-ink:#203b80;--focus:#345cb4}
+@media (prefers-color-scheme:light){:root[data-theme="system"]{color-scheme:light;--bg:#f4f6fb;--sf:#fff;--tx:#172136;--mu:#515f76;--bd:#d9e0ed;--gr:#e8eef9;--up:#087347;--dn:#af2439;--cl:#345cb4;--ac:#2c4fa5;--ac2:#fff;--control:#e7eeff;--control-ink:#203b80;--focus:#345cb4}}
+*,*::before,*::after{box-sizing:border-box}
+html{padding:0}
+body{height:100dvh;min-height:0;font:1rem/1.45 'Instrument Sans',system-ui,sans-serif}
+button,summary,input,select{touch-action:manipulation}
+button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+button:disabled,select:disabled{opacity:.55;cursor:default}
+button svg,.brand-mark svg,.menu-row>svg{width:1.28rem;height:1.28rem;flex:none}
+button{min-width:0;min-height:var(--touch)}
+fieldset,select,form,details,section,output{min-inline-size:0}
+input:not([type=checkbox],[type=radio]),select{max-width:100%;min-height:var(--touch);font:inherit;border:1px solid var(--bd);border-radius:8px;padding:4px 8px;color:var(--tx);background:var(--gr)}
+input:is([type=checkbox],[type=radio]){accent-color:var(--cl)}
+label{overflow-wrap:anywhere}
+#app-header{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:54px;padding:env(safe-area-inset-top,0px) max(var(--surface-edge),env(safe-area-inset-right)) 0 max(var(--surface-edge),env(safe-area-inset-left));border-bottom:1px solid var(--bd);background:var(--bg);z-index:2}
+#app-back{inline-size:44px;flex:none;font-size:1.4rem}
+#app-brand{display:flex;align-items:center;gap:7px;min-width:0;margin-inline-end:auto;font-weight:680;letter-spacing:-.02em;overflow-wrap:anywhere}
+.brand-mark{display:grid;place-items:center;flex:none;inline-size:30px;block-size:30px;border-radius:9px;background:var(--control);color:var(--control-ink)}
+#app-connection{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 6px;font-size:.81rem;max-width:47%;color:var(--mu);overflow-wrap:anywhere}
+#app-connection i{display:block;width:8px;height:8px;flex:none;border-radius:50%;background:var(--mu)}
+#app-connection[data-connected="true"] i{background:var(--up)}
+#app-page{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+#app-page > :is(section,#live-workspace){width:100%;max-width:950px;margin-inline:auto}
+.app-screen,.live-view,#simulation{flex:1;min-height:0;overflow:auto;overscroll-behavior-y:contain;padding:14px max(var(--surface-edge),env(safe-area-inset-right)) 24px max(var(--surface-edge),env(safe-area-inset-left));background:var(--bg)}
+.app-screen h1,.page-heading h1,#view-capital h1{font-size:clamp(1.42rem,5vw,1.9rem);line-height:1.13;letter-spacing:-.035em;margin:0;font-weight:720;overflow-wrap:anywhere}
+.app-screen h2,.live-view h2{font-size:1rem;margin:0 0 8px}
+.page-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px 12px;margin:2px 0 14px}
+.context-chip{font-size:.77rem;color:var(--mu);border:1px solid var(--bd);border-radius:20px;padding:3px 9px}
+#app-mode{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;width:100%;padding:4px max(5px,env(safe-area-inset-right)) max(4px,env(safe-area-inset-bottom)) max(5px,env(safe-area-inset-left));background:var(--sf);border-top:1px solid var(--bd);flex:none;z-index:3}
+#app-mode button{display:grid;align-content:center;justify-items:center;gap:4px;padding:5px 2px;color:var(--mu);min-height:55px;font-size:.73rem;line-height:1.15;border-radius:10px;overflow-wrap:anywhere}
+#app-mode button svg{width:21px;height:21px}
+#app-mode button.on{background:var(--gr);color:var(--cl);font-weight:680}
+.equity-card,.connection-card,.detail-card,.home-list,#sim-quick-overview,#sim-quick-consent{background:var(--sf);border:1px solid var(--bd);border-radius:var(--radius-card);padding:14px;margin-bottom:12px}
+.field-label{display:block;font-size:.78rem;color:var(--mu)}
+.equity-card>strong{display:block;font-size:2rem;font-weight:680;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.equity-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:10px 0 0;padding-top:10px;border-top:1px solid var(--bd)}
+.equity-metrics b{display:block;margin-top:3px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.equity-card p,.connection-card p,.detail-card p,.home-list p{color:var(--mu);font-size:.85rem;margin:8px 0 0;overflow-wrap:anywhere}
+.connection-card{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.connection-card h2{margin-bottom:0}
+.connection-card button,.home-list button,.inline-actions button,.mobile-detail>button,.detail-card button{background:var(--gr);border:1px solid var(--bd);border-radius:var(--radius-action);padding:5px 12px;font-size:.88rem}
+.dashboard-section{margin-top:16px}
+.quick-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.quick-grid button{display:grid;justify-items:start;gap:6px;text-align:left;background:var(--sf);border:1px solid var(--bd);border-radius:12px;min-height:67px;padding:8px;color:var(--tx);font-size:.81rem;overflow-wrap:anywhere}
+.quick-grid svg{color:var(--cl)}
+.home-list button{margin-top:9px}
+.inline-actions{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.menu-list,.catalog-list{display:grid;gap:8px}
+.menu-row{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;width:100%;text-align:left;background:var(--sf);border:1px solid var(--bd);border-radius:var(--radius-card);padding:10px;min-height:66px;overflow-wrap:anywhere}
+.menu-row strong,.menu-row small{display:block}
+.menu-row small{font-size:.8rem;color:var(--mu)}
+.menu-row small:empty{display:none}
+.menu-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:var(--gr);color:var(--cl)}
+.menu-row>svg{width:16px;color:var(--mu)}
+.catalog-list{margin:12px 0}
+.catalog-list button{text-align:start;background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:6px 12px}
+.catalog-list button[aria-pressed=true]{border-color:var(--focus);color:var(--cl)}
+#live-workspace{gap:0;overscroll-behavior-y:contain;overflow:auto}
+#live-workspace header{display:grid;grid-template-columns:44px minmax(0,1fr) max-content;padding:6px 12px;gap:8px}
+#menu{width:44px;flex:none}
+#live-workspace header>div{min-width:0}
+#name,#sub{white-space:normal;overflow-wrap:anywhere}
+#chart-signal{font-size:.72rem;color:var(--mu);font-weight:620;overflow-wrap:anywhere}
+#chart-signal.up{color:var(--up)}#chart-signal.dn{color:var(--dn)}
+body.chart-expanded #chart-signal{display:none}
+#last,#chg{white-space:nowrap}
+#dd{top:100%;left:10px;min-width:min(220px,calc(100% - 20px));max-width:calc(100% - 20px);max-height:55dvh;overflow:auto}
+#dd button{gap:6px;flex-wrap:wrap}
+#tfs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(52px,100%),1fr));padding:4px 8px;gap:4px;overflow:visible}
+#tfs button{padding:2px 0;font-size:.84rem;white-space:normal}
+#feed{overflow-wrap:anywhere;padding:4px 10px}
+#chart-feed{min-height:44px;color:var(--mu);text-align:left;padding:3px 10px;font-size:.81rem;overflow-wrap:anywhere}
+#workspace-surface{flex:1 1 0;min-height:max(190px,32dvh);order:3}
+#live-workspace header{order:0}
+#tfs{order:1}
+#chart-statusbar,#broker-chart-quote{order:2}
+#chart-statusbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px;padding:3px 8px;background:var(--sf);border-block:1px solid var(--bd)}
+#chart-statusbar button{display:flex;align-items:center;justify-content:center;gap:4px;padding:4px 6px;border-radius:8px;background:var(--gr);min-height:44px;font-size:.81rem;overflow-wrap:anywhere;line-height:1.13}
+#chart-statusbar svg{color:var(--cl)}
+#trade-ticket{order:4;flex:none}
+#badge{min-height:var(--touch);overflow-wrap:anywhere}
+#badge:not([aria-expanded=true]) span:nth-of-type(n+3){display:none}
+#ticket-reason{white-space:normal;overflow:visible;text-overflow:clip}
+#ticket-details{max-height:none;overflow:visible}
+.chart-toolbar{order:5;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:4px 8px;background:var(--sf);border-block:1px solid var(--bd)}
+.chart-toolbar button{display:grid;justify-items:center;align-content:center;gap:3px;font-size:.73rem;padding:4px 1px;line-height:1.12;overflow-wrap:anywhere}
+.chart-toolbar svg{color:var(--cl)}
+#broker-chart-quote{min-width:0;overflow-wrap:anywhere;font-size:.77rem;padding:1px 10px;color:var(--mu)}
+[data-chart-nav]{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px;padding:3px 6px;overflow:visible}
+[data-chart-nav] button{min-height:var(--touch);font-size:.77rem;padding:2px;white-space:normal;line-height:1.15;overflow-wrap:anywhere}
+[data-chart-nav] button:nth-child(-n+4){font-size:1.14rem}
+[data-chart-cursor]{overflow-wrap:anywhere}
+#wrap{min-height:135px}
+#cv{position:absolute;inset:0;max-inline-size:100%}
+#chart-empty{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;gap:6px;pointer-events:none;color:var(--mu);text-align:center;padding:12px}
+#chart-empty button{pointer-events:auto;background:var(--gr);border:1px solid var(--bd);border-radius:9px;padding:4px 10px}
+body.chart-expanded #app-mode,body.chart-expanded #app-header,body.chart-expanded #trade-ticket,body.chart-expanded #chart-statusbar,body.chart-expanded #broker-chart-quote{display:none}
+body.chart-expanded #live-workspace{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+body.chart-expanded .chart-toolbar button:not(#chart-full){display:none}
+body.chart-expanded .chart-toolbar{grid-template-columns:1fr}
+#panel-strip,#panel-strip:has(#price-study:not([hidden])){display:grid;grid-template-columns:minmax(0,1fr);gap:8px;background:none;border:0}
+#panel-strip > details > summary,#diagnostics-slot summary,#decision-slot summary,.detail-card summary{min-height:var(--touch);padding:8px;font-size:.95rem}
+#intelligence-body,#mtf-body,#diagnostics-content,#decision-diagnostics-content,#price-study-body{position:static;max-height:none;box-shadow:none;padding:6px 10px;overflow:visible}
+#market-context-title,#macro-status,#research-status{overflow-wrap:anywhere}
+#view-analysis details,#diagnostics-slot details,#decision-slot details,#view-notifications details,#view-capital details,#view-execution details{background:var(--sf);border:1px solid var(--bd);border-radius:12px;padding:5px 8px}
+#broker-panel{max-width:100%;overflow-wrap:anywhere}
+#broker-panel .sim-options{grid-template-columns:minmax(0,1fr)}
+#broker-panel label,#view-settings label{display:grid;gap:4px}
+#macro-center,#research-center,#execution-settings{margin:0;padding:10px}
+#tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;padding:0;background:none;border:0}
+#tools button{white-space:normal;overflow-wrap:anywhere}
+#tools :is([data-t="key"],[data-t="ledger"]){display:none}
+#decision-bar{display:grid;grid-template-columns:minmax(0,1fr);padding:0;background:none;border:0}
+dialog{max-width:calc(100% - 20px);max-height:calc(100dvh - 28px);overflow:auto;background:var(--sf);color:var(--tx);overscroll-behavior:contain}
+dialog::backdrop{background:#050a14b5}
+.mobile-sheet{width:min(100%,520px);max-width:100%;margin:auto auto 0;border:1px solid var(--bd);border-radius:17px 17px 0 0;padding:12px max(14px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+.sheet-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+.sheet-heading h2{margin:0;font-size:1.1rem}
+.sheet-heading button{flex:none;min-width:44px;font-size:1.4rem;border-radius:9px;background:var(--gr)}
+#simulation form,#simulation label{grid-template-columns:minmax(0,1fr)}
+input[type="file"]{width:100%;min-width:0}
+input::file-selector-button{color:inherit;background:var(--gr);border:1px solid var(--bd);padding:4px 8px;border-radius:6px;margin-inline-end:6px}
+#simulation #sim-presets button{min-height:63px;text-align:left;font-size:.90rem;padding:8px 9px;border-radius:12px;background:var(--sf)}
+#simulation #sim-presets #sim-quick-global{background:var(--control);color:var(--control-ink)}
+#simulation #sim-presets #sim-quick-global small{color:inherit}
+#sim-live-status{color:var(--mu);font-size:.84rem;margin:0 0 8px;overflow-wrap:anywhere}
+#sim-manual{padding:8px;border:1px solid var(--bd);border-radius:12px;background:var(--sf)}
+#sim-manual summary{min-height:var(--touch);padding:6px}
+#simulation-status:not(:empty){border-radius:9px;padding:7px;background:var(--gr)}
+#simulation pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#sim-comparison table{table-layout:fixed;overflow-wrap:anywhere}
+#sim-comparison td,#sim-comparison th{padding:4px}
+@media(max-width:550px){
+ #sim-comparison table,#sim-comparison tbody,#sim-comparison tr,#sim-comparison td{display:block;width:100%}
+ #sim-comparison thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);white-space:nowrap;overflow:hidden}
+ #sim-comparison tr{margin-bottom:10px;border:1px solid var(--bd);border-radius:10px;padding:6px 9px;background:var(--sf)}
+ #sim-comparison td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+ #sim-comparison td::before{content:attr(data-caption);color:var(--mu)}
+}
+@media(max-width:360px){:root{--surface-edge:11px}.quick-grid{gap:5px}.quick-grid button{padding:7px}}
+@media(min-width:650px){#app-mode{padding-inline:max(7px,calc((100vw - 750px) / 2))}.quick-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(orientation:landscape) and (max-height:530px){
+ #app-header{min-height:44px}
+ #app-mode button{min-height:44px;grid-auto-flow:column;gap:3px;justify-content:center;align-items:center}
+ #app-mode button svg{width:18px;height:18px}
+ body.chart-expanded #live-workspace header{padding-block:0}
+ body.chart-expanded #tfs{padding-block:0}
+ body.chart-expanded #workspace-surface{min-height:140px}
+ body.chart-expanded #wrap{min-height:85px}
+}
+
 </style>
 </head>
 <body>
-<nav class="bar" id="app-mode" aria-label="Modalità">
-  <button data-mode="scanner" aria-pressed="false">Scanner</button>
-  <button data-mode="live" class="on" aria-pressed="true">Grafico</button>
-  <button data-mode="signals" aria-pressed="false">Segnali</button>
-  <button data-mode="capital" aria-pressed="false">Capitale</button>
-  <button data-mode="replay" aria-pressed="false">Replay</button>
-  <button data-mode="backtest" aria-pressed="false">Strategy Lab</button>
-</nav>
-<div id="live-workspace">
+<div id="app-header">
+  <button type="button" id="app-back" aria-label="Torna indietro" hidden>←</button>
+  <div id="app-brand"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg></span>Trading Brain</div>
+  <button type="button" id="app-connection" data-route="connection"><i aria-hidden="true"></i><span>Connessione</span></button>
+</div>
+<main id="app-page">
+<section id="view-home" class="app-screen" aria-labelledby="home-title">
+  <div class="page-heading"><h1 id="home-title">Dashboard</h1><span class="context-chip">Conto paper</span></div>
+  <article class="equity-card">
+    <span class="field-label">Equity simulata</span><strong id="home-equity">—</strong>
+    <div class="equity-metrics"><div><span class="field-label">Capitale a inizio giornata</span><b id="home-capital">—</b></div><div><span class="field-label">P&amp;L realizzato oggi</span><b id="home-pnl">—</b></div></div>
+    <p id="home-account-info">Il capitale paper non è ancora configurato.</p>
+  </article>
+  <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p></div><button type="button" data-route="connection"><span>Apri</span></button></article>
+  <section class="dashboard-section" aria-labelledby="quick-title"><h2 id="quick-title">Accesso rapido</h2>
+  <div class="quick-grid"><button type="button" data-route="scanner"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Scanner</span></button><button type="button" data-route="chart"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg><span>Grafici</span></button><button type="button" data-route="research"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>AI Intelligence</span></button><button type="button" data-route="macro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v15H5z M8 3v4m8-4v4M5 10h14m-10 4h3m2 0h2"/></svg><span>Macro Center</span></button><button type="button" data-route="backtest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8"/></svg><span>Strategy Lab</span></button><button type="button" data-route="capital"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z M12 8v5m0 3h.01"/></svg><span>Gestione rischio</span></button></div></section>
+  <section class="dashboard-section home-list"><h2>Posizioni aperte</h2><div id="home-positions">Nessuna posizione aperta.</div></section>
+  <section class="dashboard-section home-list"><h2>Opportunità operative</h2><div id="home-setups">Nessun setup confermato disponibile.</div></section>
+  <section class="dashboard-section home-list"><h2>Eventi in arrivo</h2><div id="home-events">Calendario in aggiornamento.</div><button type="button" data-route="macro"><span>Apri calendario</span></button></section>
+</section>
+<div id="live-workspace" hidden>
 <header>
-  <button id="menu" aria-label="Scegli strumento">☰</button>
-  <div><div id="name"></div><div id="sub"></div></div>
+  <button id="menu" aria-label="Scegli strumento" aria-controls="dd" aria-expanded="false">☰</button>
+  <div><div id="name"></div><div id="sub"></div><div id="chart-signal"></div></div>
   <div id="px"><div id="last"></div><div id="chg"></div></div>
   <div id="dd" hidden></div>
 </header>
 <div class="bar" id="tfs"></div>
-<div class="bar" id="tools">
-  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
-</div>
 <div id="broker-chart-quote" hidden></div>
+<div id="chart-statusbar" aria-label="Feed e strategia"><button id="chart-feed" type="button" data-route="diagnostics">Feed in attesa</button><button type="button" data-sheet="strategy-sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>Strategia</span></button></div>
 <div id="feed" role="status">Apertura archivio locale…</div>
-<div id="decision-bar">
-  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum Original</option><option value="experimental">Multi-strategia sperimentale</option><option value="institutional-fusion">Institutional Fusion</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
-  <button id="risk-button" hidden>Strategie</button>
-  <button id="fusion-button" hidden>Fusion</button>
-  <button id="paper-capital-button">Capitale paper</button>
-  <button id="profile-button">Profilo</button>
-  <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
-  <span id="app-update-status" role="status"></span>
-</div>
-<details id="macro-center">
-  <summary>Macro e intermarket · sperimentale</summary>
-  <label>Modalità <select id="intelligence-mode"><option value="technical">Solo tecnica</option><option value="macro">Tecnica + macro</option><option value="intermarket">Tecnica + intermarket</option><option value="full">Intelligence completa</option></select></label>
-  <label><input id="intelligence-required" type="checkbox"> Richiedi dati per i nuovi ingressi</label>
-  <label>Minuti prima <input id="macro-pre" type="number" min="0" max="120" value="15"></label>
-  <label>Minuti dopo <input id="macro-post" type="number" min="0" max="120" value="15"></label>
-  <button id="macro-refresh" type="button">Aggiorna fonti</button>
-  <div id="macro-status" aria-live="polite"></div>
-</details>
-<details id="research-center">
-  <summary>Machine Learning · ricerca</summary>
-  <p>Inferenza operativa disattivata. I modelli importati sono destinati a periodi successivi alla valutazione.</p>
-  <label>Modello JSON <input type="file" id="research-model" accept=".json,application/json"></label>
-  <button type="button" id="research-disable">Rimuovi modello</button>
-  <div id="research-status" role="status">Nessun modello caricato</div>
-</details>
-<section id="trade-ticket" aria-label="Riepilogo operativo">
-  <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
-  <p id="ticket-reason"></p>
-  <div id="ticket-details" hidden></div>
-  <details id="fusion-info" hidden><summary>Institutional Fusion</summary><div id="fusion-details"></div></details>
-</section>
 <div id="workspace-surface">
-<div id="panel-strip">
-<details id="intelligence">
-  <summary>Market Intelligence</summary>
-  <div id="intelligence-body">
-    <div id="intelligence-controls">
-      <label>Sensibilità <select aria-label="Sensibilità swing">
-        <option value="reattiva">Reattiva</option><option value="standard" selected>Standard</option><option value="selettiva">Selettiva</option>
-      </select></label>
-      <label><input type="checkbox" value="structure"> Struttura</label>
-      <label><input type="checkbox" value="levels"> Livelli</label>
-      <label><input type="checkbox" value="BOS"> BOS</label>
-      <label><input type="checkbox" value="CHoCH"> CHoCH</label>
-    </div>
-    <div id="intelligence-content"></div>
-  </div>
-</details>
-<details id="multi-timeframe">
-  <summary>Analisi multi-timeframe</summary>
-  <div id="mtf-body">
-    <label>Profilo <select id="mtf-profile"><option value="intraday">Intraday</option><option value="scalping">Scalping</option></select></label>
-    <details>
-      <summary>Ruoli del profilo</summary>
-      <form id="mtf-roles"><div id="mtf-role-fields"></div><button>Salva ruoli</button></form>
-      <div id="mtf-role-error" role="status"></div>
-    </details>
-    <details>
-      <summary>Budget Twelve Data</summary>
-      <form id="mtf-budget">
-        <label>Al minuto <input name="perMinute" type="number" min="1" max="120" value="6" required></label>
-        <label>In 24 ore <input name="perDay" type="number" min="1" max="10000" value="700" required></label>
-        <label>Riserva operativa <input name="reserve" type="number" min="0" max="9999" value="180" required></label>
-        <button>Salva</button>
-      </form>
-      <div id="mtf-budget-error" role="status"></div>
-    </details>
-    <div id="mtf-quota"></div>
-    <div id="mtf-content"></div>
-  </div>
-</details>
-<details id="diagnostics">
-  <summary>Diagnostica feed</summary>
-  <div id="diagnostics-content"></div>
-</details>
-<details id="price-study" hidden>
-  <summary>Price Action</summary>
-  <div id="price-study-body">
-    <div id="price-study-content"></div>
-    <form id="opening-settings" hidden>
-      <label>Limite giornaliero per strumento <input name="dailyLimit" type="number" min="1" max="100" step="1" required></label>
-      <button>Salva limite</button><div id="opening-feedback" role="status"></div>
-    </form>
-  </div>
-</details>
-<details id="decision-diagnostics">
-  <summary>Decisione live</summary>
-  <div id="decision-diagnostics-content"></div>
-</details>
-</div>
 <div class="bar" data-chart-nav aria-label="Navigazione grafico">
   <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
   <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
   <button data-chart="latest">Ultima</button><button data-chart="undo">Annulla disegno</button>
 </div>
 <output data-chart-cursor aria-label="Candela osservata"></output>
-<div id="wrap"><canvas id="cv" tabindex="0" aria-label="Grafico delle candele e dei segnali. Frecce per scorrere, più e meno per lo zoom."></canvas></div>
+<div id="wrap"><canvas id="cv" tabindex="0" aria-label="Grafico delle candele e dei segnali. Frecce per scorrere, più e meno per lo zoom."></canvas><div id="chart-empty" hidden><strong id="chart-empty-label"></strong><button type="button" data-route="connection">Controlla la connessione</button></div></div>
 </div>
+<div class="chart-toolbar" aria-label="Strumenti">
+  <button type="button" data-sheet="drawing-sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 20 4-1L20 7l-3-3L5 16zm10-13 3 3"/></svg><span>Disegni</span></button>
+
+  <button type="button" data-route="analysis"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Analisi</span></button>
+  <button type="button" id="chart-full" aria-label="Attiva schermo intero" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg><span>Espandi</span></button>
+</div>
+<section id="trade-ticket" aria-label="Riepilogo operativo">
+  <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
+  <p id="ticket-reason"></p>
+  <div id="ticket-details" hidden></div>
+  <details id="fusion-info" hidden><summary>Institutional Fusion</summary><div id="fusion-details"></div></details>
+</section>
 <dialog id="ledger" aria-labelledby="ledger-title">
   <form method="dialog"><h2 id="ledger-title">Registro virtuale</h2><button>Chiudi</button></form>
   <p>Segnali, esecuzioni teoriche e chiusure per tutti gli strumenti. Orari locali.</p>
@@ -386,10 +473,10 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   </form>
 </dialog>
 <section id="view-scanner" class="live-view" aria-labelledby="scanner-title" hidden>
-  <h1 id="scanner-title">Scanner e Opportunity Radar</h1>
+  <div class="page-heading"><h1 id="scanner-title">Mercati</h1></div><div class="inline-actions"><button type="button" data-route="macro"><span>Intermarket</span></button></div>
   <p id="scanner-status" role="status"></p>
   <details>
-    <summary>Strumenti monitorati</summary>
+    <summary>Watchlist e priorità</summary>
     <form id="scanner-form">
       <div id="scanner-symbols"></div>
       <label>Timeframe Baseline scanner <select id="scanner-frame"></select></label>
@@ -402,19 +489,11 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <div id="scanner-cards"></div>
 </section>
 <section id="view-signals" class="live-view" aria-labelledby="signals-title" hidden>
-  <h1 id="signals-title">Segnali e Trade Monitor</h1>
+  <div class="page-heading"><h1 id="signals-title">Segnali</h1></div>
   <p id="trade-monitor-status" role="status"></p>
   <ol id="trade-monitor"></ol>
-  <details>
-    <summary>Impostazioni avvisi</summary>
-    <form id="alerts-form">
-      <div id="alert-types"></div>
-      <label><input id="alert-local" type="checkbox"> Notifiche del dispositivo con pagina visibile</label>
-      <div><button id="alert-permission" type="button">Richiedi permesso</button> <button>Salva avvisi</button></div>
-      <div id="alert-feedback" role="status"></div>
-      <p>Gli avvisi sono registrati nel browser. Web Push e Telegram richiedono un motore e un adattatore di consegna sul server. Android può sospendere il monitoraggio quando la pagina è nascosta o lo schermo è spento.</p>
-    </form>
-  </details>
+  <div class="inline-actions"><button type="button" data-proxy="ledger">Registro operazioni</button><button type="button" data-route="decisions"><span>Dettaglio decisioni</span></button></div>
+  <div id="signal-opportunities" class="home-list"></div>
   <h2>Ultimi avvisi</h2>
   <ol id="alerts-inbox"></ol>
 </section>
@@ -426,11 +505,11 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <p id="execution-status" role="status"></p>
     <button id="paper-halt" type="button">Arresta ingressi paper</button>
     <button id="paper-cancel" type="button">Annulla ingressi paper pendenti</button>
-    <button id="paper-close" type="button">Pianifica chiusura posizioni paper</button>
+    <button id="paper-close-positions" type="button">Pianifica chiusura posizioni paper</button>
     <p>La chiusura avviene alla prima apertura osservabile. cTrader demo automatico resta disattivato con l’accesso in sola lettura.</p>
   </details>
   <p id="capital-warning" role="status"></p>
-  <button id="capital-edit">Capitale, broker e limiti giornalieri</button>
+  <div class="inline-actions"><button hidden id="paper-capital-button">Capitale paper</button><button id="capital-edit">Capitale, broker e limiti giornalieri</button><button type="button" data-route="execution">Kill Switch</button></div>
   <div id="daily-dashboard"></div>
   <details>
     <summary>Risk Guard</summary>
@@ -451,20 +530,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     </form>
   </details>
 </section>
-<details id="broker-panel" class="view-panel">
-  <summary>Connessione broker</summary>
-  <div class="sim-options">
-    <label>Fonte dati attiva <select id="broker-source"><option value="twelve">Twelve Data</option><option value="ctrader" disabled>cTrader demo</option></select></label>
-    <button id="broker-connect" type="button">Connetti cTrader</button>
-    <label>Conto demo <select id="broker-account" disabled><option value="">Seleziona un conto demo</option></select></label>
-    <button id="broker-disconnect" type="button" disabled>Disconnetti cTrader</button>
-    <button id="broker-spec" type="button" disabled>Leggi specifiche dello strumento</button>
-  </div>
-  <p id="broker-state" role="status">Connessione demo assente</p>
-  <p id="broker-account-info"></p><p id="broker-prices"></p><p id="broker-spec-info"></p>
-  <p id="broker-diagnostics"></p>
-</details>
-<section id="simulation" hidden aria-label="Simulazione storica">
+<section id="simulation" hidden aria-label="Simulazione storica"><div class="page-heading"><h1 id="sim-screen-title">Strategy Lab</h1></div>
   <p id="sim-live-status" role="status"></p>
   <form id="simulation-form">
     <div id="sim-quick-overview" hidden>
@@ -473,12 +539,12 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
       <p id="sim-last-summary" hidden></p>
     </div>
     <div id="sim-presets" role="group" aria-label="Test rapidi Strategy Lab" hidden>
-      <button id="sim-quick-global" type="button" hidden>Test rapido globale<small>Tutte le strategie operative</small></button>
-      <button id="sim-quick-momentum" type="button" hidden>Test rapido Momentum<small>Original e cinque varianti</small></button>
-      <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion<small>Fusion e sei setup isolati</small></button>
-      <button id="sim-quick-original-holdout" type="button" hidden>Test fuori campione<small>Strategie su un periodo separato</small></button>
-      <button id="sim-quick-optimization" type="button" hidden>Ottimizza strategie<small>Confronto sperimentale sullo storico comune</small></button>
-      <button id="sim-quick-original-risk" type="button" hidden>Test rischio e margine<small>Confronto delle configurazioni del capitale</small></button>
+      <button id="sim-quick-global" type="button" hidden>Test rapido globale<small>Tutte le strategie</small></button>
+      <button id="sim-quick-momentum" type="button" hidden>Test rapido Momentum<small>Original e varianti</small></button>
+      <button id="sim-quick-fusion" type="button" hidden>Test rapido Fusion<small>Fusion e sei setup</small></button>
+      <button id="sim-quick-original-holdout" type="button" hidden>Test fuori campione<small>Periodo separato</small></button>
+      <button id="sim-quick-optimization" type="button" hidden>Ottimizza strategie<small>Storico comune</small></button>
+      <button id="sim-quick-original-risk" type="button" hidden>Test rischio e margine<small>Profili di capitale</small></button>
     </div>
     <div id="sim-quick-consent" hidden>
       <p id="sim-cost-assumptions"></p>
@@ -647,6 +713,116 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <ol id="sim-trades"></ol>
   </div>
 </section>
+<section id="view-more" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Altro</h1></div><div class="menu-list"><button type="button" class="menu-row" data-route="intelligence-menu"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg></span><span><strong>Intelligenza</strong><small>Contesto, macro e ricerca ML</small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="strategy-menu"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8"/></svg></span><span><strong>Strategie e ricerca</strong><small>Strategie, simulazioni e risultati</small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="operation-menu"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z M12 8v5m0 3h.01"/></svg></span><span><strong>Operatività</strong><small>Paper trading, capitale e limiti</small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="system-menu"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span><span><strong>Sistema</strong><small>Provider, notifiche e diagnostica</small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></div></section><section id="view-intelligence-menu" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Intelligenza</h1></div><div class="menu-list"><button type="button" class="menu-row" data-route="analysis"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg></span><span><strong>Market Intelligence</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="macro"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v15H5z M8 3v4m8-4v4M5 10h14m-10 4h3m2 0h2"/></svg></span><span><strong>Macro Center e intermarket</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="research"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg></span><span><strong>AI Intelligence</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></div></section><section id="view-strategy-menu" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Strategie e ricerca</h1></div><div class="menu-list"><button type="button" class="menu-row" data-route="catalog"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg></span><span><strong>Catalogo strategie</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="backtest"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8"/></svg></span><span><strong>Strategy Lab</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="replay"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg></span><span><strong>Replay</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></div></section><section id="view-operation-menu" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Operatività</h1></div><div class="menu-list"><button type="button" class="menu-row" data-route="capital"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z M12 8v5m0 3h.01"/></svg></span><span><strong>Capitale e gestione rischio</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="execution"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h4l3-7 4 13 3-6h4"/></svg></span><span><strong>Paper, demo e Kill Switch</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="profiles"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg></span><span><strong>Profili operativi</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></div></section><section id="view-system-menu" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Sistema</h1></div><div class="menu-list"><button type="button" class="menu-row" data-route="connection"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h4l3-7 4 13 3-6h4"/></svg></span><span><strong>Connessione e provider</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="notifications"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h4l3-7 4 13 3-6h4"/></svg></span><span><strong>Notifiche</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="diagnostics"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg></span><span><strong>Diagnostica</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><button type="button" class="menu-row" data-route="settings"><span class="menu-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span><span><strong>Impostazioni e aggiornamenti</strong><small></small></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></div></section><section id="view-connection" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Connessione</h1></div><div class="detail-card"><details id="broker-panel" class="view-panel">
+  <summary>Connessione broker</summary>
+  <div class="sim-options">
+    <label>Fonte dati attiva <select id="broker-source"><option value="twelve">Twelve Data</option><option value="ctrader" disabled>cTrader demo</option></select></label>
+    <button id="broker-connect" type="button">Connetti cTrader</button>
+    <label>Conto demo <select id="broker-account" disabled><option value="">Seleziona un conto demo</option></select></label>
+    <button id="broker-disconnect" type="button" disabled>Disconnetti cTrader</button>
+    <button id="broker-spec" type="button" disabled>Leggi specifiche dello strumento</button>
+  </div>
+  <p id="broker-state" role="status">Connessione demo assente</p>
+  <p id="broker-account-info"></p><details class="broker-technical"><summary>Quotazioni, specifiche e diagnostica</summary>
+  <p id="broker-prices"></p><p id="broker-spec-info"></p><p id="broker-diagnostics"></p></details>
+</details>
+<p id="connection-session" role="status"></p><p id="connection-last"></p><div class="inline-actions"><button type="button" id="broker-refresh">Verifica connessione</button><button type="button" data-proxy="key" id="system-key">Chiave Twelve Data</button></div></div></section><section id="view-macro" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Macro Center</h1></div><details id="macro-center">
+  <summary>Macro e intermarket · sperimentale</summary>
+  <label>Modalità <select id="intelligence-mode"><option value="technical">Solo tecnica</option><option value="macro">Tecnica + macro</option><option value="intermarket">Tecnica + intermarket</option><option value="full">Intelligence completa</option></select></label>
+  <label><input id="intelligence-required" type="checkbox"> Richiedi dati per i nuovi ingressi</label>
+  <label>Minuti prima <input id="macro-pre" type="number" min="0" max="120" value="15"></label>
+  <label>Minuti dopo <input id="macro-post" type="number" min="0" max="120" value="15"></label>
+  <button id="macro-refresh" type="button">Aggiorna fonti</button>
+  <div id="macro-status" aria-live="polite"></div>
+</details>
+</section><section id="view-research" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>AI Intelligence</h1></div><details id="research-center">
+  <summary>Machine Learning · ricerca</summary>
+  <p>Inferenza operativa disattivata. I modelli importati sono destinati a periodi successivi alla valutazione.</p>
+  <label>Modello JSON <input type="file" id="research-model" accept=".json,application/json"></label>
+  <button type="button" id="research-disable">Rimuovi modello</button>
+  <div id="research-status" role="status">Nessun modello caricato</div>
+</details>
+</section><section id="view-analysis" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Market Intelligence</h1></div><div id="panel-strip">
+<details id="intelligence">
+  <summary>Market Intelligence</summary>
+  <div id="intelligence-body">
+    <div id="intelligence-controls">
+      <label>Sensibilità <select aria-label="Sensibilità swing">
+        <option value="reattiva">Reattiva</option><option value="standard" selected>Standard</option><option value="selettiva">Selettiva</option>
+      </select></label>
+      <label><input type="checkbox" value="structure"> Struttura</label>
+      <label><input type="checkbox" value="levels"> Livelli</label>
+      <label><input type="checkbox" value="BOS"> BOS</label>
+      <label><input type="checkbox" value="CHoCH"> CHoCH</label>
+    </div>
+    <div id="intelligence-content"></div>
+  </div>
+</details>
+<details id="multi-timeframe">
+  <summary>Analisi multi-timeframe</summary>
+  <div id="mtf-body">
+    <label>Profilo <select id="mtf-profile"><option value="intraday">Intraday</option><option value="scalping">Scalping</option></select></label>
+    <details>
+      <summary>Ruoli del profilo</summary>
+      <form id="mtf-roles"><div id="mtf-role-fields"></div><button>Salva ruoli</button></form>
+      <div id="mtf-role-error" role="status"></div>
+    </details>
+    <details>
+      <summary>Budget Twelve Data</summary>
+      <form id="mtf-budget">
+        <label>Al minuto <input name="perMinute" type="number" min="1" max="120" value="6" required></label>
+        <label>In 24 ore <input name="perDay" type="number" min="1" max="10000" value="700" required></label>
+        <label>Riserva operativa <input name="reserve" type="number" min="0" max="9999" value="180" required></label>
+        <button>Salva</button>
+      </form>
+      <div id="mtf-budget-error" role="status"></div>
+    </details>
+    <div id="mtf-quota"></div>
+    <div id="mtf-content"></div>
+  </div>
+</details>
+<details id="diagnostics">
+  <summary>Diagnostica feed</summary>
+  <div id="diagnostics-content"></div>
+</details>
+<details id="price-study" hidden>
+  <summary>Price Action</summary>
+  <div id="price-study-body">
+    <div id="price-study-content"></div>
+    <form id="opening-settings" hidden>
+      <label>Limite giornaliero per strumento <input name="dailyLimit" type="number" min="1" max="100" step="1" required></label>
+      <button>Salva limite</button><div id="opening-feedback" role="status"></div>
+    </form>
+  </div>
+</details>
+<details id="decision-diagnostics">
+  <summary>Decisione live</summary>
+  <div id="decision-diagnostics-content"></div>
+</details>
+</div>
+</section><section id="view-decisions" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Dettaglio delle decisioni</h1></div><div id="decision-slot"></div></section><section id="view-diagnostics" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Diagnostica</h1></div><div id="diagnostics-slot"></div></section><section id="view-catalog" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Catalogo strategie</h1></div><button type="button" data-sheet="strategy-sheet">Seleziona strategia</button><div id="catalog-strategies" class="catalog-list"></div></section><section id="view-profiles" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Profili operativi</h1></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div>  <details>
+    <summary>Impostazioni avvisi</summary>
+    <form id="alerts-form">
+      <div id="alert-types"></div>
+      <label><input id="alert-local" type="checkbox"> Notifiche del dispositivo con pagina visibile</label>
+      <div><button id="alert-permission" type="button">Richiedi permesso</button> <button>Salva avvisi</button></div>
+      <div id="alert-feedback" role="status"></div>
+      <p>Gli avvisi sono registrati nel browser. Web Push e Telegram richiedono un motore e un adattatore di consegna sul server. Android può sospendere il monitoraggio quando la pagina è nascosta o lo schermo è spento.</p>
+    </form>
+  </details>
+</section><section id="view-settings" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Impostazioni</h1></div><div class="detail-card"><h2>Applicazione</h2><p id="system-version"></p>  <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
+  <span id="app-update-status" role="status"></span>
+<p id="system-update-copy"></p><label>Tema <select id="theme-choice"><option value="dark">Scuro</option><option value="light">Chiaro</option><option value="system">Sistema</option></select></label></div></section><dialog id="drawing-sheet" class="mobile-sheet" aria-labelledby="drawing-sheet-title"><div class="sheet-heading"><h2 id="drawing-sheet-title">Strumenti di disegno</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div class="bar" id="tools">
+  <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
+</div>
+</dialog><dialog id="strategy-sheet" class="mobile-sheet" aria-labelledby="strategy-sheet-title"><div class="sheet-heading"><h2 id="strategy-sheet-title">Motore decisionale</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div id="decision-bar">
+  <select id="decision-mode" aria-label="Motore decisionale"><option value="baseline">Core Momentum Original</option><option value="experimental">Multi-strategia sperimentale</option><option value="institutional-fusion">Institutional Fusion</option><option value="structure-flow">Structure Flow · analisi</option><option value="opening-pulse">Opening Pulse · analisi</option></select>
+  <button id="risk-button" hidden>Strategie</button>
+  <button id="fusion-button" hidden>Fusion</button>
+
+
+</div></dialog></main>
+<nav id="app-mode" aria-label="Navigazione principale"><button type="button" data-mode="home" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v10H3z M9 20v-6h6v6"/></svg><span>Home</span></button><button type="button" data-mode="scanner" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Mercati</span></button><button type="button" data-mode="live" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg><span>Grafico</span></button><button type="button" data-mode="signals" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h4l3-7 4 13 3-6h4"/></svg><span>Segnali</span></button><button type="button" data-mode="more" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Altro</span></button></nav>
 <script type="module" src="./src/app.js"></script>
 </body>
 </html>

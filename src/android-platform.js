@@ -21,9 +21,8 @@ if(androidShell && globalThis.addEventListener) globalThis.addEventListener('mes
     }else if(message.type==='notifyAck')alertReplies.get(message.id)?.(message.ok);
     else if(message.type==='exportAck')waiting?.(message.value);
     else if(message.type==='section'){
-      const mode=message.value==='market'?'live':'signals';
-      document.querySelector('#app-mode [data-mode="'+mode+'"]')?.click();
-      if(mode==='live')document.getElementById('macro-center').open=true;
+      const route = message.value === 'market' ? 'macro' : 'signals';
+      globalThis.dispatchEvent(new CustomEvent('trading-brain-route', { detail: route }));
     }
   };
   post({type:'hello'});

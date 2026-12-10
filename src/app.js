@@ -1,3 +1,6 @@
+import { brokerConnectionMessage, createMobileShell, mobileRoutes } from './mobile-shell.js';
+import { androidShell } from './android-platform.js';
+import { dailyDashboard } from './live/dashboard.js';
 import { modeOf, paperEmergency, paperHalted, updateExecution } from './live/execution-control.js';
 import { readResearchModel } from './research/ml.js';
 import { intelligenceAssessment, intelligenceModes } from './research/intelligence.js';
@@ -32,7 +35,7 @@ import { multiTimeframeContext, resolveRoles } from './multi-timeframe/analysis.
 import { migrateBrokerTiming, multiDataFor } from './multi-timeframe/integration.js';
 import { budgetStatus, configureBudget, createBudget, createBudgetedAdapter } from './multi-timeframe/budget.js';
 import { createRoleInputs, renderMultiPanel } from './multi-timeframe/panel.js';
-import { renderDiagnostics } from './diagnostics.js';
+import { APP_VERSION, renderDiagnostics } from './diagnostics.js';
 import { evaluateDecision } from './strategies/decision.js';
 import { strategyLabel, strategyReason } from './strategies/names.js';
 import { createPriceStudy, isPriceStudy, observeStructureStudy, priceStudyContext, studyLines } from './price-action/modules.js';
@@ -224,6 +227,7 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
     const previous = brokerStatus;
     brokerStatus = status;
     simulator.brokerUpdated();
+    renderShellSummary();
     if (marketSource !== 'ctrader' || loadingSource) return;
     scheduleBrokerResume();
     if (status.connected !== previous.connected && (previous.selected || status.selected)) {
@@ -279,7 +283,8 @@ setInterval(() => {
   void refreshBrokerMinutes();
 }, 12_000);
 const oauthReturn = new URL(location.href);
-if (oauthReturn.searchParams.has('broker')) {
+const returnedFromBroker = oauthReturn.searchParams.has('broker');
+if (returnedFromBroker) {
   const result = oauthReturn.searchParams.get('broker');
   oauthReturn.searchParams.delete('broker');
   globalThis.history.replaceState(null, '', oauthReturn);
@@ -305,7 +310,7 @@ const livePanels = createLivePanels(document, {
   saveAlerts: async options => { await change(current => { current.alertPreferences = options; }); return storageError || undefined; },
   saveGuard: async options => { await change(current => { current.riskGuard = options; }); return storageError || undefined; },
   editCapital: () => $('paper-capital-button').click(),
-  openChart: symbol => { changeView('chart'); select(symbol, frame); }
+  openChart: symbol => { shell.navigate('chart'); select(symbol, frame); }
 });
 
 function reliableMark(root, trade, now) {
@@ -412,7 +417,7 @@ async function refreshMacro(force=false) {
   macroRequest = fetch(new URL('./api/intelligence/macro',location.href),{signal:AbortSignal.timeout(10000),cache:'no-store'})
     .then(async response=>{if(!response.ok)throw Error('HTTP '+response.status);liveMacro=await response.json();})
     .catch(()=>{})
-    .finally(()=>{macroRequest=null;renderMacro();});
+    .finally(()=>{macroRequest=null;renderMacro();renderShellSummary();});
   return macroRequest;
 }
 function renderMacro() {
@@ -473,14 +478,64 @@ $('paper-halt').onclick=()=>void change(root=>{
   if(paperHalted(root))recordAlert(root,{id:'paper-halt|'+at,at,types:['halt'],reason:'Kill Switch paper attivato'});
 });
 $('paper-cancel').onclick=()=>void change(root=>{paperEmergency(root,'cancel',Date.now());clearExperimentalSetups(root);});
-$('paper-close').onclick=()=>void change(root=>{paperEmergency(root,'close',Date.now());clearExperimentalSetups(root);});
+$('paper-close-positions').onclick=()=>void change(root=>{paperEmergency(root,'close',Date.now());clearExperimentalSetups(root);});
+
+function renderShellSummary() {
+  const broker = marketSource === 'ctrader';
+  const configured = broker ? sourceReady() : Boolean(key);
+  const connected = configured && platform.online();
+  const provider = broker ? 'cTrader demo' : 'Twelve Data';
+  const connection = $('app-connection');
+  const label = !platform.online() ? 'Offline' : connected ? provider : 'Collega feed';
+  connection.querySelector('span').textContent = label;
+  connection.dataset.connected = String(connected);
+  connection.setAttribute('aria-label', 'Connessione · ' + label);
+  const last = state.multiTimeframe?.[id]?.series?.[frame]?.display?.at(-1)?.t ?? state.series[selected()]?.history?.at(-1)?.t;
+  if (liveTab === 'connection') {
+    $('connection-last').textContent = provider + ' · Ultima candela disponibile ' + date(last) +
+      (broker ? ' · Gateway Render · ' + (brokerStatus.authorized ? 'OAuth autorizzato' : 'OAuth da collegare') : '');
+    $('connection-session').textContent = brokerConnectionMessage(brokerStatus, savedMarket.source === 'ctrader' ? savedMarket.account : null);
+    $('system-key').hidden = broker;
+  }
+  if (liveTab === 'home') {
+    $('home-broker').textContent = brokerStatus.connected ? brokerStatus.selected ? 'cTrader demo collegato' :
+      'cTrader · scegli il conto demo' : 'cTrader non collegato';
+    $('home-provider').textContent = 'Fonte attiva · ' + provider +
+      (connected ? (broker ? ' · sessione disponibile' : ' · chiave configurata') : broker ? ' · in attesa della sessione' : key ? ' · offline' : ' · configurazione richiesta');
+    const now = Date.now();
+    const account = dailyDashboard(state.paperCapital, state.riskGuard, now, id, trade => reliableMark(state, trade, now));
+    $('home-equity').textContent = account ? eur.format(account.equity) : '—';
+    $('home-capital').textContent = account ? eur.format(account.dayInitial) : '—';
+    $('home-pnl').textContent = account ? eur.format(account.realized) : '—';
+    $('home-pnl').className = account?.realized > 0 ? 'up' : account?.realized < 0 ? 'dn' : '';
+    $('home-account-info').textContent = account ? account.unverifiedMarks ? 'Equity con ultime valutazioni disponibili.' :
+      account.enabled ? 'Dimensionamento paper attivo.' : 'Nuove allocazioni paper sospese.' : 'Il capitale paper non è ancora configurato.';
+    const positions = Object.values(state.positions).filter(position => position.status === 'open');
+    $('home-positions').replaceChildren(...(positions.length ? positions.slice(0, 3).map(position =>
+      node('p', position.instrument + ' · ' + (position.direction > 0 ? 'BUY' : 'SELL') + ' · ' + position.frame)) :
+      [node('p', 'Nessuna posizione aperta.')]));
+    const events = liveMacro?.expiresAt >= now ? liveMacro.calendar.events.filter(event => event.scheduledAt >= now).slice(0, 2) : [];
+    $('home-events').replaceChildren(...(events.length ? events.map(event => node('p', italy.format(event.scheduledAt) + ' · ' + event.name)) :
+      [node('p', macroRequest ? 'Calendario in aggiornamento.' : 'Nessun evento disponibile dalla fonte corrente.')]));
+  }
+  if (liveTab === 'home' || liveTab === 'signals') {
+    const ideas = Object.entries(state.radar ?? {}).filter(([, value]) => Number.isFinite(value.observedAt) &&
+      Date.now() - value.observedAt <= ENTRY_AGE && ['forming', 'confirmed'].includes(value.state)).slice(0, 3);
+    const target = $(liveTab === 'home' ? 'home-setups' : 'signal-opportunities');
+    target.replaceChildren(...(ideas.length ? ideas.map(([symbol, value]) => node('p', symbol + ' · ' +
+      (value.state === 'forming' ? 'Setup in formazione' : 'Setup tecnico osservato') + ' · ' +
+      strategyLabel(value.setup?.strategyId, value.setup?.name))) : [node('p', 'Nessun setup recente disponibile.')]));
+  }
+}
 
 function render() {
   renderMacro();
   renderExecution();
+  renderShellSummary();
   renderLivePanels();
+  if ($('ledger').open) drawLedger();
   if ($('paper-capital').open) drawPaperCapital();
-  if (appMode !== 'live' || liveTab !== 'chart') return;
+  if (appMode !== 'live' || !['chart', 'analysis', 'decisions', 'diagnostics', 'catalog'].includes(liveTab)) return;
   const instrument = currentInstrument(id), series = state.series[selected()], position = state.positions[id];
   const formatPrice = value => format(id, value);
   const history = series?.history ?? [];
@@ -493,15 +548,21 @@ function render() {
   $('sub').textContent = instrument.label + ' · ' + frame + (marketSource === 'ctrader' ? ' · cTrader demo' : '');
   renderBrokerQuote();
   $('last').textContent = last ? formatPrice(last.c) : '—';
+  $('chart-empty').hidden = bars.length > 0;
+  $('chart-empty-label').textContent = sourceReady() ? 'In attesa di candele' : 'Serie non disponibile';
+  $('chart-empty').querySelector('button').hidden = sourceReady();
   const change = previous ? (last.c / previous.c - 1) * 100 : null;
-  $('chg').textContent = change === null ? '' : (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
-  $('chg').className = change >= 0 ? 'up' : 'dn';
+  $('chg').textContent = change === null ? '' : (change > 0 ? '+' : '') + change.toFixed(2) + '%';
+  $('chg').className = change > 0 ? 'up' : change < 0 ? 'dn' : '';
   $('onb').textContent = state.config.enabled ? 'ON' : 'OFF';
   $('onb').classList.toggle('on', state.config.enabled);
   $('onb').setAttribute('aria-pressed', String(state.config.enabled));
   $('onb').disabled = !store;
   $('decision-mode').disabled = !store;
   $('decision-mode').value = state.decisionMode ?? 'baseline';
+  if (liveTab === 'catalog') for (const button of $('catalog-strategies').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.strategy === $('decision-mode').value));
+  }
   $('risk-button').hidden = !isExperimental(state);
   $('fusion-button').hidden = !isExperimental(state);
   $('fusion-info').hidden = !usesFusion(state);
@@ -567,6 +628,7 @@ function render() {
   $('feed').textContent = status + ' · ultimo dato ricevuto ' + date(info?.updatedAt ?? display?.lastResponse?.at) +
     ' · ultima chiusura ' + date(info?.lastConfirmed) + (info?.lastConfirmed == null ? '' :
       ' · ' + Math.max(0, Math.floor((Date.now() - info.lastConfirmed) / MINUTE)) + ' min fa') + (last?.displayOnly ? ' · prezzo solo grafico' : last?.provisional ? ' · prezzo provvisorio' : '');
+  $('chart-feed').textContent = status.split(' · ')[0] + ' · Dettagli feed';
 
   const study = studyFor(state, id, Date.now());
   const experimental = isExperimental(state), activeSeries = state.multiTimeframe?.[id];
@@ -600,6 +662,9 @@ function render() {
     position?.capitalReason ?? position?.setup?.reason ?? mark?.reason ?? strategyReason(usableDecision?.reason) ??
     (missingRoles.length ? 'Dati insufficienti: ' + missingRoles.join(', ') : fallbackReason);
   const latestIntelligence = state.intelligenceDecisions?.[id];
+  const chartSignal = $('chart-signal');
+  chartSignal.textContent = position ? title : state.config.enabled ? title : 'Ingressi sospesi';
+  chartSignal.className = position ? (position.direction > 0 ? 'up' : 'dn') : '';
   const badge = $('badge'), heading = node('b', title);
   if (position) heading.className = position.direction > 0 ? 'ticket-buy' : 'ticket-sell';
   const compact = [heading, node('span', ticket.name), ...(ticket.score != null ? [node('span', 'Score tecnico ' + ticket.score + '/100' + (!mark && !info?.healthy ? ' · ultimo dato valido' : ''))] : [])];
@@ -676,11 +741,10 @@ function render() {
   $('price-study').hidden = !study;
   $('opening-settings').hidden = study?.id !== 'opening-pulse';
   if ($('price-study').open && study) renderPriceStudy($('price-study-content'), study, formatPrice);
-  chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers,
+  if (liveTab === 'chart') chart.render({ key: selected(), frame, bars, position, marks, format: formatPrice, context, layers,
     studyLines: [...studyLines(study), ...(position?.profit?.targets ?? []).map((price, i) => ({
       price, title: 'TP' + (i + 1), from: position.entry.at
     }))] });
-  if ($('ledger').open) drawLedger();
   renderDiagnostics($('diagnostics'), {
     monitor: state.multiTimeframe?.[id], selected: frame, operational: series, apiBudget: state.apiBudget,
     hasKey: sourceReady(), provider: marketSource === 'ctrader' ? 'cTrader demo' : 'Twelve Data', online: platform.online(), pending: pending.has(selected()),
@@ -1256,8 +1320,9 @@ function select(instrument, interval) {
 $('menu').onclick = event => {
   event.stopPropagation();
   $('dd').hidden = !$('dd').hidden;
+  $('menu').setAttribute('aria-expanded', String(!$('dd').hidden));
 };
-document.addEventListener('click', () => { $('dd').hidden = true; });
+document.addEventListener('click', () => { $('dd').hidden = true; $('menu').setAttribute('aria-expanded', 'false'); });
 $('dd').onclick = event => {
   const button = event.target.closest('button');
   if (button) select(button.dataset.id, frame);
@@ -1440,35 +1505,82 @@ for (const name of panels) $(name).addEventListener('toggle', () => {
   }
   render();
 });
-function changeView(view) {
-  const mode = ['backtest', 'replay'].includes(view) ? view : 'live';
-  const next = view === 'live' ? 'chart' : view;
+function changeView(next) {
+  const mode = ['backtest', 'replay'].includes(next) ? next : 'live';
   if (mode === appMode && next === liveTab) return;
   const previous = appMode;
   appMode = mode;
-  budgetedAdapter.setLivePaused(mode === 'backtest');
-  if (mode === 'backtest') { credentialVersion++; feed.invalidate(); pending.clear(); }
   liveTab = next;
-  for (const button of $('app-mode').querySelectorAll('[data-mode]')) {
-    const active = (button.dataset.mode === 'live' ? 'chart' : button.dataset.mode) === next;
-    button.classList.toggle('on', active);
-    button.setAttribute('aria-pressed', String(active));
+  if (mode !== previous) {
+    budgetedAdapter.setLivePaused(mode === 'backtest');
+    if (mode === 'backtest') { credentialVersion++; feed.invalidate(); pending.clear(); }
   }
   $('live-workspace').hidden = next !== 'chart';
-  for (const tab of ['scanner', 'signals', 'capital']) $('view-' + tab).hidden = next !== tab;
-  simulator.select(mode);
-  if (mode === 'live') livePanels.load(state, next);
+  for (const route of mobileRoutes) {
+    const section = $('view-' + route);
+    if (section) section.hidden = next !== route;
+  }
+  $('sim-screen-title').textContent = mode === 'replay' ? 'Replay' : 'Strategy Lab';
+  if (previous !== mode || $('simulation').hidden === (mode !== 'live')) simulator.select(mode);
+  if (mode === 'live') livePanels.load(state, next === 'notifications' ? 'signals' : next);
+  if (next === 'home' || next === 'macro') void refreshMacro();
+  if (next === 'connection') { $('broker-panel').open = true; void brokerPanel.refresh(); }
+  if (next === 'analysis') $('intelligence').open = true;
+  if (next === 'macro') $('macro-center').open = true;
+  if (next === 'research') $('research-center').open = true;
+  if (next === 'diagnostics') $('diagnostics').open = true;
+  if (next === 'decisions') $('decision-diagnostics').open = true;
+  if (next === 'execution') $('execution-settings').open = true;
+  if (next === 'notifications') $('alerts-form').closest('details').open = true;
   if (previous !== mode) {
     if (mode === 'live') viewSince = instrumentSince = resumeAt = Date.now();
     void refresh();
-  }
+  } else if (next === 'scanner') void refresh();
   render();
-  void refreshChart();
+  if (next === 'chart') void refreshChart();
 }
-$('app-mode').onclick = event => {
-  const mode = event.target.closest('button')?.dataset.mode;
-  if (mode) changeView(mode);
+
+$('diagnostics-slot').append($('feed'), $('diagnostics'));
+$('decision-slot').append($('decision-diagnostics'));
+$('execution-slot').append($('execution-settings'));
+document.body.append($('ledger'), $('risk-settings'));
+$('broker-refresh').onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = 'Verifica in corso…';
+  try { await brokerPanel.refresh(); }
+  finally { button.textContent = 'Verifica connessione'; button.disabled = false; }
 };
+for (const option of $('decision-mode').options) {
+  const button = node('button', option.textContent);
+  button.type = 'button';
+  button.dataset.strategy = option.value;
+  button.onclick = () => {
+    $('decision-mode').value = option.value;
+    $('decision-mode').dispatchEvent(new Event('change'));
+  };
+  $('catalog-strategies').append(button);
+}
+const shell = createMobileShell({ document, browser: globalThis, show: changeView });
+const setTheme = theme => {
+  $('theme-choice').value = theme;
+  document.documentElement.dataset.theme = theme;
+};
+const themes = ['dark', 'light', 'system'];
+try {
+  const savedTheme = localStorage.getItem('trading-brain-theme');
+  setTheme(themes.includes(savedTheme) ? savedTheme : 'dark');
+} catch { setTheme('dark'); }
+$('theme-choice').onchange = event => {
+  const theme = event.target.value;
+  setTheme(theme);
+  try { localStorage.setItem('trading-brain-theme', theme); } catch { }
+};
+$('system-version').textContent = 'Trading Brain ' + APP_VERSION;
+$('system-update-copy').textContent = androidShell ? 'Installa un nuovo APK firmato per aggiornare l’applicazione.' :
+  'La versione web verifica gli aggiornamenti quando torni online.';
+shell.start();
+
 function showRoleInputs() {
   const profile = state.multiProfile ?? 'intraday';
   const roles = resolveRoles(profile, state.multiRoles?.[profile]);
@@ -1625,6 +1737,7 @@ try {
     void brokerPanel.refresh();
   }
   if (savedMarket.source !== 'ctrader') void brokerPanel.refresh();
+  if (returnedFromBroker) shell.navigate('connection');
   setInterval(refresh, 180_000);
   void refresh();
 } catch {
@@ -1720,7 +1833,7 @@ const updateRegistration = platform.registerUpdates(() => {
   $('app-update-status').textContent = 'Cache locale PWA non disponibile';
   return null;
 });
-updateButton.hidden = !('serviceWorker' in navigator) || !globalThis.isSecureContext;
+updateButton.hidden = androidShell || !('serviceWorker' in navigator) || !globalThis.isSecureContext;
 updateButton.onclick = async () => {
   if (simulator.busy()) {
     $('app-update-status').textContent = 'Aggiornamento disponibile al termine del test.';

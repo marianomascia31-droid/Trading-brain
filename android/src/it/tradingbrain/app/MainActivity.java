@@ -46,6 +46,7 @@ public final class MainActivity extends Activity {
     private static final int IMPORT = 81, EXPORT = 82, NOTIFICATIONS = 83;
     private static final long EXPORT_LIMIT = 48L * 1024 * 1024;
     private WebView web;
+    private android.window.OnBackInvokedCallback systemBack;
     private WebMessagePort port;
     private ValueCallback<Uri[]> chooser;
     private File export;
@@ -61,20 +62,25 @@ public final class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(16, 24, 39));
         if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
+        if (Build.VERSION.SDK_INT >= 33) {
+            systemBack = this::handleBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, systemBack);
+        }
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setTextZoom(Math.round(100 * getResources().getConfiguration().fontScale));
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.1");
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
@@ -304,8 +310,20 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); permissionStatus(); }
     @Override protected void onPause() { CookieManager.getInstance().flush(); if (web != null) web.onPause(); super.onPause(); }
-    @Override public void onBackPressed() {
-        if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+    @Override public void onBackPressed() { handleBack(); }
+    private void handleBack() {
+        if (web.getUrl() != null && trusted(Uri.parse(web.getUrl()))) {
+            web.evaluateJavascript("typeof window.tradingBrainBack === 'function' && window.tradingBrainBack()", handled -> {
+                if (!"true".equals(handled) && !isFinishing()) finish();
+            });
+        } else if (web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
-    @Override protected void onDestroy() { closePort(); deleteExport(); io.shutdown(); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && systemBack != null) getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBack);
+        closePort();
+        deleteExport();
+        io.shutdown();
+        web.destroy();
+        super.onDestroy();
+    }
 }
