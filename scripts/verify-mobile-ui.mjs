@@ -216,8 +216,21 @@ try {
     await walk('terminal');
     await evaluate("document.getElementById('terminal-stop').click()");
     await until("document.getElementById('terminal-status').textContent.includes('Assistente fermo')");
+    await evaluate("Array.from(document.querySelectorAll('#terminal-assignments button')).find(e=>e.textContent==='Rimuovi assegnazione').click()");
+    await until("document.getElementById('terminal-assignments').textContent.includes('Nessun mercato assegnato')");
+    await evaluate("document.getElementById('builder-version').value='catalogue';document.getElementById('builder-version').onchange();document.getElementById('terminal-timeframe').value='M15';document.getElementById('terminal-assign').click()");
+    await until("document.getElementById('terminal-assignments').textContent.includes('Core Momentum')");
+    await evaluate("document.getElementById('terminal-start').click()");
+    await until("document.getElementById('terminal-status').textContent.includes('esecuzioni soltanto virtuali')");
+    await wait(1500);
+    testOffset=1_320_000;
+    await evaluate("window.testOffset=1320000");
+    await walk('scanner');
+    await walk('terminal');
+    await until("document.getElementById('terminal-assignments').textContent.includes('NO TRADE')");
+    assert.equal(await evaluate("window.terminalRead('trades').then(rows=>rows.length)"),1);
     assert.deepEqual(exceptions, []);
-    console.log('Builder → warm-up → BUY paper con quote → TP1 → TP finale → registro CSV · gateway fixture.');
+    console.log('Builder → warm-up → BUY paper con quote → TP1 → TP finale → registro CSV · decisione NO TRADE del catalogo · gateway fixture.');
   } else {
   if(!process.env.PRESETS_ONLY){
     for(const width of [320,360,375,390,412,430,480,844]){
@@ -238,7 +251,7 @@ try {
           const {root,surface,client,inner,fits,count}=JSON.parse(layout);
           assert.ok(count===5&&fits&&root<=inner+1&&surface<=client+1,`${width} / ${scale} / ${view} · ${layout}`);
         }
-        console.log('Layout',width,scale,'23 schermate e 5 destinazioni visibili');
+        console.log('Layout',width,scale,'schermate e 5 destinazioni visibili');
       }
     }
     await evaluate("document.documentElement.style.fontSize='100%'");

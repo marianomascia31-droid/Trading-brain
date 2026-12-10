@@ -1217,7 +1217,8 @@ async function refreshSeries(instrument, interval, priority, process, requestedM
               state: decision.state, reason: decision.reason || 'Nessuna regola attiva', at: decision.observedAt, candleCloseAt:decision.candleCloseAt,
               strategies: decision.strategies
             };
-          } else (current.decisions ??= {})[symbol] = decision;
+          }
+          if (!custom) (current.decisions ??= {})[symbol] = decision;
         },
         contextForExit: position => {
           const options = { profile: position.setup.profile, roles: position.setup.roles };

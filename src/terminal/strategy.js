@@ -2,6 +2,7 @@ import { atr, ema, rsi } from '../indicators.js';
 import { frames, instrumentFor, tradingSession } from '../market.js';
 import { marketContext } from '../intelligence/context.js';
 import { dataStatus } from '../multi-timeframe/data.js';
+import { WARMUP } from '../strategy.js';
 import { profitSettings } from '../institutional/profit.js';
 
 export const SCHEMA = 'trading-brain.strategy/1';
@@ -130,7 +131,7 @@ export function assignStrategy(root, { key, instrument, frame }, at) {
 
 export function catalogueProfile(assignment, trigger, roles) {
   const frame = trigger ?? assignment.frame;
-  const requirements = Object.fromEntries([...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean)])].map(name => [name,44]));
+  const requirements = Object.fromEntries([...new Set([frame, ...Object.values(roles ?? {}).filter(Boolean)])].map(name => [name,name === frame ? WARMUP : 44]));
   return { definition: { frame }, requirements };
 }
 

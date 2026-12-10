@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SCHEMA, assignStrategy, decideCustom, lookup, parseStrategy, ruleValue, saveStrategy, terminalTasks, validateStrategy } from '../src/terminal/strategy.js';
+import { BUILT_IN, catalogueProfile, SCHEMA, assignStrategy, decideCustom, lookup, parseStrategy, ruleValue, saveStrategy, terminalTasks, validateStrategy } from '../src/terminal/strategy.js';
 import { configure, initialState, processBatch } from '../src/engine.js';
 import { ingestNative, createMultiData } from '../src/multi-timeframe/data.js';
 import { frames, GRACE, instrumentFor } from '../src/market.js';
@@ -76,6 +76,12 @@ test('salvataggio, revisione e copia conservano le assegnazioni di versione e sc
   root=structuredClone(root);
   assert.equal(lookup(root,'terminal@1').definition.version,1);
   assert.deepEqual(terminalTasks(root,'SPY',1).rows.map(row=>row.instrument),['GER40']);
+  assert.throws(() => assignStrategy(root,{key:BUILT_IN, instrument:'XAU/USD',frame:'M5'}, start), /oppure/);
+  assignStrategy(root,{key:BUILT_IN, instrument:'USA500',frame:'M15'},start);
+  const guided = row => catalogueProfile(row,'M5',{structure:'H1'});
+  assert.deepEqual(terminalTasks(root,'USA500',0,guided).rows.filter(row=>row.instrument==='USA500')
+    .map(row=>[row.frame,row.process]), [['H1',false],['M5',true]]);
+
 });
 
 test('dal warm-up a BUY, attesa di un Bid/Ask causale, TP parziale e TARGET con libro in pareggio', () => {

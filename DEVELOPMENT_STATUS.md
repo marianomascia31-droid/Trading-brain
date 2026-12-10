@@ -18,3 +18,7 @@ Dal commit `c5fb959`, il ramo `feature/v4-development` include Dashboard, barra 
 ## V4.0.2 RC · Esperienza operativa mobile
 
 Da `0c343a8` su `feature/v4-development`. Checkpoint `c98b61e`. Drawer destro, accessi rapidi personalizzabili, grafico M1 osservativo, catalogo, Signal Center con validità e trasferimento manuale, portafoglio broker in sola lettura predisposto. Il confronto delle 24 configurazioni su OHLC Pepperstone ha prodotto risultati serializzati identici alla 4.0.1. Build debug con firma compatibile e versionCode 40002. Restano da verificare il flusso fisico Android e il portafoglio reale sul gateway compatibile. [Rapporto e procedure](docs/v4-mobile-professional.md)
+
+## V4.0.3 RC · Terminale virtuale
+
+Baseline `919b9ce`, checkpoint `6ef106e` sul ramo `feature/v4-development`. Builder JSON con versioni, assegnazioni indipendenti dal grafico, contesto confermato, esecuzione paper con Bid/Ask cTrader osservati, Trade Monitor, giornale, bridge notifiche con apertura scheda. [Schema, esecuzioni e prerequisiti](docs/v403-virtual-terminal.md)
