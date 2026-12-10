@@ -53,6 +53,10 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
     const metrics = make('p', account ? 'Saldo ' + value(account.balance) + ' · Equity ' + value(account.equity) +
       (account.at ? ' · ' + date(account.at) : '') + (now - account.at > 60_000 ? ' · dato da aggiornare' : '') :
       'Saldo ed equity disponibili dopo la connessione al conto demo.');
+    if ($(target).tagName === 'P') {
+      $(target).textContent = account ? metrics.textContent : '';
+      return;
+    }
     const card = make('div', '');
     card.className = 'prof-card';
     card.append(make('h2', label + ' · sola lettura'), metrics);
@@ -61,7 +65,7 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
 
   function watchlist(state, quotes, now) {
     const rows = new Map(getMarket().rows.map(row => [row.id, row]));
-    const items = (state.scanner?.watch ?? []).filter(id => rows.has(id)).slice(0, 5).map(id => {
+    const items = (state.scanner?.watch ?? [getMarket().symbol]).filter(id => rows.has(id)).slice(0, 5).map(id => {
       const barSet = state.multiTimeframe?.[id]?.series;
       const bars = barSet?.M5?.display?.length ? barSet.M5.display : barSet?.M15?.display ?? [];
       const last = bars.at(-1), previous = bars.at(-2), quote = quotes[id];
@@ -148,10 +152,10 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
         make('p', 'Validazione indipendente pendente.' + (info.issue ? ' ' + info.issue : '')));
       const actions = make('div', '');
       actions.className = 'prof-controls';
-      for (const [name, value] of [['Copia ingresso', mark.reference], ['Copia stop', stop], ['Copia target', take], ['Copia lotto', info.lots],
+      for (const [caption, value] of [['Copia ingresso', mark.reference], ['Copia stop', stop], ['Copia target', take], ['Copia lotto', info.lots],
         ['Copia scheda', [label, name, SIGNAL_LABELS[status], date(mark.observedAt),
           ...rows.map(([key, value]) => key + ' ' + value)].join('\n')]]) {
-        if (value != null && (status === 'available' || name === 'Copia scheda')) actions.append(button(name, name === 'Copia scheda' ? () => copy(String(value)) : check(() => copy(String(value)))));
+        if (value != null && (status === 'available' || caption === 'Copia scheda')) actions.append(button(caption, caption === 'Copia scheda' ? () => copy(String(value)) : check(() => copy(String(value)))));
       }
       details.append(actions);
       if (status === 'available') card.append(button('Apri cTrader', check(openBroker)));

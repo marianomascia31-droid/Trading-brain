@@ -85,6 +85,7 @@ let running = false, rerun = false, credentialVersion = 0;
 let scannerCursor = 0, openingCursor = 0, lastPause = null, resumeAt = Date.now(), alertDispatch = null;
 const savedMarket = platform.readMarketSource();
 let marketSource = savedMarket.source, brokerAccount = savedMarket.account, brokerStatus = {}, switchingSource = 0;
+let lastMobileQuoteRender = 0;
 let loadingSource = null, sourceError = '', brokerWakeup, brokerWakeupAt = 0;
 const brokerApi = createBrokerClient();
 const sourceReady = () => marketSource === 'twelve' ? Boolean(key) :
@@ -230,7 +231,11 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
     const previous = brokerStatus;
     brokerStatus = status;
     simulator.brokerUpdated();
-    renderShellSummary();
+    const statusChanged = previous.connected !== status.connected || previous.selected !== status.selected || previous.error !== status.error;
+    if (statusChanged || liveTab === 'connection' || Date.now() - lastMobileQuoteRender >= 4000) {
+      lastMobileQuoteRender = Date.now();
+      renderShellSummary();
+    }
     if (liveTab === 'monitor') void refreshPortfolio();
     if (marketSource !== 'ctrader' || loadingSource) return;
     scheduleBrokerResume();
@@ -266,7 +271,15 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
       if (current?.usedMinute !== before?.usedMinute || current?.retryAt !== before?.retryAt || current?.pending !== before?.pending) render();
     }
     renderBrokerQuote();
-    if (liveTab === 'scanner') renderLivePanels();
+    if (liveTab === 'scanner' && (statusChanged || Date.now() - lastMobileQuoteRender < 50)) renderLivePanels();
+    if (liveTab === 'chart') {
+      const currentQuote = liveQuotes()[id], now = Date.now();
+      if (currentQuote?.at <= now && now - currentQuote.at <= 15_000 &&
+          Number.isFinite(currentQuote.bid) && Number.isFinite(currentQuote.ask)) {
+        $('last').textContent = format(id, (currentQuote.bid + currentQuote.ask) / 2);
+        $('price-source').textContent = 'Medio Bid/Ask';
+      } else if ($('price-source').textContent === 'Medio Bid/Ask') render();
+    }
     if ($('instrument-sheet').open && (status.selected !== previous.selected || status.connected !== previous.connected ||
         Object.keys(status.symbols ?? {}).join() !== Object.keys(previous.symbols ?? {}).join())) mobile.catalog();
   },
@@ -287,6 +300,7 @@ setInterval(() => {
 setInterval(() => {
   void refreshChart();
   void refreshBrokerMinutes();
+  if (liveTab === 'signals' && platform.visible()) renderShellSummary();
 }, 12_000);
 const oauthReturn = new URL(location.href);
 const returnedFromBroker = oauthReturn.searchParams.has('broker');
@@ -352,9 +366,14 @@ function renderLivePanels() {
     const paused = state.monitoring?.paused;
     const valid = monitoring.lastCycle && !monitoring.interrupted && !inBacktest();
     const watch = (state.scanner?.watch ?? []).filter(supported);
+    const observations = [...new Set([id, ...watch])].map(symbol => state.radar?.[symbol]).filter(Boolean);
+    const latestQuote = Math.max(0, ...[id, ...watch].map(symbol => liveQuotes()[symbol]?.at ?? 0));
+    const count = observations.filter(item => item.observedAt <= now && now - item.observedAt <= ENTRY_AGE &&
+      ['forming', 'confirmed'].includes(item.state)).length;
     $('monitor-state').textContent = (paused ? 'Scanner sospeso · uscite paper ancora monitorabili' :
       valid ? 'Monitoraggio disponibile con app visibile' : 'In attesa di un ciclo con feed disponibile') +
       ' · ' + (watch.join(', ') || 'nessuno strumento in watchlist') + ' · ultimo ciclo ' + date(monitoring.lastCycle) +
+      ' · ultimo Bid/Ask ' + date(latestQuote || null) + ' · setup recenti ' + count +
       ' · prossima rotazione secondo budget e chiusura candele';
     $('monitor-start').disabled = !store || !paused;
     $('monitor-stop').disabled = !store || Boolean(paused);
@@ -513,6 +532,7 @@ function renderShellSummary() {
       (broker ? ' · Gateway Render · ' + (brokerStatus.authorized ? 'OAuth autorizzato' : 'OAuth da collegare') : '');
     $('connection-session').textContent = brokerConnectionMessage(brokerStatus, savedMarket.source === 'ctrader' ? savedMarket.account : null);
     $('system-key').hidden = broker;
+    $('connection-open-app').hidden = !androidShell;
   }
   $('guide-broker').hidden = brokerStatus.connected && Boolean(brokerStatus.selected);
   const selectedAccount = sourceReady() && broker && brokerStatus.account ? {
@@ -540,6 +560,9 @@ function renderShellSummary() {
       (connected ? (broker ? ' · sessione disponibile' : ' · chiave configurata') : broker ? ' · in attesa della sessione' : key ? ' · offline' : ' · configurazione richiesta');
     const now = Date.now();
     const account = dailyDashboard(state.paperCapital, state.riskGuard, now, id, trade => reliableMark(state, trade, now));
+    $('home-paper-metrics').hidden = !account;
+    $('home-paper-setup').hidden = Boolean(account);
+    $('home-title').nextElementSibling.textContent = selectedAccount ? 'Conto demo' : 'Paper trading';
     $('home-equity').textContent = account ? eur.format(account.equity) : '—';
     $('home-capital').textContent = account ? eur.format(account.dayInitial) : '—';
     $('home-pnl').textContent = account ? eur.format(account.realized) : '—';
@@ -586,7 +609,12 @@ function render() {
   $('name').textContent = instrument.name;
   $('sub').textContent = instrument.label + ' · ' + (showMinute ? 'M1 · Solo grafico' : frame) + (marketSource === 'ctrader' ? ' · cTrader demo' : '');
   renderBrokerQuote();
-  $('last').textContent = last ? formatPrice(last.c) : '—';
+  const currentQuote = liveQuotes()[id], quoteNow = Date.now();
+  const livePrice = currentQuote?.at <= quoteNow && quoteNow - currentQuote.at <= 15_000 &&
+    Number.isFinite(currentQuote.bid) && Number.isFinite(currentQuote.ask) ? (currentQuote.bid + currentQuote.ask) / 2 : null;
+  $('last').textContent = formatPrice(livePrice ?? last?.c);
+  $('price-source').textContent = livePrice != null ? 'Medio Bid/Ask' : last ? 'Ultima candela' : '';
+  $('chg').title = 'Variazione tra le ultime due candele visualizzate';
   $('chart-empty').hidden = bars.length > 0;
   $('chart-empty-label').textContent = sourceReady() ? 'In attesa di candele' : 'Serie non disponibile';
   $('chart-empty').querySelector('button').hidden = sourceReady();
@@ -599,6 +627,8 @@ function render() {
   $('onb').disabled = !store;
   $('decision-mode').disabled = !store;
   $('decision-mode').value = state.decisionMode ?? 'baseline';
+  $('chart-statusbar').querySelector('[data-sheet=strategy-sheet] span').textContent =
+    $('decision-mode').selectedOptions[0]?.textContent.split(' · ')[0] ?? 'Strategia';
   if (liveTab === 'catalog') {
     for (const button of $('catalog-strategies').children) button.setAttribute('aria-pressed', String(button.dataset.strategy === $('decision-mode').value));
     const radar = state.radar?.[id];
@@ -675,7 +705,7 @@ function render() {
   $('feed').textContent = status + ' · ultimo dato ricevuto ' + date(info?.updatedAt ?? display?.lastResponse?.at) +
     ' · ultima chiusura ' + date(info?.lastConfirmed) + (info?.lastConfirmed == null ? '' :
       ' · ' + Math.max(0, Math.floor((Date.now() - info.lastConfirmed) / MINUTE)) + ' min fa') + (last?.displayOnly ? ' · prezzo solo grafico' : last?.provisional ? ' · prezzo provvisorio' : '');
-  $('chart-feed').textContent = (showMinute ? 'M1 · Solo grafico' : status.split(' · ')[0]) + ' · Dettagli feed';
+  $('chart-feed').textContent = showMinute ? 'M1 · Solo grafico' : status.split(' · ')[0];
 
   const study = studyFor(state, id, Date.now());
   const experimental = isExperimental(state), activeSeries = state.multiTimeframe?.[id];
@@ -1627,6 +1657,10 @@ for (const option of $('decision-mode').options) {
 }
 document.documentElement.classList.toggle('android-shell', androidShell);
 const mobileMoney = value => Number.isFinite(value) ? eur.format(value) : '—';
+$('connection-open-app').onclick = async () => {
+  try { await androidAction('openCtrader'); }
+  catch (error) { $('connection-session').textContent = error.message; }
+};
 const mobile = createOperationalMobile({ page: document, format, money: mobileMoney, date,
   getMarket: () => ({ source: marketSource, symbol: id, rows: instruments.filter(item =>
     marketSource !== 'ctrader' ? !item.brokerOnly : sourceReady() && Boolean(brokerStatus.symbols?.[item.id]))

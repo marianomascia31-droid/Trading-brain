@@ -121,6 +121,7 @@ try {
   }
   async function until(expression) {
     for (let i = 0; i < 3300; i++) {
+      assert.deepEqual(exceptions, []);
       if (await evaluate(expression)) return;
       await wait(100);
     }
@@ -223,8 +224,32 @@ try {
     assert.ok(await evaluate("!document.body.classList.contains('chart-expanded')"));
     await cmd('Emulation.setDeviceMetricsOverride',{mobile:true,width:320,height:780,deviceScaleFactor:2});
     await walk('backtest');await screenshot('07-strategy-lab-320');
+    await walk('settings');
+    await evaluate("document.querySelector('#shortcut-settings [value=catalog]').click();document.querySelector('#shortcut-settings [value=backtest]').click()");
+    assert.ok(await evaluate("document.querySelector('#app-mode [data-mode=backtest]') && !document.querySelector('#app-mode [data-mode=catalog]')"));
+    await evaluate("document.querySelector('#shortcut-settings [value=backtest]').click();document.querySelector('#shortcut-settings [value=catalog]').click()");
+    assert.ok(await evaluate("document.querySelector('#app-mode [data-mode=catalog]')"));
+    await evaluate(`(async () => {
+      const {createBrowserPlatform}=await import('./src/platform.js');
+      const store=await createBrowserPlatform('standalone').openBrokerState(101);
+      await store.update(root=>{
+        root.signals.push({ id:'fixture-ui-signal', positionId:'fixture-ui-position', instrument:'XAU/USD',
+          type:'BUY', direction:1, frame:'M5', score:82, reference:2300, observedAt:Date.now()-400000,
+          strategyVersion:'fixture', contributions:[], reason:'Esempio del collaudo con fixture',
+          manual:{ stop:2290,target:2320,ratio:2,brokerName:'XAUUSD',targets:[2310,2315,2320] }
+        });
+      });
+      return true;
+    })()`);
+    await cmd('Page.reload');
+    await until("typeof window.tradingBrainBack === 'function' && document.getElementById('app-connection').textContent.includes('cTrader')");
+
     await walk('connection');await screenshot('08-connessione-320');
-    await walk('signals');await screenshot('09-segnali-320');
+    await walk('signals');
+    await until("document.getElementById('professional-signals').textContent.includes('Segnale scaduto')");
+    assert.ok(await evaluate("!document.getElementById('professional-signals').textContent.includes('Apri cTrader')"));
+    await evaluate("document.querySelector('#professional-signals summary').click()");
+    await screenshot('09-segnali-320');
     await walk('scanner');await screenshot('10-mercati-320');
     await evaluate("document.getElementById('monitor-stop').click()");
     await until("document.getElementById('monitor-state').textContent.includes('Scanner sospeso')");

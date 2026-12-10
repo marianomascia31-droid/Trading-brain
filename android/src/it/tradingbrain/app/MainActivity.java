@@ -135,6 +135,10 @@ public final class MainActivity extends Activity {
     private static boolean validCategory(String value) {
         return "market".equals(value) || "signals".equals(value) || "system".equals(value);
     }
+    private static boolean validRoute(String value) {
+        return validCategory(value) || "macro".equals(value) || "connection".equals(value) ||
+            "capital".equals(value) || "notifications".equals(value);
+    }
     private static Map<String,String> responseHeaders() {
         Map<String,String> headers = new HashMap<>();
         headers.put("X-Content-Type-Options","nosniff");
@@ -188,7 +192,9 @@ public final class MainActivity extends Activity {
         if (recent.contains(safe)) return true;
         if (recent.length() > 13000) recent = recent.substring(4400);
         seen.edit().putString("recent", recent + safe + "\n").apply();
-        Intent show = new Intent(this, MainActivity.class).setAction("it.tradingbrain.OPEN_NOTICE").putExtra("section", category);
+        String destination = data.optString("route", category);
+        Intent show = new Intent(this, MainActivity.class).setAction("it.tradingbrain.OPEN_NOTICE")
+            .putExtra("section", validRoute(destination) ? destination : category);
         PendingIntent route = PendingIntent.getActivity(this, id.hashCode(), show, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String title = bounded(data.getString("title"),100), body = bounded(data.getString("body"),600);
         Notification notification = new Notification.Builder(this, category).setSmallIcon(R.drawable.ic_notification)
@@ -327,7 +333,7 @@ public final class MainActivity extends Activity {
         sendRoute();
     }
     private void sendRoute() {
-        if (port != null && validCategory(notificationRoute)) {
+        if (port != null && validRoute(notificationRoute)) {
             sendStatus("section", notificationRoute);
             notificationRoute = null;
         }

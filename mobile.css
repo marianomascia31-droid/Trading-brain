@@ -45,3 +45,8 @@ html.android-shell #app-header,html.android-shell #app-mode{padding-top:0;paddin
 #home-watchlist small{display:block;color:var(--mu);font-size:.77rem}
 #home-watchlist button{margin-bottom:4px}
 #view-notifications #alerts-inbox,#view-monitor #trade-monitor{padding-inline-start:18px}
+#home-paper-metrics{padding:9px 12px}
+#home-paper-metrics .equity-metrics{margin:0;padding:0;border:0}
+#home-paper-metrics .equity-metrics strong{display:block;margin-top:3px}
+#price-source{font-size:.7rem;line-height:1.15;color:var(--mu);margin-top:2px}
+#chart-statusbar button span{min-width:0;white-space:normal;overflow-wrap:anywhere}

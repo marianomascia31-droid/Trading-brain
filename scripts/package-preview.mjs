@@ -11,7 +11,7 @@ const head = '<head>';
 if (!html.includes(head)) throw new Error('Tag head mancante');
 await mkdir(resolve(destination), { recursive: true });
 await mkdir(preview);
-const staticAssets = ['src', 'icons', 'manifest.webmanifest', 'sw.js', 'pwa-assets.js'];
+const staticAssets = ['src', 'icons', 'mobile.css', 'manifest.webmanifest', 'sw.js', 'pwa-assets.js'];
 for (const name of staticAssets) {
   await cp(join(root, name), join(preview, name), { recursive: true, errorOnExist: true, force: false });
 }

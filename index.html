@@ -342,12 +342,12 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <main id="app-page">
 <section id="view-home" class="app-screen" aria-labelledby="home-title">
   <div class="page-heading"><h1 id="home-title">Dashboard</h1><span class="context-chip">Conto paper</span></div>
-  <article class="equity-card">
-    <span class="field-label">Equity simulata</span><strong id="home-equity">—</strong>
-    <div class="equity-metrics"><div><span class="field-label">Capitale a inizio giornata</span><b id="home-capital">—</b></div><div><span class="field-label">P&amp;L realizzato oggi</span><b id="home-pnl">—</b></div></div>
-    <p id="home-account-info">Il capitale paper non è ancora configurato.</p>
+  <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p><p id="home-broker-metrics"></p></div><button type="button" data-route="connection"><span>Apri</span></button></article>
+  <article class="equity-card" id="home-paper-metrics" hidden>
+    <div class="equity-metrics"><div><span class="field-label">Equity paper</span><strong id="home-equity">—</strong></div><div><span class="field-label">P&amp;L paper oggi</span><b id="home-pnl">—</b></div></div>
+    <p id="home-account-info"></p><span id="home-capital" hidden></span>
   </article>
-  <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p></div><button type="button" data-route="connection"><span>Apri</span></button></article><div id="home-broker-metrics"></div><button type="button" data-sheet="guide-sheet">Configurazione guidata</button>
+  <div class="prof-controls"><button type="button" data-sheet="guide-sheet">Configurazione guidata</button><button type="button" data-route="capital" id="home-paper-setup">Capitale paper</button></div>
   <section class="dashboard-section"><h2>Watchlist</h2><div id="home-watchlist" class="home-list"></div></section>
   <section class="dashboard-section" aria-labelledby="quick-title"><h2 id="quick-title">Accesso rapido</h2>
   <div class="quick-grid"><button type="button" data-route="scanner"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Scanner</span></button><button type="button" data-route="chart"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg><span>Grafici</span></button><button type="button" data-route="research"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>AI Intelligence</span></button><button type="button" data-route="macro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v15H5z M8 3v4m8-4v4M5 10h14m-10 4h3m2 0h2"/></svg><span>Macro Center</span></button><button type="button" data-route="backtest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8"/></svg><span>Strategy Lab</span></button><button type="button" data-route="capital"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z M12 8v5m0 3h.01"/></svg><span>Gestione rischio</span></button></div></section>
@@ -359,7 +359,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <header>
   <button id="menu" aria-label="Scegli strumento" aria-controls="instrument-sheet" aria-haspopup="dialog">⌄</button>
   <div><div id="name"></div><div id="sub"></div><div id="chart-signal"></div></div>
-  <div id="px"><div id="last"></div><div id="chg"></div></div>
+  <div id="px"><div id="last"></div><div id="price-source"></div><div id="chg"></div></div>
 
 </header>
 <div class="bar" id="tfs"></div>
@@ -743,7 +743,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <p id="broker-account-info"></p><details class="broker-technical"><summary>Quotazioni, specifiche e diagnostica</summary>
   <p id="broker-prices"></p><p id="broker-spec-info"></p><p id="broker-diagnostics"></p></details>
 </details>
-<p id="connection-session" role="status"></p><p id="connection-last"></p><div class="inline-actions"><button type="button" id="broker-refresh">Verifica connessione</button><button type="button" data-proxy="key" id="system-key">Chiave Twelve Data</button></div></div></section><section id="view-macro" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Macro Center</h1></div><details id="macro-center">
+<p id="connection-session" role="status"></p><p id="connection-last"></p><div class="inline-actions"><button type="button" id="broker-refresh">Verifica connessione</button><button type="button" data-proxy="key" id="system-key">Chiave Twelve Data</button><button type="button" id="connection-open-app" hidden>Apri cTrader</button></div></div></section><section id="view-macro" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Macro Center</h1></div><details id="macro-center">
   <summary>Macro e intermarket · sperimentale</summary>
   <label>Modalità <select id="intelligence-mode"><option value="technical">Solo tecnica</option><option value="macro">Tecnica + macro</option><option value="intermarket">Tecnica + intermarket</option><option value="full">Intelligence completa</option></select></label>
   <label><input id="intelligence-required" type="checkbox"> Richiedi dati per i nuovi ingressi</label>

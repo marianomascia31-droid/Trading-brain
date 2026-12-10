@@ -115,6 +115,13 @@ export function alertText(event, date = value => new Date(value).toLocaleString(
   return { title, body };
 }
 
+export function alertRoute(type) {
+  if (type === 'macro') return 'macro';
+  if (['connection', 'feed'].includes(type)) return 'connection';
+  if (['halt', 'loss', 'goal'].includes(type)) return 'capital';
+  return type === 'test' ? 'notifications' : 'signals';
+}
+
 export function localAlertAdapter(browser = globalThis) {
   return {
     id: 'local',

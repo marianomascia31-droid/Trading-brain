@@ -1,4 +1,4 @@
-import { alertText } from './live/alerts.js';
+import { alertRoute, alertText } from './live/alerts.js';
 
 export const androidShell = /\bTradingBrainAndroid\//.test(globalThis.navigator?.userAgent ?? '');
 let port, notificationPermission='default', exportBusy=false, waiting=null, permissionReply;
@@ -23,7 +23,8 @@ if(androidShell && globalThis.addEventListener) globalThis.addEventListener('mes
     else if(message.type==='actionAck')actions.get(message.id)?.(message.ok, message.reason);
     else if(message.type==='exportAck')waiting?.(message.value);
     else if(message.type==='section'){
-      const route = message.value === 'market' ? 'macro' : 'signals';
+      const known = ['macro', 'signals', 'connection', 'capital', 'notifications'];
+      const route = known.includes(message.value) ? message.value : message.value === 'market' ? 'macro' : 'signals';
       globalThis.dispatchEvent(new CustomEvent('trading-brain-route', { detail: route }));
     }
   };
@@ -40,7 +41,7 @@ export const nativeAlerts={
     });
   },
   async send(event){
-    const channel=['macro','forming'].includes(event.type)?'market':
+    const channel=event.type==='macro'?'market':
       ['feed','loss','goal','connection','halt'].includes(event.type)?'system':'signals';
     return new Promise((resolve,reject)=>{
       const done=ok=>{
@@ -50,7 +51,7 @@ export const nativeAlerts={
       };
       const timer=setTimeout(()=>done(false),3000);
       alertReplies.set(event.id,done);
-      try{post({type:'notify',id:event.id,channel,...alertText(event)});}catch{done(false);}
+      try{post({type:'notify',id:event.id,channel,route:alertRoute(event.type),...alertText(event)});}catch{done(false);}
     });
   }
 };
