@@ -21,7 +21,7 @@ export async function exchangeToken(settings, params, fetcher = globalThis.fetch
     throw reauthorization();
   }
   if (status >= 400 || !result || result.errorCode || typeof result.accessToken !== 'string' || typeof result.refreshToken !== 'string' || !(Number(result.expiresIn) > 0)) {
-    throw new Error('Scambio OAuth cTrader non riuscito');
+    throw Object.assign(new Error('Rinnovo OAuth cTrader temporaneamente indisponibile'), { code: 'BROKER_OAUTH', status: 503 });
   }
   return { access: result.accessToken, refresh: result.refreshToken, expiry: Date.now() + Number(result.expiresIn) * 1000 };
 }
@@ -37,13 +37,20 @@ export function demoAccounts(result, allowed) {
 
 export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now,
   selected = null, refresh = current => exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: current.refresh }, fetcher),
-  rememberAccount = async () => {}
+  rememberAccount = async () => {}, diagnostic = () => {}
 } = {}) {
   let tokens = credentials, chosen = settings.allowed.has(selected) ? selected : null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
   let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
   let fxPairs = {}, fxQuotes = {};
   let metadataJob, metadataDue = 0, metadataGeneration = 0;
   let needsAuthorization = false, forceRefresh = false;
+  let phase = 'websocket', phaseAt = now(), failedPhase = null;
+  function setPhase(next, outcome = 'start') {
+    const at = now();
+    diagnostic({ phase, next, outcome, ms: Math.max(0, at - phaseAt) });
+    phase = next;
+    phaseAt = at;
+  }
   let nextReconnect = 0, retry = 0, lastAccountRequest = null, accountJob, selecting = false;
   const wire = protocol({
     onSpot(event) {
@@ -61,6 +68,10 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     },
     onTokenInvalidated() { forceRefresh = true; },
     onDisconnect() {
+      if (active && !closed) {
+        failedPhase = 'websocket';
+        setPhase('backoff', 'disconnected');
+      }
       active = false;
       metadataGeneration++;
       quotes = {};
@@ -125,12 +136,15 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       active = false;
       if (reset) wire.close();
       async function renew() {
+        setPhase('oauth');
         tokens = await refresh(tokens);
         forceRefresh = false;
         wire.close();
       }
       async function authorize() {
+        setPhase('websocket');
         await wire.connect();
+        setPhase('authorization');
         await wire.ask('application', { clientId: settings.clientId, clientSecret: settings.clientSecret });
         accounts = demoAccounts(await wire.ask('accounts', { accessToken: tokens.access }), settings.allowed);
         if (!accounts.length) throw reauthorization();
@@ -150,6 +164,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       }
       if (closed) { wire.close(); throw new Error('Sessione demo scaduta'); }
       if (chosen !== null) {
+        setPhase('metadata');
         const catalog = await wire.ask('symbols', accountPayload());
         metadataGeneration++;
         metadataJob = null;
@@ -166,15 +181,22 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         }
       }
       active = true;
+      failedPhase = null;
+      setPhase('ready', 'success');
       error = null;
       retry = 0;
       nextReconnect = 0;
       age = now();
     }).catch(failure => {
       active = false;
+      failedPhase = phase;
+      failure.phase = failedPhase;
+      setPhase('backoff', 'failure');
       needsAuthorization = failure.code === 'BROKER_REAUTH';
       error = needsAuthorization ? 'Autorizzazione cTrader da rinnovare' :
-        failure.code === 'BROKER_ACCESS' ? 'Riconnessione cTrader in corso' : failure.message;
+        failure.code === 'BROKER_ACCESS' ? 'Riconnessione cTrader in corso' :
+        failure.code === 'BROKER_STORE' ? 'Archivio sessioni temporaneamente indisponibile' :
+        'Fase cTrader temporaneamente indisponibile';
       wire.close();
       throw failure;
     }).finally(() => { inFlight = null; if (!active && !closed) schedule(); });
@@ -259,13 +281,18 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         await accountSnapshot();
       } finally { selecting = false; }
     },
-    async status() {
-      if ((!active || forceRefresh || now() + minute >= tokens.expiry) && !inFlight && !timer && !needsAuthorization) { try { await ready(); } catch { /* Return the connection status. */ } }
-      if (active) {
+    async status({ deferred = false } = {}) {
+      const reconnect = !active || forceRefresh || now() + minute >= tokens.expiry;
+      if (reconnect && !inFlight && !timer && !needsAuthorization) {
+        const job = ready().catch(() => {});
+        if (!deferred) await job;
+      }
+      const connected = active && (!deferred || !reconnect);
+      if (connected) {
         void accountSnapshot();
         if (now() >= metadataDue) void readSymbolDetails();
       }
-      return { connected: active, needsAuthorization, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
+      return { connected, phase: needsAuthorization ? 'authorization' : connected ? 'ready' : phase, failedPhase, needsAuthorization, accounts, selected: chosen, symbols, quotes, account: lastAccount ?? null,
         fx: Object.fromEntries(Object.entries(fxPairs).flatMap(([currency, pair]) => {
           const quote = fxQuotes[currency], mid = quote && (quote.bid + quote.ask) / 2;
           return quote?.at && mid > 0 ? [[currency, { rate: pair.inverse ? 1 / mid : mid, at: quote.at, pair: pair.label }]] : [];

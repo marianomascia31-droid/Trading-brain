@@ -64,7 +64,9 @@ export function readSettings(env = process.env) {
 }
 
 export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot,
-  vault = settings.persistence ? createSessionVault(settings.persistence) : null } = {}) {
+  vault = settings.persistence ? createSessionVault(settings.persistence) : null,
+  diagnostic = process.env.RENDER === 'true' ? event => console.info(JSON.stringify({ component: 'broker', ...event })) : () => {}
+} = {}) {
   const requestOrigin = settings.origin ?? 'http://localhost';
   const pending = new Map();
   let active;
@@ -86,7 +88,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     // Keep an uncommitted rotation in RAM so retrying the storage write never consumes another token.
     let rotation;
     const session = sessionFactory(settings, record.tokens, {
-      fetcher, selected: record.selected,
+      fetcher, selected: record.selected, diagnostic,
       refresh: async previous => {
         let revoked = false;
         const current = await vault.update(id, async saved => {
@@ -117,7 +119,9 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     const current = restored.get(id);
     if (current && Date.now() - current.verifiedAt < STORE_CHECK) return current;
     if (!restoring.has(id)) {
+      const started = Date.now();
       const loading = vault.read(id).then(record => {
+        if (!current || !record) diagnostic({ phase: 'vault', outcome: record ? 'restored' : 'absent', ms: Date.now() - started });
         if (!record || record.needsAuthorization) {
           current?.demo.close();
           restored.delete(id);
@@ -127,6 +131,9 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         next.verifiedAt = Date.now();
         restored.set(id, next);
         return next;
+      }, error => {
+        diagnostic({ phase: 'vault', outcome: 'failure', ms: Date.now() - started });
+        throw error;
       }).finally(() => restoring.delete(id));
       restoring.set(id, loading);
     }
@@ -152,6 +159,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     try { url = new URL(req.url, requestOrigin); }
     catch { json(res, 400, { error: 'Richiesta non valida' }); return; }
     if (url.origin !== requestOrigin) { json(res, 400, { error: 'Richiesta non valida' }); return; }
+    let phase = 'gateway';
     try {
       if (url.pathname === '/healthz' && ['GET', 'HEAD'].includes(req.method)) {
         json(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });
@@ -220,7 +228,9 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         } catch { redirect(res, '/?broker=denied', [clear]); }
         return;
       }
+      phase = 'vault';
       const authenticated = await authenticatedSession(req);
+      phase = action === 'status' || action === 'account' ? 'authorization' : 'data';
       if (action === 'status' && req.method === 'GET' && !authenticated) {
         json(res, 200, { configured: true, connected: false, authorized: false, ...(vault ? {
           persistent: true, needsAuthorization: Boolean(vault.browserId(cookieValue(req, sessionCookie)))
@@ -231,9 +241,11 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       authenticated.expires = Date.now() + THIRTY_MINUTES;
       const demo = authenticated.demo;
       if (action === 'status' && req.method === 'GET') {
-        const status = await demo.status();
+        const deferred = req.headers.prefer === 'respond-async';
+        const status = await demo.status({ deferred });
         let cookies;
         if (vault && !status.needsAuthorization && Date.now() - authenticated.cookieAt >= COOKIE_RENEWAL) {
+          phase = 'vault';
           if (!await vault.touch(authenticated.id)) throw reauthorization();
           authenticated.cookieAt = Date.now();
           cookies = { 'Set-Cookie': cookie(sessionCookie, vault.browserCookie(authenticated.id), SESSION_SECONDS) };
@@ -272,14 +284,15 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (failure.code === 'ENOENT') { json(res, 404, { error: 'Pagina non disponibile' }); return; }
       const status = [401, 403, 409, 422, 429, 502, 504].includes(failure.status) ? failure.status : 503;
       const backoff = failure.retryAt > Date.now() ? Math.ceil((failure.retryAt - Date.now()) / 1000) : 3;
-      const diagnostic = {
+      const diagnostics = {
         401: ['BROKER_REAUTH', 'Autorizzazione cTrader da rinnovare'],
         403: ['BROKER_ACCOUNT', 'Conto demo non autorizzato'],
         409: ['BROKER_SWITCHING', 'Cambio conto demo in corso'],
         422: ['BROKER_SYMBOL', 'Strumento demo indisponibile'],
         429: ['BROKER_LIMIT', 'Limite richieste cTrader demo'],
         504: ['BROKER_TIMEOUT', 'Timeout della risposta Open API'],
-        503: failure.code === 'BROKER_STORE' ? ['BROKER_STORE', 'Archivio sessioni cTrader temporaneamente indisponibile'] : undefined
+        503: failure.code === 'BROKER_STORE' ? ['BROKER_STORE', 'Archivio sessioni cTrader temporaneamente indisponibile'] :
+          failure.code === 'BROKER_OAUTH' ? ['BROKER_OAUTH', 'Rinnovo OAuth cTrader temporaneamente indisponibile'] : undefined
       };
       const upstream = {
         BROKER_SERIES_MISMATCH: 'La serie Open API non corrisponde a conto, strumento o timeframe richiesti',
@@ -287,11 +300,14 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         BROKER_UPSTREAM_REJECTED: 'Open API ha rifiutato la richiesta cTrader'
       };
       const [code, error] = (status === 422 && failure.code === 'BROKER_FX' ?
-        ['BROKER_FX', 'Coppia o calendario per il cambio storico cTrader indisponibile'] : diagnostic[status]) ??
+        ['BROKER_FX', 'Coppia o calendario per il cambio storico cTrader indisponibile'] : diagnostics[status]) ??
         (status === 502 && Object.hasOwn(upstream, failure.code) ? [failure.code, upstream[failure.code]] :
           ['BROKER_UNAVAILABLE', 'Dati cTrader demo temporaneamente indisponibili']);
       const providerCode = code === 'BROKER_UPSTREAM_REJECTED' ? failure.providerCode : undefined;
-      json(res, status, { code, error, ...(providerCode ? { providerCode } : {}) },
+      const upstreamPhase = ['websocket', 'authorization', 'metadata', 'oauth'].includes(failure.phase) ? failure.phase : phase;
+      const failurePhase = code === 'BROKER_STORE' ? 'vault' : code === 'BROKER_OAUTH' ? 'oauth' : upstreamPhase;
+      if (status >= 500) diagnostic({ phase: failurePhase, outcome: 'failure', status, code });
+      json(res, status, { code, error, ...([503, 504].includes(status) ? { phase: failurePhase } : {}), ...(providerCode ? { providerCode } : {}) },
         status === 429 ? { 'Retry-After': String(backoff) } : {});
     }
   });

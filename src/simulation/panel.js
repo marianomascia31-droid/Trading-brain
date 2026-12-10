@@ -244,6 +244,19 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   form.addEventListener('input', refreshPreflight);
   form.addEventListener('change', refreshPreflight);
   const status = text => { $('simulation-status').textContent = text; };
+  let runningRecovery;
+  async function recoverBroker(account, signal) {
+    if (!runningRecovery || runningRecovery.signal?.aborted || runningRecovery.account !== account) {
+      // Concurrent OHLC frames share recovery. The cancelled request's own deadline must not cancel the backtest.
+      const owner = signal ?? new AbortController().signal;
+      const job = connectSimulationBroker(broker, owner, status).then(ready => {
+        if (ready !== account) throw new Error('Conto demo cambiato durante il ripristino');
+      });
+      runningRecovery = { account, signal, job };
+      try { await job; }
+      finally { if (runningRecovery?.job === job) runningRecovery = null; }
+    } else await runningRecovery.job;
+  }
   function pause() {
     clearInterval(timer);
     timer = null;
@@ -653,7 +666,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const cached = specCache.get(key);
     const pending = cached?.until > Date.now() ? cached.pending : createHistoricalQueue({
       read: request => broker.client.specification(symbol, request.signal)
-    }).read({ instrument: broker.instrument(symbol), signal }, event => {
+    }, { recover: (_error, signal) => recoverBroker(account, signal) }).read({ instrument: broker.instrument(symbol), signal }, event => {
       if (signal && event.phase === 'waiting') acquisitionProgress('Specifiche cTrader', null, null, event);
     });
     specCache.set(key, { pending, until: Date.now() + 30_000 });
@@ -973,7 +986,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
                 const exchange = createHistoricalQueue({ read: request => broker.client.conversionHistory({
                   currency: instrument.quoteCurrency, account, from: request.from, before: request.before,
                   limit: request.limit, signal: request.signal
-                }) });
+                }) }, { recover: (_error, signal) => recoverBroker(account, signal) });
                 $('sim-acquisition-progress').value = 0;
                 $('sim-acquisition-diagnostics').textContent = '';
                 try {
@@ -1104,11 +1117,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         }
         dataset = importCsv(content, csvInstrument, options.frame);
       } else {
-        if (source === 'ctrader' && broker.account() !== account) throw new Error('Conto demo cambiato. Avvia un nuovo backtest.');
+        if (source === 'ctrader' && broker.account() !== account) await recoverBroker(account, signal);
         const cache = await getHistoryCache(account);
         if (cacheVolatile) $('sim-acquisition-diagnostics').textContent = 'IndexedDB non disponibile · cache valida in questa pagina';
         const authorized = source === 'ctrader' ? { sourceName: 'cTrader demo (OHLC provider)', read: request => {
-          if (broker.account() !== account) throw new Error('Conto demo cambiato');
+          if (broker.account() != null && broker.account() !== account) throw new Error('Conto demo cambiato');
           historyAttempts++;
           return broker.client.read(request);
         } } : { read: request => {
@@ -1117,6 +1130,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
           return adapter.read(request);
         } };
         dataset = await acquireSimulationHistory(authorized, instrument, options, { cache, reuse, signal,
+          queueOptions: source === 'ctrader' ? { recover: (_error, signal) => recoverBroker(account, signal) } : undefined,
           onProgress: (...items) => { if (current === generation) acquisitionProgress(...items); } });
       }
       if (current !== generation) return;

@@ -3,41 +3,51 @@ import { brokerBarStatus, brokerClosingBars } from './calendar.js';
 
 const retry = value => /^\d+$/.test(value ?? '') ? Number(value) * 1000 : null;
 
+export const brokerPhaseLabels = {
+  gateway: 'Risveglio del servizio Render', vault: 'Ripristino sessione Upstash', oauth: 'Rinnovo OAuth cTrader',
+  websocket: 'Connessione WebSocket cTrader', authorization: 'Autenticazione conto demo',
+  metadata: 'Sincronizzazione strumenti cTrader', backoff: 'Attesa prima della riconnessione',
+  ready: 'Conto demo pronto', data: 'Acquisizione dati cTrader'
+};
+
 const brokerError = (kind, message, fields) => Object.assign(new Error(message), { kind, ...fields });
 
 export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/broker/', timeoutMs = 16_000) {
   let pausedUntil = 0, requestCount = 0, statusRequest;
-  async function call(path, { method = 'GET', signal, retrySession = true } = {}) {
+  async function call(path, { method = 'GET', signal, retrySession = true,
+    phase = 'data', limit = timeoutMs, headers } = {}) {
     const controller = new AbortController();
     const cancel = () => controller.abort(signal.reason === 'timeout' ? 'timeout' : 'cancelled');
     if (signal?.aborted) cancel();
     else signal?.addEventListener('abort', cancel, { once: true });
-    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
+    const timer = setTimeout(() => controller.abort('timeout'), limit);
     let response, value;
     try {
       requestCount++;
-      response = await fetcher(base + path, { method, signal: controller.signal, cache: 'no-store', credentials: 'same-origin' });
+      response = await fetcher(path === '/healthz' ? path : base + path,
+        { method, signal: controller.signal, cache: 'no-store', credentials: path === '/healthz' ? 'omit' : 'same-origin', headers });
       value = await response.json().catch(() => null);
     } catch {
-      if (!controller.signal.aborted) throw brokerError('network', 'Backend cTrader non raggiungibile');
+      if (!controller.signal.aborted) throw brokerError('network', brokerPhaseLabels[phase] + ' · rete non raggiungibile', { phase });
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
     }
     if (controller.signal.aborted) {
       const cancelled = controller.signal.reason === 'cancelled';
-      throw brokerError(cancelled ? 'cancelled' : 'timeout', cancelled ? 'Richiesta cTrader annullata o scaduta' : 'Timeout del gateway cTrader');
+      throw brokerError(cancelled ? 'cancelled' : 'timeout', cancelled ? 'Richiesta cTrader annullata' :
+        brokerPhaseLabels[phase] + ' · risposta oltre ' + limit / 1000 + ' s', { phase });
     }
-    if (!response.ok || !value) {
+    if (!response.ok || !value || path === '/healthz' && value.ok !== true) {
       const detail = value?.error ?? (response.status === 404 ? 'Backend cTrader non configurato' : 'Risposta backend cTrader non valida');
       const code = typeof value?.code === 'string' ? value.code : null;
       const provider = typeof value?.providerCode === 'string' ? ' · Open API ' + value.providerCode : '';
       const error = brokerError(response.status === 504 ? 'timeout' : response.ok ? 'validation' : 'http',
-        'HTTP ' + response.status + ' · ' + detail + provider, { status: response.status, httpStatus: response.status, code });
+        'HTTP ' + response.status + ' · ' + detail + provider, { status: response.status, httpStatus: response.status, code, phase: value?.phase ?? phase });
       if (response.status === 401 && code === 'BROKER_SESSION' && path !== 'status' && method === 'GET' && retrySession) {
         const status = await readStatus();
         if (status.authorized && !status.needsAuthorization) {
-          return call(path, { signal, retrySession: false });
+          return call(path, { signal, retrySession: false, phase, limit, headers });
         }
       }
       if (response.status === 429) {
@@ -51,11 +61,12 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
     return value;
   }
   function readStatus() {
-    statusRequest ??= call('status').finally(() => { statusRequest = null; });
+    statusRequest ??= call('status', { phase: 'vault', limit: 9000, headers: { Prefer: 'respond-async' } }).finally(() => { statusRequest = null; });
     return statusRequest;
   }
   return {
     status: readStatus,
+    health: signal => call('/healthz', { signal, phase: 'gateway', limit: 13_000 }),
     get requestCount() { return requestCount; },
     get retryAt() { return pausedUntil; },
     async connect() {
@@ -65,7 +76,7 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
           url.searchParams.get('scope') !== 'accounts') throw new Error('Link OAuth cTrader non valido');
       return url.href;
     },
-    select: id => call('account?id=' + encodeURIComponent(id), { method: 'POST' }),
+    select: (id, signal) => call('account?id=' + encodeURIComponent(id), { method: 'POST', signal, phase: 'authorization', limit: 40_000 }),
     disconnect: () => call('disconnect', { method: 'POST' }),
     conversionHistory: ({ currency, account, from, before, limit = 5000, signal }) =>
       call('fx-history?' + new URLSearchParams({ currency, account, from, before, limit }), { signal }),

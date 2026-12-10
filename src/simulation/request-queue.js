@@ -21,7 +21,7 @@ export const LIMIT_LABELS = {
   'provider-day': 'Quota giornaliera di Twelve Data'
 };
 
-export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait, concurrency = 1 } = {}) {
+export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait, concurrency = 1, recover } = {}) {
   const lanes = Array.from({ length: concurrency }, () => Promise.resolve());
   let lane = 0, brokerWait = 0;
   async function perform(request, notify) {
@@ -50,8 +50,13 @@ export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait, c
       }
       assertActive(signal);
       const limited = failure.kind === 'budget' || failure.status === 429;
-      const recoverable = ['network', 'timeout'].includes(failure.kind) || failure.httpStatus >= 500;
+      const permanent = ['BROKER_UPSTREAM_REJECTED', 'BROKER_OHLC_INVALID', 'BROKER_SERIES_MISMATCH'].includes(failure.code);
+      const recoverable = !permanent && (['network', 'timeout'].includes(failure.kind) || failure.httpStatus >= 500);
       if (!limited && !(recoverable && transient++ < 2)) throw failure;
+      if (!limited && recover && failure.code !== 'BROKER_TIMEOUT') {
+        await recover(failure, signal);
+        assertActive(signal);
+      }
       // Honor server or local deadlines. Repeated provider denials without a reported reset back off.
       const clock = now();
       const fallback = limited ? 60_000 : 1000 * 2 ** (transient - 1);

@@ -1,3 +1,4 @@
+import { brokerPhaseLabels } from './client.js';
 import { brokerCalendarLabel } from './calendar.js';
 
 export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect, onDisconnect, selectedInstrument }) {
@@ -12,7 +13,7 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
       'Saldo ' + format(last.account.balance) + ' · Equity stimata ' + format(last.account.equity) + ' ' + (last.account.currency ?? '') : '';
     const symbol = selectedInstrument(), quote = last?.quotes?.[symbol];
     const calendar = last?.symbols?.[symbol];
-    $('broker-diagnostics').textContent = [last?.error, last?.configured && (last.persistent ?
+    $('broker-diagnostics').textContent = [brokerPhaseLabels[last?.failedPhase ?? last?.phase], last?.error, last?.configured && (last.persistent ?
       'Sessione persistente lato server' : 'Sessione temporanea · archivio persistente non configurato'), last?.selected && calendar ?
       brokerCalendarLabel({ brokerCalendar: calendar.calendar, brokerCalendarInfo: calendar.calendarInfo }) : null].filter(Boolean).join(' · ');
     const spec = details?.symbol === symbol ? details.value : last?.symbols?.[symbol];
@@ -58,9 +59,9 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
       onStatus(last);
     } catch (error) {
       if (error.status === 404) last = { configured: false };
-      else if (error.code === 'BROKER_STORE') last = { ...last, configured: true, persistent: true, authorized: true, connected: false, quotes: {}, error: error.message };
-      else if (error.code === 'BROKER_REAUTH') last = { ...last, authorized: false, needsAuthorization: true, connected: false, quotes: {}, error: error.message };
-      else last = { ...last, connected: false, quotes: {}, error: error.message };
+      else if (error.code === 'BROKER_STORE') last = { ...last, configured: true, persistent: true, authorized: true, connected: false, quotes: {}, phase: error.phase, error: error.message };
+      else if (error.code === 'BROKER_REAUTH') last = { ...last, authorized: false, needsAuthorization: true, connected: false, quotes: {}, phase: error.phase, error: error.message };
+      else last = { ...last, connected: false, quotes: {}, phase: error.phase, error: error.message };
       onStatus(last);
     } finally { busy = false; show(); }
     return last;
