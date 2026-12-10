@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V4.0.2</title>
+<title>Trading Brain V4.0.3</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box}
@@ -348,6 +348,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
     <p id="home-account-info"></p><span id="home-capital" hidden></span>
   </article>
   <div class="prof-controls"><button type="button" data-sheet="guide-sheet">Configurazione guidata</button><button type="button" data-route="capital" id="home-paper-setup">Capitale paper</button></div>
+  <section class="prof-card"><h2>Assistente operativo</h2><p id="home-terminal-status"></p><button type="button" data-route="terminal">Strategie e monitoraggio</button></section>
   <section class="dashboard-section"><h2>Watchlist</h2><div id="home-watchlist" class="home-list"></div></section>
   <section class="dashboard-section" aria-labelledby="quick-title"><h2 id="quick-title">Accesso rapido</h2>
   <div class="quick-grid"><button type="button" data-route="scanner"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Scanner</span></button><button type="button" data-route="chart"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg><span>Grafici</span></button><button type="button" data-route="research"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>AI Intelligence</span></button><button type="button" data-route="macro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v15H5z M8 3v4m8-4v4M5 10h14m-10 4h3m2 0h2"/></svg><span>Macro Center</span></button><button type="button" data-route="backtest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8"/></svg><span>Strategy Lab</span></button><button type="button" data-route="capital"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z M12 8v5m0 3h.01"/></svg><span>Gestione rischio</span></button></div></section>
@@ -500,7 +501,52 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <h2>Opportunity Radar</h2><div id="signal-opportunities" class="home-list"></div>
   <div class="prof-controls"><button type="button" data-route="monitor">Trade Monitor</button><button type="button" data-route="decisions">Dettaglio decisioni</button></div>
 </section>
-<section id="view-monitor" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Trade Monitor</h1></div>
+<section id="view-terminal" class="app-screen mobile-detail" hidden>
+  <div class="page-heading"><h1>Strategy Builder</h1></div>
+  <section class="prof-card"><h2>Assistente</h2><p id="terminal-status" role="status"></p>
+    <div class="prof-controls"><label>Modalità <select id="terminal-mode"><option value="signals">Solo segnali</option><option value="paper">Paper automatico cTrader</option></select></label>
+    <button id="terminal-start" type="button">Avvia</button><button id="terminal-stop" type="button">Ferma</button>
+    <button data-route="capital" type="button">Capitale paper</button></div>
+    <p>Le nuove operazioni richiedono un feed disponibile. Con l’app in pausa il monitoraggio può interrompersi.</p>
+  </section>
+  <section class="prof-card"><h2>Assegnazioni</h2><div class="terminal-fields">
+    <label>Strategia e versione <select id="builder-version"></select></label>
+    <label>Mercato <select id="terminal-instrument"></select></label>
+    <label>Timeframe del catalogo <select id="terminal-timeframe"><option>M5</option><option selected>M15</option><option>H1</option><option>H4</option><option>D1</option></select></label>
+    <button id="terminal-assign" type="button">Applica al mercato</button>
+    <button type="button" data-route="catalog">Scegli nel catalogo</button></div>
+    <p>Le regole personalizzate e i profili con trigger fisso usano il proprio timeframe.</p><div id="terminal-assignments"></div>
+  </section>
+  <details class="prof-card"><summary>Crea, modifica o importa regole</summary>
+    <form id="builder-starter" class="terminal-fields">
+      <label>Nome <input name="title" maxlength="65" required></label>
+      <label>Timeframe <select name="timeframe"><option>M5</option><option>M15</option><option>H1</option><option>H4</option><option>D1</option></select></label>
+      <label>Direzione <select name="side"><option value="buy">BUY</option><option value="sell">SELL</option></select></label>
+      <label>Indicatore <select name="measure"><option value="close">Chiusura</option><option value="rsi">RSI 14</option><option value="adx">ADX</option><option value="natr">ATR %</option></select></label>
+      <label>Condizione <select name="operator"><option value="gt">Maggiore di</option><option value="lt">Minore di</option></select></label>
+      <label>Valore <input type="number" step="any" name="level" required></label>
+      <button>Prepara bozza</button>
+    </form>
+    <p>Formato JSON <code>trading-brain.strategy/1</code>. Una revisione crea una versione indipendente.</p>
+    <div class="prof-controls"><button id="builder-new" type="button">Nuova bozza</button><button id="builder-load" type="button">Carica selezionata</button>
+    <label>Importa JSON <input type="file" id="builder-file" accept=".json,application/json"></label></div>
+    <label>Regole JSON<textarea spellcheck="false" id="strategy-json" maxlength="65536" rows="12"></textarea></label>
+    <div class="prof-controls"><button id="builder-save" type="button">Salva come nuova</button><button id="builder-revise" type="button">Salva revisione</button>
+    <button id="builder-export" type="button">Esporta selezionata</button></div>
+    <div class="prof-controls"><label>ID nuova copia <input id="builder-duplicate-id" maxlength="40"></label><button id="builder-duplicate" type="button">Duplica bozza</button></div>
+  </details>
+  <p id="builder-status" role="status"></p>
+</section>
+<section id="view-journal" class="app-screen mobile-detail" hidden>
+  <div class="page-heading"><h1>Risultati paper</h1></div><p id="journal-status" role="status"></p>
+  <div class="prof-controls"><button type="button" id="journal-export">Esporta CSV paper</button>
+  <button type="button" data-route="backtest">Backtesting</button><button type="button" data-route="monitor">Conto demo</button></div>
+  <section class="prof-card"><h2>Conto virtuale</h2><dl id="journal-metrics"></dl><div id="journal-curve"></div></section>
+  <details class="prof-card"><summary>Ripartizione dei risultati</summary><div id="journal-groups"></div></details>
+  <section class="prof-card"><h2>Operazioni chiuse</h2><ol id="journal-trades"></ol>
+  <div class="prof-controls"><button type="button" id="journal-prev">Precedenti</button><button type="button" id="journal-next">Successive</button></div></section>
+</section>
+<section id="view-monitor" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Trade</h1></div>
   <div id="broker-portfolio" class="prof-card"></div>
   <h2>Posizioni paper</h2><p id="trade-monitor-status" role="status"></p>
   <ol id="trade-monitor"></ol>

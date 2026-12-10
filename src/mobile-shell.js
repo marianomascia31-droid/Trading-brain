@@ -3,8 +3,8 @@ import { defaultShortcuts, drawerGroups, normalizeShortcuts, shortcuts } from '.
 const PRIMARY = [...defaultShortcuts, 'more'];
 const OTHER = ['intelligence-menu', 'strategy-menu', 'operation-menu', 'system-menu',
   'connection', 'macro', 'research', 'catalog', 'profiles', 'execution', 'capital',
-  'notifications', 'diagnostics', 'settings', 'replay', 'backtest', 'monitor'];
-export const mobileRoutes = Object.freeze([...PRIMARY, ...OTHER, 'analysis', 'decisions']);
+  'notifications', 'diagnostics', 'settings', 'replay', 'backtest', 'terminal', 'scanner'];
+export const mobileRoutes = Object.freeze([...new Set([...PRIMARY, ...OTHER, 'analysis', 'decisions'])]);
 
 export function routeName(value) {
   if (value === 'live') return 'chart';
@@ -38,7 +38,7 @@ export function createMobileShell({ document: page, browser, show }) {
   const full = $('chart-full');
   const drawer = $('main-drawer');
   const pref = $('shortcut-settings');
-  const settingsKey = 'trading-brain-mobile-shortcuts';
+  const settingsKey = 'trading-brain-mobile-shortcuts-v403';
   const create = (tag, text) => Object.assign(page.createElement(tag), { textContent: text });
   const button = text => Object.assign(create('button', text), { type: 'button' });
   let tabs;

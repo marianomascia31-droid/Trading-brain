@@ -1,5 +1,9 @@
-const BUILD_VERSION = '4.0.2';
+const BUILD_VERSION = '4.0.3';
 const ASSETS = [
+  './src/terminal/strategy.js',
+  './src/terminal/execution.js',
+  './src/terminal/journal.js',
+  './src/terminal/panel.js',
   './src/mobile-shell.js',
   './src/mobile-preferences.js',
   './src/live/mobile-operational.js',

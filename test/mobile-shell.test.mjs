@@ -7,7 +7,7 @@ import { brokerConnectionMessage, mobileRoutes, primaryRoute, routeName } from '
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 
 test('navigazione mobile ha cinque destinazioni primarie, con dettaglio contestuale', () => {
-  assert.deepEqual(defaultShortcuts, ['home', 'chart', 'scanner', 'signals', 'catalog']);
+  assert.deepEqual(defaultShortcuts, ['home', 'chart', 'signals', 'monitor', 'journal']);
   assert.equal(primaryRoute('analysis', 'chart'), 'chart');
   assert.equal(primaryRoute('decisions', 'signals'), 'signals');
   assert.equal(primaryRoute('replay', 'home'), 'more');

@@ -5,12 +5,13 @@ export const shortcuts = Object.freeze({
   signals: ['Segnali', 'M3 13h4l3-7 4 13 3-6h4'],
   catalog: ['Strategie', 'm12 4 9 5-9 5-9-5zm9 10-9 5-9-5'],
   backtest: ['Lab', 'M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8'],
-  monitor: ['Posizioni', 'M4 6h16v13H4z M8 6V3h8v3 M4 11h16'],
+  monitor: ['Trade', 'M4 6h16v13H4z M8 6V3h8v3 M4 11h16'],
+  journal: ['Risultati', 'M4 19h16m-14-2v-6m6 6V5m6 12V8'],
   capital: ['Capitale', 'M3 6h18v13H3z M3 9h18m-6 6h3'],
   macro: ['Macro', 'M5 5h14v15H5z M8 3v4m8-4v4M5 10h14m-10 4h3m2 0h2'],
   research: ['AI', 'M7 7h10v10H7z M9 3v4m6-4v4m-6 10v4m6-4v4 M3 9h4m-4 6h4m10-6h4m-4 6h4']
 });
-export const defaultShortcuts = Object.freeze(['home', 'chart', 'scanner', 'signals', 'catalog']);
+export const defaultShortcuts = Object.freeze(['home', 'chart', 'signals', 'monitor', 'journal']);
 export function normalizeShortcuts(values) {
   const valid = Array.isArray(values) ? [...new Set(values.filter(value => Object.hasOwn(shortcuts, value)))] : [];
   return valid.length && valid.length <= 5 ? valid : [...defaultShortcuts];
@@ -20,9 +21,10 @@ export const drawerGroups = [
   ['Operatività', [
     ['Dashboard', 'home'], ['Grafico professionale', 'chart'], ['Market Scanner', 'scanner'],
     ['Opportunity Radar', 'signals', 'signal-opportunities'], ['Segnali', 'signals'],
-    ['Trade Monitor', 'monitor'], ['Storico operazioni', 'monitor', 'monitor-ledger']
+    ['Trade Monitor', 'monitor'], ['Risultati paper', 'journal'], ['Storico operazioni', 'monitor', 'monitor-ledger']
   ]],
   ['Strategie', [
+    ['Strategy Builder e assistente', 'terminal'],
     ['Strategia consigliata', 'catalog', 'strategy-recommendations'], ['Selezione automatica', 'catalog', 'strategy-auto'],
     ['Catalogo strategie', 'catalog'], ['Core Momentum', 'catalog', 'catalog-strategies'],
     ['Institutional Fusion', 'catalog', 'strategy-fusion'], ['Strategie sperimentali', 'catalog', 'catalog-strategies'],

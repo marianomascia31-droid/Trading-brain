@@ -56,7 +56,7 @@ function verify(series, candidates, source, asOf) {
   return proof;
 }
 
-function advanceSeries(state, frame, asOf, onUsed) {
+function advanceSeries(state, frame, asOf, onUsed, warmup = CONTEXT_WARMUP) {
   const { instrument } = state, series = state.series[frame];
   const available = new Map(series.native.map(bar => [bar.t, bar]));
   for (const source of SOURCES[frame]) {
@@ -102,7 +102,7 @@ function advanceSeries(state, frame, asOf, onUsed) {
   }
 
   // Late native history can warm indicators without rerunning emitted swing/BOS or signal events.
-  if (intelligence.history.length < CONTEXT_WARMUP) {
+  if (intelligence.history.length < warmup) {
     const head = intelligence.history[0];
     const prefix = nativeSegments.findLast(group => group[0].t < head.t && (group.at(-1).t >= head.t ||
       !hasGap(instrument, group.at(-1).end, head.t)))?.filter(bar => bar.t < head.t) ?? [];
@@ -132,7 +132,7 @@ function advanceSeries(state, frame, asOf, onUsed) {
   series.gap = gap;
 }
 
-export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt, targets = ASCENDING, onUsed } = {}) {
+export function ingestNative(state, frame, { bars, displayBars, validation, requestedAt, observedAt }, { asOf = observedAt, targets = ASCENDING, onUsed, warmups } = {}) {
   const series = frame === 'M1' && state.instrument.brokerSource ? state.series.M1 ??= newSeries() : state.series[frame];
   if (!series || !Number.isFinite(requestedAt) || !Number.isFinite(observedAt) ||
       requestedAt > observedAt || asOf < observedAt) throw new RangeError('Batch multi-timeframe non valido');
@@ -169,7 +169,7 @@ export function ingestNative(state, frame, { bars, displayBars, validation, requ
   series.error = null;
   if (frame === 'M1') return true;
   for (const target of targets) {
-    if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf, onUsed);
+    if (target === frame || SOURCES[target].includes(frame)) advanceSeries(state, target, asOf, onUsed, Math.max(CONTEXT_WARMUP, warmups?.[target] ?? 0));
   }
   return true;
 }

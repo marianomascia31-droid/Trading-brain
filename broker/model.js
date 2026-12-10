@@ -198,7 +198,7 @@ export function portfolioRows({ snapshot, catalog, pnl, history, at, currency })
     const gross = money(details.grossProfit, digits), swap = money(details.swap, digits), commission = money(details.commission, digits);
     const fee = details.pnlConversionFee == null ? 0 : money(details.pnlConversionFee, digits);
     const executionSide = side(row.tradeSide), volume = positive(details.closedVolume ?? row.filledVolume);
-    return { id: integer(row.dealId), symbol: symbol(integer(row.symbolId)),
+    return { id: integer(row.dealId), brokerPositionId:positive(row.positionId), symbol: symbol(integer(row.symbolId)),
       side: executionSide === 'BUY' ? 'SELL' : executionSide === 'SELL' ? 'BUY' : null,
       units: volume ? volume / 100 : null, price: numeric(details.entryPrice), exit: numeric(row.executionPrice),
       closedAt: positive(row.executionTimestamp), gross, swap, commission, conversionFee: fee };

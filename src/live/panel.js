@@ -228,6 +228,14 @@ export function createLivePanels(documentRoot, handlers) {
           ' · TP ' + price(item.instrument, item.target) + ' · durata ' + minutes(duration)),
         make('p', 'Lotto ' + (item.capitalPlan?.lots ?? '—') + ' · rischio iniziale ' + euro(item.capitalPlan?.initialRisk) +
           ' · ' + (isOpen ? 'P&L virtuale ' + euro(book?.markNet) : 'P&L realizzato ' + euro(item.capitalResult?.net))));
+      if (isOpen && item.entry) {
+        const observed = item.markQuote?.price ?? book?.markPrice;
+        row.append(make('p', 'Prezzo osservato ' + price(item.instrument, observed) +
+          (item.markQuote?.at ? ' · ' + date(item.markQuote.at) : '') +
+          (item.profit?.targets.length ? ' · ' + item.profit.targets.map((value,i) =>
+            'TP' + (i+1) + ' ' + price(item.instrument,value)).join(' · ') : '')));
+        if (item.ruleStatus) row.append(make('p', item.ruleStatus));
+      }
       if (isOpen && (!book || !reliable(book))) row.append(make('p', item.capitalReason ??
         root.multiTimeframe?.[item.instrument]?.series[item.frame]?.error?.message ??
         'Ultima valutazione non disponibile o da aggiornare'));

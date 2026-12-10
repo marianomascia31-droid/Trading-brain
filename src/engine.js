@@ -54,7 +54,7 @@ function openIntent(state, instrument, frame, bar, now, result, choice, strategy
   }));
 }
 
-function closePosition(state, position, bar, now, exit) {
+export function closePosition(state, position, bar, now, exit) {
   const result = ['SCORE_OPPOSTO', 'INVALIDAZIONE_STRUTTURALE', 'CAMBIO_SCENARIO', 'STOP_OUT',
     'DETERIORAMENTO_MOMENTUM', 'CAMBIO_REGIME'].includes(exit.reason) ?
     position.exitIntent : null;
@@ -117,6 +117,10 @@ export function processBatch(state, {
     const check = onEntryCheck && bar.t === last.t && bar.end > entryAfter ? code => onEntryCheck(code, bar) : null;
     if (position?.frame === frame) {
       check?.('position');
+      if (position.setup?.executionMode === 'quote') {
+        if (timely && position.status === 'open') onHold?.(position, bar, observedAt);
+        continue;
+      }
       const executionBar = brokerExecutionBar(instrument, frame, bar);
       if (position.status === 'pending' && Number.isFinite(position.setup?.expiresAt) && executionBar.t >= position.setup.expiresAt) {
         position.status = 'cancelled';

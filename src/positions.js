@@ -23,7 +23,7 @@ export function fillEntry(position, bar) {
     position.entry = null;
   }
 }
-export function protectiveExit(position, bar, scheduled, decisionDelay = 0) {
+export function applyPendingRisk(position, bar, decisionDelay = 0) {
   const targetUpdate = position.risk?.pendingTarget;
   if (targetUpdate && bar.t >= targetUpdate.observedAt + decisionDelay) {
     position.target = targetUpdate.price;
@@ -34,6 +34,9 @@ export function protectiveExit(position, bar, scheduled, decisionDelay = 0) {
     position.stop = position.direction > 0 ? Math.max(position.stop, trail.price) : Math.min(position.stop, trail.price);
     delete position.risk.pendingTrail;
   }
+}
+export function protectiveExit(position, bar, scheduled, decisionDelay = 0) {
+  applyPendingRisk(position, bar, decisionDelay);
   const { direction, stop, target } = position;
   const long = direction > 0;
   if (long ? bar.o <= stop : bar.o >= stop) return { price: bar.o, reason: 'STOP_GAP', at: bar.t };

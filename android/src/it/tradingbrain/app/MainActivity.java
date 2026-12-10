@@ -54,13 +54,14 @@ public final class MainActivity extends Activity {
     private File export;
     private FileOutputStream writing;
     private long written;
-    private String notificationRoute;
+    private String notificationRoute, notificationPosition;
+    private boolean resumed, bridgeReady;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         setNotificationChannels();
-        notificationRoute = getIntent().getStringExtra("section");
+        readNotice(getIntent());
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(16, 24, 39));
         if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -82,7 +83,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.2");
+        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.3");
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
@@ -114,7 +115,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) { closePort(); }
             @Override public void onPageFinished(WebView view, String url) {
-                if (trusted(Uri.parse(url))) connectBridge();
+                if (port == null && trusted(Uri.parse(url))) connectBridge();
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -161,10 +162,8 @@ public final class MainActivity extends Activity {
             }
         });
         web.postWebMessage(new WebMessage("TradingBrainAndroid", new WebMessagePort[]{channels[1]}), ORIGIN);
-        permissionStatus();
-        sendRoute();
     }
-    private void closePort() { if (port != null) { port.close(); port = null; } }
+    private void closePort() { bridgeReady = false; if (port != null) { port.close(); port = null; } }
     private void send(JSONObject payload) { if (port != null) port.postMessage(new WebMessage(payload.toString())); }
     private void sendStatus(String type, String value) {
         try { send(new JSONObject().put("type", type).put("value", value)); } catch (Exception ignored) { }
@@ -185,16 +184,22 @@ public final class MainActivity extends Activity {
         if (!notifyAllowed()) return false;
         String id = data.getString("id"), category = data.optString("channel");
         if (id.isEmpty() || id.length() > 350 || !validCategory(category)) return false;
+        NotificationChannel selectedChannel = getSystemService(NotificationManager.class).getNotificationChannel(category);
+        if (selectedChannel == null || selectedChannel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            throw new IllegalStateException("Canale notifiche disattivato nelle impostazioni Android.");
+        }
         android.content.SharedPreferences seen = getSharedPreferences("alerts", MODE_PRIVATE);
         String recent = seen.getString("recent","");
         String safe = Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
             .digest(id.getBytes(java.nio.charset.StandardCharsets.UTF_8)), Base64.NO_WRAP);
         if (recent.contains(safe)) return true;
         if (recent.length() > 13000) recent = recent.substring(4400);
-        seen.edit().putString("recent", recent + safe + "\n").apply();
+
         String destination = data.optString("route", category);
         Intent show = new Intent(this, MainActivity.class).setAction("it.tradingbrain.OPEN_NOTICE")
             .putExtra("section", validRoute(destination) ? destination : category);
+        String position = data.optString("positionId", "");
+        if (!position.isEmpty() && position.length() <= 240) show.putExtra("position", position);
         PendingIntent route = PendingIntent.getActivity(this, id.hashCode(), show, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String title = bounded(data.getString("title"),100), body = bounded(data.getString("body"),600);
         Notification notification = new Notification.Builder(this, category).setSmallIcon(R.drawable.ic_notification)
@@ -202,10 +207,33 @@ public final class MainActivity extends Activity {
             .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(route)
             .setWhen(Instant.now().toEpochMilli()).build();
         getSystemService(NotificationManager.class).notify(safe, 1, notification);
+        seen.edit().putString("recent", recent + safe + "\n").apply();
         return true;
     }
     private static String bounded(String value, int max) { return value.substring(0, Math.min(value.length(), max)); }
     private boolean exporting;
+
+    private void deliverWhenFocused(WebMessagePort expected, JSONObject data, long deadline) {
+        if (port == null || port != expected || isFinishing() || web.getUrl() == null ||
+                !trusted(Uri.parse(web.getUrl()))) return;
+        if ((!resumed || !hasWindowFocus()) && android.os.SystemClock.uptimeMillis() < deadline) {
+            web.postDelayed(() -> deliverWhenFocused(expected, data, deadline), 100);
+            return;
+        }
+        boolean delivered = false;
+        String reason = "Trading Brain deve essere in primo piano per ricevere notifiche locali.";
+        if (resumed && hasWindowFocus()) {
+            try {
+                delivered = notifyEvent(data);
+                if (!delivered) reason = "Controlla il permesso e il canale notifiche nelle impostazioni Android.";
+            } catch (IllegalStateException error) { reason = error.getMessage(); }
+            catch (Exception ignored) { reason = "Android non ha consegnato la notifica."; }
+        }
+        try {
+            send(new JSONObject().put("type","notifyAck").put("id",data.optString("id"))
+                .put("ok",delivered).put("reason",reason));
+        } catch (Exception ignored) { }
+    }
 
     private void handle(String raw) {
         if (raw == null || raw.length() > 210000) return;
@@ -214,11 +242,9 @@ public final class MainActivity extends Activity {
             JSONObject data = new JSONObject(raw);
             kind = data.getString("type");
             switch (kind) {
-                case "hello": permissionStatus(); break;
+                case "hello": bridgeReady = true; permissionStatus(); sendRoute(); break;
                 case "notify":
-                    boolean delivered=false;
-                    try { delivered=hasWindowFocus() && notifyEvent(data); } catch (RuntimeException ignored) { }
-                    send(new JSONObject().put("type","notifyAck").put("id",data.optString("id")).put("ok",delivered));
+                    deliverWhenFocused(port, data, android.os.SystemClock.uptimeMillis() + 2500);
                     break;
                 case "askPermission":
                     if (Build.VERSION.SDK_INT >= 33 && !notifyAllowed())
@@ -329,17 +355,25 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        notificationRoute = intent.getStringExtra("section");
+        readNotice(intent);
         sendRoute();
     }
+    private void readNotice(Intent intent) {
+        notificationRoute = "it.tradingbrain.OPEN_NOTICE".equals(intent.getAction()) ? intent.getStringExtra("section") : null;
+        notificationPosition = notificationRoute == null ? null : intent.getStringExtra("position");
+    }
     private void sendRoute() {
-        if (port != null && validRoute(notificationRoute)) {
-            sendStatus("section", notificationRoute);
-            notificationRoute = null;
+        if (port != null && bridgeReady && validRoute(notificationRoute)) {
+            try {
+                JSONObject notice = new JSONObject().put("type","section").put("value",notificationRoute);
+                if (notificationPosition != null && notificationPosition.length() <= 240) notice.put("positionId",notificationPosition);
+                send(notice);
+                notificationRoute = notificationPosition = null;
+            } catch (Exception ignored) { }
         }
     }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); permissionStatus(); }
-    @Override protected void onPause() { CookieManager.getInstance().flush(); if (web != null) web.onPause(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); resumed = true; if (web != null) web.onResume(); permissionStatus(); }
+    @Override protected void onPause() { resumed = false; CookieManager.getInstance().flush(); if (web != null) web.onPause(); super.onPause(); }
     @Override public void onBackPressed() { handleBack(); }
     private void handleBack() {
         if (web.getUrl() != null && trusted(Uri.parse(web.getUrl()))) {

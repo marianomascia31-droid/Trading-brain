@@ -94,7 +94,7 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
     $('home-watchlist').replaceChildren(...(items.length ? items : [make('p', 'Watchlist senza strumenti disponibili. Configurala nello Scanner.')]));
   }
 
-  function signals(root, quotes, now, isCurrent) {
+  function signals(root, quotes, now, isCurrent, notice) {
     const target = $('professional-signals');
     const active = page.activeElement;
     const focused = target.contains(active) && active.tagName === 'BUTTON' ? {
@@ -104,8 +104,10 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
     const latest = new Map(Object.values(root.positions).map(item => [item.id, item]));
     const seen = new Set();
     const cards = [];
-    for (let i = root.signals.length - 1; i >= 0 && cards.length < 12; i--) {
-      const mark = root.signals[i];
+    const requested = notice && root.signals.find(row => row.positionId === notice && ['BUY', 'SELL'].includes(row.type));
+    const ordered = requested ? [requested, ...root.signals.slice().reverse()] : root.signals.slice().reverse();
+    for (const mark of ordered) {
+      if (cards.length >= 12) break;
       if (!['BUY', 'SELL'].includes(mark.type) || seen.has(mark.instrument)) continue;
       seen.add(mark.instrument);
       const lifecycle = manualSignal(mark, latest.get(mark.positionId) ?? operations.get(mark.positionId),
@@ -117,6 +119,7 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
       const card = make('article', '');
       card.className = 'prof-card';
       card.dataset.signal = mark.id;
+      card.dataset.position = mark.positionId;
       const check = run => () => {
         if (currentSignal(mark) === 'available') run();
         else $('signal-copy-status').textContent = 'Ingresso non più valutabile. Controlla lo stato e la quotazione.';
@@ -139,7 +142,7 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
         ['Regime', mark.regime ?? '—'], ['Validità massima', date(expiry)], ['ID', mark.id]];
       const details = make('details', '');
       details.dataset.signal = mark.id;
-      details.open = [...target.querySelectorAll('details[open]')].some(item => item.dataset.signal === mark.id);
+      details.open = mark === requested || [...target.querySelectorAll('details[open]')].some(item => item.dataset.signal === mark.id);
       const keyValues = make('dl', '');
       for (const [key, value] of rows) {
         const div = make('div', '');

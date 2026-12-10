@@ -89,12 +89,12 @@ export function profitBar(position, trade, bar, observedAt, { delay = 0, confirm
   }
   while (plan.partialsEnabled !== false && state.next < state.targets.length - 1) {
     const target = state.targets[state.next];
-    if (side > 0 ? bar.h < target : bar.l > target) break;
+    if (side > 0 ? (bar.quoteExit ?? bar.h) < target : (bar.quoteExit ?? bar.l) > target) break;
     const label = 'TP' + (state.next + 1);
     const size = partialLots({ ...trade, lots: remaining }, state.baseLots * plan.fractions[state.next]);
     const gap = side * (bar.o - target) >= 0;
     state.next++;
-    if (size) record(label, size, target, gap ? bar.t : bar.end);
+    if (size) record(label, size, bar.quoteExit == null ? target : target + side * bar.spreadPrice / 2, gap ? bar.t : bar.end);
     else (state.audit ??= []).push({ type: 'partial-skipped', label, observedAt, price: target,
       reason: 'Lotto minimo o residuo incompatibile con la griglia' });
   }

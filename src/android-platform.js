@@ -19,12 +19,14 @@ if(androidShell && globalThis.addEventListener) globalThis.addEventListener('mes
     if(message.type==='permission'||message.type==='permissionResult'){
       notificationPermission=message.value;
       if(message.type==='permissionResult')permissionReply?.(message.value);
-    }else if(message.type==='notifyAck')alertReplies.get(message.id)?.(message.ok);
+    }else if(message.type==='notifyAck')alertReplies.get(message.id)?.(message.ok, message.reason);
     else if(message.type==='actionAck')actions.get(message.id)?.(message.ok, message.reason);
     else if(message.type==='exportAck')waiting?.(message.value);
     else if(message.type==='section'){
       const known = ['macro', 'signals', 'connection', 'capital', 'notifications'];
       const route = known.includes(message.value) ? message.value : message.value === 'market' ? 'macro' : 'signals';
+      if (typeof message.positionId === 'string') globalThis.dispatchEvent(new CustomEvent('trading-brain-notice',
+        { detail: message.positionId }));
       globalThis.dispatchEvent(new CustomEvent('trading-brain-route', { detail: route }));
     }
   };
@@ -44,14 +46,14 @@ export const nativeAlerts={
     const channel=event.type==='macro'?'market':
       ['feed','loss','goal','connection','halt'].includes(event.type)?'system':'signals';
     return new Promise((resolve,reject)=>{
-      const done=ok=>{
+      const done=(ok, reason)=>{
         clearTimeout(timer);
         alertReplies.delete(event.id);
-        if(ok)resolve();else reject(Error('Notifica Android non confermata'));
+        if(ok)resolve();else reject(Error(reason || 'Notifica Android non confermata'));
       };
-      const timer=setTimeout(()=>done(false),3000);
+      const timer=setTimeout(()=>done(false),6000);
       alertReplies.set(event.id,done);
-      try{post({type:'notify',id:event.id,channel,route:alertRoute(event.type),...alertText(event)});}catch{done(false);}
+      try{post({type:'notify',id:event.id,channel,route:alertRoute(event.type),positionId:event.positionId,...alertText(event)});}catch{done(false);}
     });
   }
 };

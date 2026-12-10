@@ -8,7 +8,11 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { createBrokerServer, readSettings } from '../broker/server.js';
 
-const output = fileURLToPath(new URL('../artifacts/android-ui-402/', import.meta.url));
+const terminalOnly = process.env.TERMINAL_ONLY === '1';
+const realNow = Date.now.bind(Date);
+let testOffset = 0, terminalBid = 2300.5;
+if (terminalOnly) Date.now = () => realNow() + testOffset;
+const output = fileURLToPath(new URL('../artifacts/android-ui-403/', import.meta.url));
 await mkdir(output, { recursive: true });
 const port = Number(process.env.TB_TEST_PORT ?? 28772);
 const origin = 'http://127.0.0.1:' + port;
@@ -27,7 +31,7 @@ const server = createBrokerServer(settings, {
       if (outage) return { connected: false, selected, error: 'Interruzione demo di prova' };
       return { connected:true, selected, accounts:[{id:101,broker:'Demo fixture'}], symbols:selected ? {'XAU/USD':calendarReady ? spec : { ...spec, calendar: null,
           calendarInfo: { status: 'invalid', detail: 'Fuso delle sessioni non riconosciuto' } }} : {},
-        fx:{USD:{rate:0.87,at:now,pair:'EURUSD'}}, historyBudget: { usedMinute: historyCalls, pending: 1, spacingMs: 250 }, quotes:selected ? {'XAU/USD':{bid:2300.01,ask:2300.21,spread:0.20,latencyMs:5,at:now}} : {}, account:selected ? {balance:1000,equity:999,currency:'EUR'} : null };
+        fx:{USD:{rate:0.87,at:now,pair:'EURUSD'}}, historyBudget: { usedMinute: historyCalls, pending: 1, spacingMs: 250 }, quotes:selected ? {'XAU/USD':{bid:terminalOnly?terminalBid:2300.01,ask:terminalOnly?terminalBid+.2:2300.21,spread:0.20,latencyMs:5,at:now}} : {}, account:selected ? {balance:1000,equity:999,currency:'EUR'} : null };
     },
     async history(symbol,frame,before,from,limit,account) {
       if (frame === 'M15' && !m15Pending) { m15Pending = true; await m15Gate; }
@@ -37,9 +41,9 @@ const server = createBrokerServer(settings, {
       const last = Math.floor((before-1)/step)*step;
       return {more: from != null && last-(Math.min(1499,limit)-1)*step > from, bars:Array.from({length:Math.min(1499,limit)},(_,i)=> {
         const t=last-(Math.min(1499,limit)-1-i)*step;
-        const level=process.env.PRESETS_ONLY ? 2300 : 2300+Math.sin(t/step/13)*14+Math.cos(t/step/4)*4;
-        const o=process.env.PRESETS_ONLY ? 2300 : level+Math.sin(t/step)*1.5;
-        const c=process.env.PRESETS_ONLY ? 2300.5 : level-Math.cos(t/step)*1.3;
+        const level=(process.env.PRESETS_ONLY || terminalOnly) ? 2300 : 2300+Math.sin(t/step/13)*14+Math.cos(t/step/4)*4;
+        const o=(process.env.PRESETS_ONLY || terminalOnly) ? 2300 : level+Math.sin(t/step)*1.5;
+        const c=(process.env.PRESETS_ONLY || terminalOnly) ? 2300.5 : level-Math.cos(t/step)*1.3;
         return {t,sourceAt:t,end:t+step,o,h:Math.max(o,c)+.8,l:Math.min(o,c)-.8,c};
       }).filter(bar=>from == null || bar.t>=from)};
     },
@@ -129,6 +133,7 @@ try {
   }
   await cmd('Runtime.enable');
   await cmd('Page.enable');
+  if (terminalOnly) await cmd('Page.addScriptToEvaluateOnNewDocument', { source: "window.testOffset = 0; const realClock = Date.now.bind(Date); Date.now = () => realClock() + window.testOffset;" });
   await cmd('Emulation.setDeviceMetricsOverride', { mobile: true, width: 390, height: 844, deviceScaleFactor: 2 });
   await cmd('Network.enable');
   await cmd('Network.setCookie',{url:origin,name:'tb_broker',value:credential,httpOnly:true,sameSite:'Lax',path:'/'});
@@ -154,13 +159,73 @@ try {
   await evaluate("document.getElementById('broker-source').value='ctrader';document.getElementById('broker-source').dispatchEvent(new Event('change'))");
   await until("document.getElementById('app-connection').textContent.includes('cTrader')");
 
+  if (terminalOnly) {
+    await evaluate(`(async () => {
+      const { createBrowserPlatform } = await import('./src/platform.js');
+      const { configurePaperCapital } = await import('./src/capital/paper.js');
+      const storage = await createBrowserPlatform('standalone').openBrokerState(101);
+      await storage.update(root => {
+        configurePaperCapital(root,true,{ initial:1000, cashRisk:20, mode:'cash', marginLimitPercent:50,
+          brokers:{'XAU/USD':{ leverage:20, contractSize:100, minLot:.01, lotStep:.01, tickSize:.01, quoteToEur:.87,
+            commissionPerLot:3, slippageTicks:1 }} });
+        root.alertPreferences = {local:false,types:['entry','buy','close','stop','target','invalidated']};
+      });
+      window.terminalRead = key => storage.read().then(root => key === 'position' ? root.positions['XAU/USD'] :
+        key === 'trades' ? root.paperCapital.book.trades : key === 'events' ? root.liveAlerts?.events : root.series['XAU/USD|M5']?.history.length);
+      return true;
+    })()`);
+    await walk('terminal');
+    await evaluate(`document.getElementById('strategy-json').value = JSON.stringify({
+      schema:'trading-brain.strategy/1',id:'ui-terminal',version:1,name:'Collaudo terminale',frame:'M5',
+      entry:{buy:{op:'gt',args:[{op:'field',field:'close'},2300]},sell:false},exit:{buy:false,sell:false},
+      risk:{stopAtr:2,targetR:3,minimumRR:1,targets:[.5,1],fractions:[.5,.5],breakEvenR:1}
+    });document.getElementById('builder-save').click()`);
+    await until("document.getElementById('builder-version').value === 'ui-terminal@1'");
+    await evaluate("document.getElementById('terminal-assign').click()");
+    await until("document.getElementById('terminal-assignments').textContent.includes('Collaudo terminale')");
+    await evaluate("document.getElementById('terminal-mode').value='paper';document.getElementById('terminal-start').click()");
+    await until("document.getElementById('terminal-status').textContent.includes('esecuzioni soltanto virtuali')");
+    await until("window.terminalRead('M5').then(n => n >= 44)");
+    assert.equal(await evaluate("window.terminalRead('position')"), undefined);
+    await screenshot('builder-390');
+    await wait(1000);
+    testOffset = 360_000;
+    await evaluate("window.testOffset=360000");
+    await walk('scanner');
+    await walk('monitor');
+    await until("window.terminalRead('position').then(p=>p?.status==='open' && p?.capitalPlan?.lots > 0)");
+    const trade = await evaluate("window.terminalRead('position')");
+    assert.ok(trade.capitalPlan.entryPrice >= terminalBid + .2);
+    assert.ok(trade.entry.at > trade.signalAt);
+    await until("document.getElementById('trade-monitor').textContent.includes('Prezzo osservato')");
+    await screenshot('trade-390');
+    terminalBid = trade.profit.targets[0]+.05;
+    await until("window.terminalRead('position').then(p=>p?.profit?.fills?.length === 1)");
+    terminalBid = trade.target+.05;
+    await until("window.terminalRead('trades').then(rows=>rows.length === 1 && rows[0].reason === 'TARGET' && rows[0].net > 0)");
+    const alerts = await evaluate("window.terminalRead('events')");
+    assert.ok(alerts.some(item => item.type === 'entry' && item.positionId === trade.id));
+    assert.ok(alerts.some(item => item.type === 'target' && item.positionId === trade.id));
+    await walk('journal');
+    await until("document.getElementById('journal-trades').textContent.includes('XAU/USD')");
+    await screenshot('risultati-390');
+    await evaluate(`window.paperExport = null; window.makeUrl = URL.createObjectURL;
+      URL.createObjectURL = blob => { if(blob.type.startsWith('text/csv')) window.paperExport=blob.text(); return window.makeUrl(blob); };
+      HTMLAnchorElement.prototype.click = function(){};document.getElementById('journal-export').click();`);
+    assert.match(await evaluate('window.paperExport'), /Paper live.*custom:ui-terminal@1/);
+    await walk('terminal');
+    await evaluate("document.getElementById('terminal-stop').click()");
+    await until("document.getElementById('terminal-status').textContent.includes('Assistente fermo')");
+    assert.deepEqual(exceptions, []);
+    console.log('Builder → warm-up → BUY paper con quote → TP1 → TP finale → registro CSV · gateway fixture.');
+  } else {
   if(!process.env.PRESETS_ONLY){
     for(const width of [320,360,375,390,412,430,480,844]){
       await cmd('Emulation.setDeviceMetricsOverride',{mobile:true,width,height:width===844?390:780,deviceScaleFactor:1});
       for(const scale of width===320||width===390||width===844?[100,135]:[100]){
         await evaluate("document.documentElement.style.fontSize='"+scale+"%'");
         for(const view of ['home','scanner','chart','signals','more','intelligence-menu','strategy-menu','operation-menu','system-menu',
-          'analysis','macro','research','catalog','monitor','capital','execution','profiles','connection','notifications','diagnostics','settings','decisions','backtest','replay']){
+          'analysis','macro','research','catalog','monitor','journal','terminal','capital','execution','profiles','connection','notifications','diagnostics','settings','decisions','backtest','replay']){
           await walk(view);
           const layout=await evaluate(`JSON.stringify((()=>{
             const surface=[...document.querySelectorAll('#app-page > section, #live-workspace')].find(el=>!el.hidden);
@@ -225,10 +290,10 @@ try {
     await cmd('Emulation.setDeviceMetricsOverride',{mobile:true,width:320,height:780,deviceScaleFactor:2});
     await walk('backtest');await screenshot('07-strategy-lab-320');
     await walk('settings');
-    await evaluate("document.querySelector('#shortcut-settings [value=catalog]').click();document.querySelector('#shortcut-settings [value=backtest]').click()");
-    assert.ok(await evaluate("document.querySelector('#app-mode [data-mode=backtest]') && !document.querySelector('#app-mode [data-mode=catalog]')"));
-    await evaluate("document.querySelector('#shortcut-settings [value=backtest]').click();document.querySelector('#shortcut-settings [value=catalog]').click()");
-    assert.ok(await evaluate("document.querySelector('#app-mode [data-mode=catalog]')"));
+    await evaluate("document.querySelector('#shortcut-settings [value=journal]').click();document.querySelector('#shortcut-settings [value=backtest]').click()");
+    assert.ok(await evaluate("document.querySelector('#app-mode [data-mode=backtest]') && !document.querySelector('#app-mode [data-mode=journal]')"));
+    await evaluate("document.querySelector('#shortcut-settings [value=backtest]').click();document.querySelector('#shortcut-settings [value=journal]').click()");
+    assert.ok(await evaluate("document.querySelector('#app-mode [data-mode=journal]')"));
     await evaluate(`(async () => {
       const {createBrowserPlatform}=await import('./src/platform.js');
       const store=await createBrowserPlatform('standalone').openBrokerState(101);
@@ -320,6 +385,7 @@ try {
   }
   assert.deepEqual(exceptions, []);
   console.log(process.env.LAYOUT_ONLY ? 'Collaudo visuale completato.' : 'Sei preset e relativi ZIP completati.');
+  }
 
 } finally {
   server.close();

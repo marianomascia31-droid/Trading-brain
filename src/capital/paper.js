@@ -47,7 +47,10 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
         const { lots, margin, entryPrice, initialRisk } = result.trade;
         const strategy = position.setup?.strategyId;
         const preset = position.managementPreset;
-        const plan = Object.hasOwn(MANAGEMENT, preset) ? managementPlan(preset) :
+        const custom = position.setup?.custom?.definition.risk;
+        const plan = custom ? { enabled: Boolean(custom.targets || custom.breakEvenR || custom.trailingATR),
+          partialsEnabled: Boolean(custom.targets), targets: custom.targets, fractions: custom.fractions,
+          breakEven: Boolean(custom.targets), breakEvenR: custom.breakEvenR, trailingATR: custom.trailingATR } : Object.hasOwn(MANAGEMENT, preset) ? managementPlan(preset) :
           preset ? undefined : isMomentum(strategy) ? momentumProfitPlan(position.setup) : root.fusionOptions?.profit;
         const profit = prepareProfit(position, result.trade, plan);
         if (profit) position.profit = profit;
@@ -62,7 +65,7 @@ export function paperCapitalHooks(root, instrument, frame, context, reliable) {
       const pivot = position.direction > 0 ? last?.structure?.internal.low : last?.structure?.internal.high;
       const swing = (position.setup?.strategyId === 'momentum-pro' || position.managementPreset === 'structure') && pivot?.broken ? null : pivot?.price;
       const bars = root.series[seriesKey(position.instrument, position.frame)]?.history.slice(-300) ?? [];
-      const result = profitBar(position, trade, bar, observedAt, { delay: decisionDelay, confirmedATR: atr(bars).at(-1),
+      const result = profitBar(position, trade, bar, observedAt, { delay: decisionDelay, confirmedATR: bar.quoteExit != null ? position.quoteATR : atr(bars).at(-1),
         swing: last?.lastBar?.end <= bar.end ? swing : null, abnormal: last?.lastBar?.end === bar.end && last.volatility.abnormal, reliable: healthy, exit: evaluateExit });
       for (const fill of result.fills) settleCapitalPartial(paper.book, position.id, fill, bar);
       return result.exit;
