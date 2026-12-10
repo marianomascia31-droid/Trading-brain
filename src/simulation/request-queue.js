@@ -21,13 +21,19 @@ export const LIMIT_LABELS = {
   'provider-day': 'Quota giornaliera di Twelve Data'
 };
 
-export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait } = {}) {
-  let tail = Promise.resolve();
+export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait, concurrency = 1 } = {}) {
+  const lanes = Array.from({ length: concurrency }, () => Promise.resolve());
+  let lane = 0, brokerWait = 0;
   async function perform(request, notify) {
     const signal = request.signal;
     let transient = 0, rateRetries = 0;
     for (;;) {
       assertActive(signal);
+      while (request.instrument?.brokerSource === 'ctrader' && now() < brokerWait) {
+        notify?.({ phase: 'waiting', frame: request.frame, retryAt: brokerWait, limit: 'ctrader-rate' });
+        await sleep(Math.min(30_000, brokerWait - now()), signal);
+        assertActive(signal);
+      }
       const controller = new AbortController();
       const cancel = () => controller.abort();
       signal?.addEventListener('abort', cancel, { once: true });
@@ -55,6 +61,7 @@ export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait } 
       }
       const reported = Number.isFinite(failure.retryAt) ? failure.retryAt : clock + (failure.retryAfterMs ?? fallback);
       const retryAt = Math.max(reported, clock + (backoff || 1000));
+      if (limited && request.instrument?.brokerSource === 'ctrader') brokerWait = Math.max(brokerWait, retryAt);
       notify?.({ phase: 'waiting', frame: request.frame, retryAt, limit: failure.limit ??
         (failure.status === 429 ? (request.instrument?.brokerSource ? 'ctrader-rate' : 'provider-rate') : null), detail: failure.message });
       while (now() < retryAt) await sleep(Math.min(30_000, retryAt - now()), signal);
@@ -62,8 +69,9 @@ export function createHistoricalQueue(adapter, { now = Date.now, sleep = wait } 
   }
   return {
     read(request, notify) {
-      const job = tail.then(() => perform(request, notify));
-      tail = job.catch(() => {});
+      const index = lane++ % lanes.length;
+      const job = lanes[index].then(() => perform(request, notify));
+      lanes[index] = job.catch(() => {});
       return job;
     }
   };

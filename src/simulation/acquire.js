@@ -27,7 +27,8 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
   const baseFrom = Math.min(warmup[frame], ...localTargets.map(target => warmup[target]));
   const source = (adapter.sourceName ?? 'Twelve Data') + ' storico · disponibilità modellata';
   const dataset = { instrument, source, series: {}, warnings: [], exclusions: [], acquisition: {} };
-  const queue = cache ? createHistoricalQueue(adapter, { now, ...queueOptions }) : null;
+  const concurrency = instrument.brokerSource === 'ctrader' ? 2 : 1;
+  const queue = cache ? createHistoricalQueue(adapter, { now, concurrency, ...queueOptions }) : null;
   let waited = false;
   const completed = new Set();
   const report = (target, item) => onProgress?.(target, item.page, item.detail, {
@@ -71,9 +72,10 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
 
   await obtain(frame, baseFrom);
   if (queue && !dataset.series[frame].length) return dataset;
-  const plan = prepareHistoricalContext(dataset, options);
-  for (const target of required.filter(target => target !== frame && !localTargets.includes(target))) {
-    await obtain(target, warmup[target]);
+  const plan = localTargets.length ? prepareHistoricalContext(dataset, options) : null;
+  const native = required.filter(target => target !== frame && !localTargets.includes(target));
+  for (let index = 0; index < native.length; index += concurrency) {
+    await Promise.all(native.slice(index, index + concurrency).map(target => obtain(target, warmup[target])));
   }
   for (const target of localTargets) {
     const info = plan.stats[target];
@@ -86,5 +88,10 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
     }
     await obtain(target, warmup[target]);
   }
+  // Stable export order when independent frames finish in a different order.
+  dataset.series = Object.fromEntries(required.map(target => [target, dataset.series[target]]).filter(([, bars]) => bars));
+  dataset.acquisition = Object.fromEntries(required.map(target => [target, dataset.acquisition[target]]).filter(([, rows]) => rows));
+  dataset.exclusions.sort((a, b) => required.indexOf(a.frame) - required.indexOf(b.frame));
+  dataset.warnings.sort((a, b) => required.indexOf(a.split(':')[0]) - required.indexOf(b.split(':')[0]));
   return dataset;
 }

@@ -64,6 +64,7 @@ export function createBrowserPlatform(scope, browser = globalThis) {
       browser.addEventListener('online', checkOnReturn);
       browser.addEventListener('pageshow', checkOnReturn);
       browser.document.addEventListener('visibilitychange', checkOnReturn);
+      browser.setInterval?.(checkOnReturn, 15 * 60_000);
       showWaiting();
       void checkOnReturn();
       return registration;

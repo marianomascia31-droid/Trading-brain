@@ -22,6 +22,8 @@ export function createMarketIntelligence(instrument, timeframe, { sensitivity = 
     history: [], cursor: null, observedAt: null, patterns: [], latestPatterns: [], gapCount: 0 };
 }
 
+const metricCache = new WeakMap(), candleOrigins = new WeakMap();
+
 function restartSegment(state) {
   state.history = [];
   state.latestPatterns = [];
@@ -63,7 +65,9 @@ export function updateMarketIntelligence(state, bars, observedAt = null) {
       state.latestPatterns.filter(item => item.type === 'breakout'), priorATR, observedAt);
     state.patterns.push(...state.latestPatterns);
     if (state.patterns.length > 256) state.patterns.splice(0, state.patterns.length - 256);
-    state.history.push({ ...bar });
+    const stored = { ...bar };
+    candleOrigins.set(stored, bar);
+    state.history.push(stored);
     if (state.history.length > RETAINED_BARS) state.history.shift();
     for (const structure of Object.values(state.structures)) advanceStructure(structure, state.history, observedAt);
     state.cursor = { t: bar.t, end: bar.end };
@@ -72,22 +76,41 @@ export function updateMarketIntelligence(state, bars, observedAt = null) {
   return state;
 }
 
+function snapshotScale(scale) {
+  const high = scale.high && { ...scale.high }, low = scale.low && { ...scale.low };
+  return { ...scale, high, low,
+    swings: scale.swings.map(swing => swing === scale.high ? high : swing === scale.low ? low : { ...swing }),
+    breaks: scale.breaks.map(event => ({ ...event })) };
+}
+
 export function marketContext(state, {
-  asOf = state.observedAt ?? state.cursor?.end ?? 0, profile = 'standard', feed = null
+  asOf = state.observedAt ?? state.cursor?.end ?? 0, profile = 'standard', feed = null, sharedMetrics
 } = {}) {
   if (!Number.isFinite(asOf) || asOf < Math.max(state.observedAt ?? 0, state.cursor?.end ?? 0)) {
     throw new RangeError('Per un contesto storico riprodurre solo le osservazioni già disponibili');
   }
   const structure = state.structures[profile];
   if (!structure) throw new RangeError('Profilo swing non valido');
-  const recent = state.history.slice(-METRIC_BARS);
-  const momentum = measureMomentum(recent), volatility = measureVolatility(recent);
+  // A higher timeframe often shares its latest confirmed bar over several trigger observations.
+  // Session, data freshness and the as-of timestamp still belong to each observation.
+  const cursor = state.history.at(-1);
+  const source = cursor && candleOrigins.get(cursor);
+  const reusable = source && sharedMetrics;
+  let metrics = reusable?.get?.(source) ?? metricCache.get(state);
+  if (!metrics || metrics.cursor !== (source ?? cursor)) {
+    const recent = state.history.slice(-METRIC_BARS);
+    metrics = { cursor: source ?? cursor, momentum: measureMomentum(recent), volatility: measureVolatility(recent),
+      previousVolatility: measureVolatility(recent.slice(0, -1)) };
+    if (reusable) reusable.set(source, metrics);
+    else metricCache.set(state, metrics);
+  }
+  const { momentum, volatility } = metrics;
   const { direction, trend, regime, reasons } = classifyRegime(momentum, volatility);
   const session = measureSessions(state.history, state.instrument, state.timeframe, asOf);
-  const current = recent.at(-1);
+  const current = cursor;
   const quality = !current ? 'empty' : feed?.healthy === false ||
     inspectBars(state.instrument, state.timeframe, [current], asOf).stale ? 'degraded' :
-    recent.length < CONTEXT_WARMUP ? 'incomplete' : 'good';
+    state.history.length < CONTEXT_WARMUP ? 'incomplete' : 'good';
   const diagnostics = { status: quality, confirmedBars: state.history.length, gapCount: state.gapCount,
     lastCloseAt: current?.end ?? null, lastObservedAt: state.observedAt, feedStatus: feed?.message ?? null };
   if (quality !== 'good') reasons.push(quality === 'degraded' ?
@@ -96,9 +119,10 @@ export function marketContext(state, {
   return {
     lastBar: current ? { t: current.t, end: current.end, o: current.o, h: current.h, l: current.l, c: current.c } : null,
     version: VERSION, instrument: state.instrument.id, timeframe: state.timeframe, asOf, profile,
-    direction, trend, regime, structure: structuredClone(structure),
-    levels: measureLevels(state.history, structure, session, volatility.atr, state.toleranceATR), momentum,
-    volatility, previousVolatility: measureVolatility(recent.slice(0, -1)), patterns: structuredClone(state.latestPatterns), patternHistory: structuredClone(state.patterns),
+    direction, trend, regime, structure: { internal: snapshotScale(structure.internal), external: snapshotScale(structure.external) },
+    levels: measureLevels(state.history, structure, session, volatility.atr, state.toleranceATR), momentum: { ...momentum },
+    volatility: { ...volatility }, previousVolatility: { ...metrics.previousVolatility }, patterns: state.latestPatterns.map(event => ({ ...event })),
+    patternHistory: state.patterns.map(event => ({ ...event })),
     session, dataQuality: diagnostics, reasons
   };
 }

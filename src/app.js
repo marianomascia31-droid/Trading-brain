@@ -95,7 +95,8 @@ const feed = createFeed({ read: request => marketSource === 'ctrader' ? brokerAp
 const paperFields = createCapitalFields($('paper-fields'));
 const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
 const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && twelveStore), openHistory: platform.openHistory, marketSource: () => marketSource,
-  broker: { client: brokerApi, account: () => brokerStatus.connected ? brokerStatus.selected : null,
+  broker: { client: brokerApi, status: () => brokerStatus,
+    refresh: () => brokerPanel.refresh(), preferredAccount: () => brokerAccount, account: () => brokerStatus.connected ? brokerStatus.selected : null,
     instrument: marketInstrument, quote: symbol => brokerStatus.quotes?.[symbol], fx: currency => brokerStatus.fx?.[currency], openHistory: platform.openBrokerHistory } });
 let appMode = 'live', liveTab = 'chart';
 const inBacktest = () => appMode === 'backtest';
@@ -186,6 +187,7 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
   onStatus(status) {
     const previous = brokerStatus;
     brokerStatus = status;
+    simulator.brokerUpdated();
     if (marketSource !== 'ctrader' || loadingSource) return;
     scheduleBrokerResume();
     if (status.selected !== brokerAccount && status.selected && status.connected) {
@@ -225,7 +227,7 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
 const brokerToggle = $('broker-panel');
 brokerToggle.addEventListener('toggle', () => { if (brokerToggle.open) void brokerPanel.refresh(); });
 setInterval(() => {
-  if (!document.hidden && (brokerToggle.open || marketSource === 'ctrader' || document.querySelector('#simulation-form [name=source]').value === 'ctrader')) {
+  if (!document.hidden && !simulator.busy() && (brokerToggle.open || marketSource === 'ctrader' || document.querySelector('#simulation-form [name=source]').value === 'ctrader')) {
     void brokerPanel.refresh();
   }
 }, 1200);
@@ -1369,7 +1371,7 @@ function suspendMonitoring() {
 }
 function resumeMonitoring() {
   viewSince = instrumentSince = resumeAt = Date.now();
-  if (marketSource === 'ctrader') void brokerPanel.refresh();
+  if (brokerStatus.configured || marketSource === 'ctrader') void brokerPanel.refresh();
   void refreshChart();
   void refresh();
 }
@@ -1414,6 +1416,7 @@ try {
     }
     void brokerPanel.refresh();
   }
+  if (savedMarket.source !== 'ctrader') void brokerPanel.refresh();
   setInterval(refresh, 180_000);
   void refresh();
 } catch {
@@ -1503,6 +1506,10 @@ const updateRegistration = platform.registerUpdates(() => {
 });
 updateButton.hidden = !('serviceWorker' in navigator) || !globalThis.isSecureContext;
 updateButton.onclick = async () => {
+  if (simulator.busy()) {
+    $('app-update-status').textContent = 'Aggiornamento disponibile al termine del test.';
+    return;
+  }
   updateButton.disabled = true;
   $('app-update-status').textContent = 'Verifica aggiornamento…';
   let reloading = false;

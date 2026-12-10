@@ -44,8 +44,14 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
     const source = $('broker-source');
     source.querySelector('[value=ctrader]').disabled = !last?.selected && source.value !== 'ctrader';
   }
-  async function refresh() {
-    if (busy) return;
+  let refreshJob;
+  function refresh() {
+    if (refreshJob) return refreshJob;
+    if (busy) return Promise.resolve(last);
+    refreshJob = readStatus().finally(() => { refreshJob = null; });
+    return refreshJob;
+  }
+  async function readStatus() {
     busy = true;
     try {
       last = await client.status();
@@ -57,6 +63,7 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
       else last = { ...last, connected: false, quotes: {}, error: error.message };
       onStatus(last);
     } finally { busy = false; show(); }
+    return last;
   }
   async function action(run) {
     if (busy) return;

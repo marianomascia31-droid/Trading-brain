@@ -30,6 +30,42 @@ import { dailySummary, observeDay } from '../capital/daily.js';
 import { capitalScenarios, riskResearch } from '../capital/research.js';
 import { performance, simulationCosts, sizePosition, valueTrade } from './performance.js';
 
+function compileTimeline(input, needed, frame, start, end) {
+  const events = needed.flatMap(key => {
+    let last = -Infinity;
+    return (input[key] ?? []).flatMap(bar => {
+      if (bar.displayOnly || bar.provisional) return [];
+      if (bar.t <= last || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) || !(bar.t < bar.end) ||
+          bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) throw new RangeError('Serie canonica non valida: ' + key);
+      if (bar.quoteAvailableAt != null && (!Number.isFinite(bar.quoteAvailableAt) ||
+          bar.quoteAvailableAt > bar.t || !Number.isFinite(bar.quoteToEur))) throw new RangeError('Cambio storico non osservabile alla candela');
+      for (const [field, minimum] of [['spreadTicks', 0], ['quoteToEur', Number.MIN_VALUE]]) {
+        if (bar[field] !== undefined && (!Number.isFinite(bar[field]) || bar[field] < minimum)) {
+          throw new RangeError('Metadato di esecuzione non valido: ' + field);
+        }
+      }
+      last = bar.t;
+      const at = bar.availableAt ?? bar.end + GRACE;
+      if (!Number.isFinite(at) || at < bar.end + GRACE) throw new RangeError('Barra non ancora confermata: ' + key);
+      return at <= end ? [{ bar, frame: key, at }] : [];
+    });
+  });
+  events.sort((a, b) => a.at - b.at || Number(a.frame === frame) - Number(b.frame === frame) ||
+    simulationFrameSize(b.frame) - simulationFrameSize(a.frame) || a.bar.t - b.bar.t);
+  const batches = [];
+  let lastCounted = -Infinity, total = 0;
+  for (const event of events) {
+    const group = batches.at(-1);
+    if (group?.at === event.at && group.frame === event.frame) group.bars.push(event.bar);
+    else batches.push({ frame: event.frame, at: event.at, bars: [event.bar] });
+    if (event.frame === frame && event.bar.t > lastCounted) {
+      lastCounted = event.bar.t;
+      if (event.at >= start) total++;
+    }
+  }
+  return { batches, total, metrics: new WeakMap() };
+}
+
 export function createSimulation(dataset, options) {
   const { instrument } = dataset;
   const { frame, start, end, profile = 'scalping', variant = 'baseline', threshold = 80, risk = {}, costMultiplier = 1 } = options;
@@ -77,38 +113,16 @@ export function createSimulation(dataset, options) {
   if (studyMode) warnings.push(STUDY_GATE);
   if (usesFusion && !capital && fusionOptions.mode !== 'macro') warnings.push('Fusion può essere analizzata, ma gli ingressi richiedono capitale avanzato in euro');
   if (experimental && !roles) warnings.push('Su D1 è disponibile la sola Baseline: manca un timeframe guida superiore.');
-  const events = needed.flatMap(key => {
-    let last = -Infinity;
-    return (input[key] ?? []).flatMap(bar => {
-      if (bar.displayOnly || bar.provisional) return [];
-      if (bar.t <= last || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c].every(Number.isFinite) || !(bar.t < bar.end) ||
-          bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) throw new RangeError('Serie canonica non valida: ' + key);
-      if (bar.quoteAvailableAt != null && (!Number.isFinite(bar.quoteAvailableAt) ||
-          bar.quoteAvailableAt > bar.t || !Number.isFinite(bar.quoteToEur))) throw new RangeError('Cambio storico non osservabile alla candela');
-      for (const [field, minimum] of [['spreadTicks', 0], ['quoteToEur', Number.MIN_VALUE]]) {
-        if (bar[field] !== undefined && (!Number.isFinite(bar[field]) || bar[field] < minimum)) {
-          throw new RangeError('Metadato di esecuzione non valido: ' + field);
-        }
-      }
-      last = bar.t;
-      const at = bar.availableAt ?? bar.end + GRACE;
-      if (!Number.isFinite(at) || at < bar.end + GRACE) throw new RangeError('Barra non ancora confermata: ' + key);
-      return at <= end ? [{ bar, frame: key, at }] : [];
-    });
-  });
-  events.sort((a, b) => a.at - b.at || Number(a.frame === frame) - Number(b.frame === frame) ||
-    simulationFrameSize(b.frame) - simulationFrameSize(a.frame) || a.bar.t - b.bar.t);
-  const batches = [];
-  let lastCounted = -Infinity, total = 0;
-  for (const event of events) {
-    const group = batches.at(-1);
-    if (group?.at === event.at && group.frame === event.frame) group.bars.push(event.bar);
-    else batches.push({ frame: event.frame, at: event.at, bars: [event.bar] });
-    if (event.frame === frame && event.bar.t > lastCounted) {
-      lastCounted = event.bar.t;
-      if (event.at >= start) total++;
-    }
+  const timelineKey = JSON.stringify([frame, start, end, needed]);
+  let timeline = options.timelineCache?.get(timelineKey);
+  if (!timeline) {
+    const started = options.telemetry && globalThis.performance.now();
+    timeline = compileTimeline(input, needed, frame, start, end);
+    options.timelineCache?.set(timelineKey, timeline);
+    if (options.telemetry) options.telemetry.prepareMs += globalThis.performance.now() - started;
   }
+  const { batches, total } = timeline;
+  const sharedMetrics = historical ? timeline.metrics : undefined;
   let state, archive, cursor, seen, gaps, gapLocked, firstFrozenGap, lastTrigger, lastMonitoredBar, equity, trades, fill, balance, previous, snapshots, decisionChecks, book, observedDays, studies, study, openings, entryChecks, entryReasons, fusionModel, funnel, executions, history, contexts, regimes, entryCancellations, coreAudit;
   function reset() {
     state = initialState();
@@ -165,9 +179,11 @@ export function createSimulation(dataset, options) {
       return false;
     }
     const onUsed = history ? (frame, bar, observedAt) => history.push({ frame, bar, observedAt }) : undefined;
+    const indicatorStart = options.telemetry && globalThis.performance.now();
     if (historical) ingestHistorical(archive, current, bars, at, onUsed);
     else ingestNative(archive, current, { bars, requestedAt: at, observedAt: at },
       { targets: needed.filter(interval => interval !== 'M1'), onUsed });
+    if (options.telemetry) options.telemetry.indicatorsMs += globalThis.performance.now() - indicatorStart;
     if (variant === 'structure-flow') observeStructureStudy(studies, archive, frame, roles?.structure, at);
     if (current !== frame) return false;
     const visible = at >= start;
@@ -207,7 +223,9 @@ export function createSimulation(dataset, options) {
       if (cache?.has(at)) return technical = cache.get(at);
       const current = archive.series[frame].intelligence;
       if (!current?.cursor) return null;
-      const observed = marketContext(current, { asOf: at });
+      const started = options.telemetry && globalThis.performance.now();
+      const observed = marketContext(current, { asOf: at, sharedMetrics });
+      if (options.telemetry) options.telemetry.indicatorsMs += globalThis.performance.now() - started;
       if (!cache) return technical = observed;
       // Each scenario sees the same confirmed input at this observation time.
       const { structure, lastBar, asOf, dataQuality, momentum, volatility, trend, regime, patterns, levels } = observed;
@@ -220,8 +238,13 @@ export function createSimulation(dataset, options) {
     }
     if (visible && coreAudit) coreAudit.observe(archive.series[frame].intelligence.history, context, bar);
     const broker = capital?.brokers[instrument.id];
-    const getSnapshot = (config = { profile, roles }) =>
-      snapshot ??= roles ? multiTimeframeContext(archive, at, config) : null;
+    const getSnapshot = (config = { profile, roles }) => {
+      if (snapshot || !roles) return snapshot ?? null;
+      const started = options.telemetry && globalThis.performance.now();
+      snapshot = multiTimeframeContext(archive, at, config, sharedMetrics);
+      if (options.telemetry) options.telemetry.indicatorsMs += globalThis.performance.now() - started;
+      return snapshot;
+    };
     if (studyMode && visible) {
       study = priceStudyContext(studies, variant, instrument, at, studyOptions);
       for (const row of study.windows ?? []) if (row.open <= at && row.expires > start) openings.set(row.key, row);
@@ -540,6 +563,8 @@ function chartEquity(points) {
 }
 
 export function runComparison(dataset, options, onProgress) {
+  const telemetry = options.telemetry;
+  const beginning = telemetry && globalThis.performance.now();
   const variants = options.scenarios ?? labScenarios(options) ?? (options.capitalComparison && options.capital ?
     capitalScenarios(capitalSettings(options.capital)).map(item => ({
       variant: options.variant ?? options.variants[0], capital: item.settings, capitalLabel: item.label
@@ -548,17 +573,19 @@ export function runComparison(dataset, options, onProgress) {
   const historicalPlan = options.historical ? prepareHistoricalContext(dataset, acquisition) : null;
   const global = options.lab === GLOBAL_AUDIT_LAB;
   const coverageError = historicalPlan ? historicalContextError(historicalPlan, dataset, acquisition) : null;
+  if (telemetry) telemetry.prepareMs += globalThis.performance.now() - beginning;
   if (coverageError && !global) throw new RangeError(coverageError);
   const captured = new Set();
   const compactCharts = global || momentumLabs.includes(options.lab) || options.lab === ORIGINAL_RISK_LAB;
   const momentumContextCache = compactCharts ? new Map() : undefined;
+  const timelineCache = new Map();
   return variants.map((run, index) => {
     const variant = run.variant;
     const settings = { ...options, ...run };
     const frames = simulationFrames({ profile: 'scalping', ...settings, variants: [variant] }).join('|');
     const captureHistory = Boolean(settings.captureHistory && !captured.has(frames));
     if (captureHistory) captured.add(frames);
-    const replay = createSimulation(dataset, { ...settings, stopAtUnknownPosition: true, captureHistory, historicalPlan,
+    const replay = createSimulation(dataset, { ...settings, stopAtUnknownPosition: true, captureHistory, historicalPlan, timelineCache,
       momentumContextCache: !global || isBaseline(variant) || isMomentum(variant) ? momentumContextCache : undefined });
     let count = 0;
     const progress = () => onProgress?.(run.scenarioKey ?? variant, count, index + 1, variants.length);

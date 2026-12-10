@@ -6,7 +6,7 @@ const retry = value => /^\d+$/.test(value ?? '') ? Number(value) * 1000 : null;
 const brokerError = (kind, message, fields) => Object.assign(new Error(message), { kind, ...fields });
 
 export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/broker/', timeoutMs = 16_000) {
-  let pausedUntil = 0;
+  let pausedUntil = 0, requestCount = 0, statusRequest;
   async function call(path, { method = 'GET', signal, retrySession = true } = {}) {
     const controller = new AbortController();
     const cancel = () => controller.abort(signal.reason === 'timeout' ? 'timeout' : 'cancelled');
@@ -15,6 +15,7 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
     const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
     let response, value;
     try {
+      requestCount++;
       response = await fetcher(base + path, { method, signal: controller.signal, cache: 'no-store', credentials: 'same-origin' });
       value = await response.json().catch(() => null);
     } catch {
@@ -34,7 +35,7 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
       const error = brokerError(response.status === 504 ? 'timeout' : response.ok ? 'validation' : 'http',
         'HTTP ' + response.status + ' · ' + detail + provider, { status: response.status, httpStatus: response.status, code });
       if (response.status === 401 && code === 'BROKER_SESSION' && path !== 'status' && method === 'GET' && retrySession) {
-        const status = await call('status', { signal, retrySession: false });
+        const status = await readStatus();
         if (status.authorized && !status.needsAuthorization) {
           return call(path, { signal, retrySession: false });
         }
@@ -49,8 +50,13 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
     }
     return value;
   }
+  function readStatus() {
+    statusRequest ??= call('status').finally(() => { statusRequest = null; });
+    return statusRequest;
+  }
   return {
-    status: () => call('status'),
+    status: readStatus,
+    get requestCount() { return requestCount; },
     get retryAt() { return pausedUntil; },
     async connect() {
       const { authorize } = await call('connect', { method: 'POST' });
@@ -63,7 +69,7 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
     disconnect: () => call('disconnect', { method: 'POST' }),
     conversionHistory: ({ currency, account, from, before, limit = 5000, signal }) =>
       call('fx-history?' + new URLSearchParams({ currency, account, from, before, limit }), { signal }),
-    specification: symbol => call('spec?symbol=' + encodeURIComponent(symbol)),
+    specification: (symbol, signal) => call('spec?symbol=' + encodeURIComponent(symbol), { signal }),
     async read({ instrument, frame, limit, now, signal, before, from }) {
       const params = new URLSearchParams({ symbol: instrument.id, frame, limit: String(limit), account: String(instrument.brokerAccount) });
       if (before != null) params.set('before', before);

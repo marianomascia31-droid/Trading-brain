@@ -75,14 +75,16 @@ export function openHistoryCache(indexedDB, name) {
           read.onsuccess = () => {
             try {
               value = read.result ?? empty();
-              if (change) store.put(value = mergePage(value, change), key);
+              if (change) store.put(value = change(value), key);
             } catch (failure) { error = failure; tx.abort(); }
           };
           tx.oncomplete = () => done(value);
           tx.onabort = () => fail(error ?? tx.error ?? new Error('Archivio OHLC non disponibile'));
         });
       }
-      resolve({ read: key => transaction(key), save: (key, page) => transaction(key, page) });
+      resolve({ read: key => transaction(key), save: (key, page) => transaction(key, history => mergePage(history, page)),
+        readExchange: () => transaction('fx-d1-window'),
+        saveExchange: value => transaction('fx-d1-window', () => value) });
     };
   });
 }
@@ -92,6 +94,8 @@ export function memoryHistoryCache() {
   const rows = new Map();
   return {
     async read(key) { return rows.get(key) ?? empty(); },
+    async readExchange() { return rows.get('fx-d1-window'); },
+    async saveExchange(value) { rows.set('fx-d1-window', value); },
     async save(key, page) {
       const value = mergePage(rows.get(key) ?? empty(), page);
       rows.set(key, value);

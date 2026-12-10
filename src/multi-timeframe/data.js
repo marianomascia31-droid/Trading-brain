@@ -215,12 +215,12 @@ export function dataStatus(state, frame, asOf) {
     ageMs: last ? asOf - last.end : null, retryAt: series.error?.retryAt ?? null };
 }
 
-export function synchronizedFrames(state, asOf) {
+export function synchronizedFrames(state, asOf, sharedMetrics) {
   return Object.fromEntries(FRAME_ORDER.map(frame => {
     const data = dataStatus(state, frame, asOf);
     const intelligence = state.series[frame].intelligence;
     return [frame, { data, context: intelligence?.cursor ? marketContext(intelligence, {
-      asOf, feed: { healthy: data.status !== 'degraded', message: data.message }
+      asOf, sharedMetrics, feed: { healthy: data.status !== 'degraded', message: data.message }
     }) : null }];
   }));
 }

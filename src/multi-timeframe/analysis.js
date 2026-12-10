@@ -197,6 +197,6 @@ export function analyzeFrames(instrument, asOf, frames, { profile = 'intraday', 
     reasons: [...new Set([...scenario.reasons, ...confluence.evidence])], invalidation: scenario.invalidation };
 }
 
-export function multiTimeframeContext(state, asOf, options) {
-  return analyzeFrames(state.instrument.id, asOf, synchronizedFrames(state, asOf), options);
+export function multiTimeframeContext(state, asOf, options, sharedMetrics) {
+  return analyzeFrames(state.instrument.id, asOf, synchronizedFrames(state, asOf, sharedMetrics), options);
 }

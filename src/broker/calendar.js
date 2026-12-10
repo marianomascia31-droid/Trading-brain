@@ -1,7 +1,8 @@
 const DAY = 86_400_000, WEEK = 7 * DAY;
-const calendarCache = new WeakMap(), formatters = new Map();
+const calendarCache = new WeakMap(), closeCache = new WeakMap(), formatters = new Map();
 
 function localDate(utc, zone) {
+  if (zone === 'UTC' || zone === 'Etc/UTC') return Math.floor(utc / 1000) * 1000;
   if (!formatters.has(zone)) formatters.set(zone, new Intl.DateTimeFormat('en-GB', {
     timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric',
     minute: 'numeric', second: 'numeric', hourCycle: 'h23'
@@ -82,8 +83,19 @@ export function brokerNominalEnd(calendar, start, duration) {
 
 export function brokerNextClose(calendar, latest, duration, coarse) {
   if (!calendar) return null;
-  for (const window of brokerWindows(calendar, latest.end, latest.end + 8 * DAY)) {
-    const next = Math.max(latest.end, window.start);
+  let cache = closeCache.get(calendar);
+  if (!cache) { cache = new Map(); closeCache.set(calendar, cache); }
+  const key = latest.end + '|' + duration + '|' + Boolean(coarse);
+  if (cache.has(key)) return cache.get(key);
+  const close = nextClose(calendar, latest.end, duration, coarse);
+  if (cache.size >= 24_000) cache.clear();
+  cache.set(key, close);
+  return close;
+}
+
+function nextClose(calendar, end, duration, coarse) {
+  for (const window of brokerWindows(calendar, end, end + 8 * DAY)) {
+    const next = Math.max(end, window.start);
     if (coarse) return brokerNominalEnd(calendar, next, duration);
     const start = Math.ceil(next / duration) * duration;
     if (start + duration <= window.end) return start + duration;

@@ -42,7 +42,7 @@ export function capitalSettings(options = {}) {
   }
   const percentages = Object.fromEntries(Object.entries(PROFILES).map(([id, preset]) => {
     const value = profiles[id] ?? preset.percent;
-    if (!finite(value, 0.5, 10)) throw new RangeError('Rischio non valido per ' + preset.name);
+    if (!finite(value, id === 'custom' ? Number.MIN_VALUE : 0.5, id === 'custom' ? 100 : 10)) throw new RangeError('Rischio non valido per ' + preset.name);
     return [id, value];
   }));
   return { initial, profile, mode, cashRisk, fixedLots, marginLimitPercent, compound: options.compound !== false, profiles: percentages, daily: dailyRules(options.daily),
