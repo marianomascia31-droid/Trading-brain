@@ -2,7 +2,8 @@ import { alertText } from './live/alerts.js';
 
 export const androidShell = /\bTradingBrainAndroid\//.test(globalThis.navigator?.userAgent ?? '');
 let port, notificationPermission='default', exportBusy=false, waiting=null, permissionReply;
-const alertReplies=new Map();
+const alertReplies=new Map(), actions=new Map();
+let nextAction=0;
 const post=payload=>{
   if(!port)throw Error('Collegamento Android non disponibile');
   port.postMessage(JSON.stringify(payload));
@@ -19,6 +20,7 @@ if(androidShell && globalThis.addEventListener) globalThis.addEventListener('mes
       notificationPermission=message.value;
       if(message.type==='permissionResult')permissionReply?.(message.value);
     }else if(message.type==='notifyAck')alertReplies.get(message.id)?.(message.ok);
+    else if(message.type==='actionAck')actions.get(message.id)?.(message.ok, message.reason);
     else if(message.type==='exportAck')waiting?.(message.value);
     else if(message.type==='section'){
       const route = message.value === 'market' ? 'macro' : 'signals';
@@ -85,4 +87,18 @@ export async function saveAndroidFile(name, blob) {
     if(opened)try{post({type:'exportAbort'});}catch{}
     throw error;
   }finally{exportBusy=false;}
+}
+
+export function androidAction(type, text) {
+  return new Promise((resolve, reject) => {
+    const id = String(++nextAction);
+    const finish = (ok, reason) => {
+      clearTimeout(timer);
+      actions.delete(id);
+      if (ok) resolve(); else reject(Error(reason || 'Azione Android non disponibile'));
+    };
+    const timer = setTimeout(() => finish(false, 'Android non ha confermato l’azione'), 3000);
+    actions.set(id, finish);
+    try { post({ type, id, text }); } catch (error) { finish(false, error.message); }
+  });
 }

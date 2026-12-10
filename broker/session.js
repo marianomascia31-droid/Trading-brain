@@ -1,5 +1,5 @@
 import { demoProtocol, PERIODS } from './protocol.js';
-import { decodeBars, euroPairs, integer, mapSymbols, money, PERIOD_MS, symbolDetails, updateQuote } from './model.js';
+import { decodeBars, euroPairs, integer, mapSymbols, money, portfolioRows, PERIOD_MS, symbolDetails, updateQuote } from './model.js';
 
 import { reauthorization } from './vault.js';
 
@@ -41,7 +41,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
 } = {}) {
   let tokens = credentials, chosen = settings.allowed.has(selected) ? selected : null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
   let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
-  let fxPairs = {}, fxQuotes = {};
+  let fxPairs = {}, fxQuotes = {}, names = new Map(), portfolioJob, portfolioCache;
   let metadataJob, metadataDue = 0, metadataGeneration = 0;
   let needsAuthorization = false, forceRefresh = false;
   let phase = 'websocket', phaseAt = now(), failedPhase = null;
@@ -168,6 +168,8 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         const catalog = await wire.ask('symbols', accountPayload());
         metadataGeneration++;
         metadataJob = null;
+        names = new Map((catalog.symbol ?? []).filter(row => integer(row.symbolId) > 0 && typeof row.symbolName === 'string')
+          .map(row => [integer(row.symbolId), row.symbolName.slice(0, 60)]));
         mapped = mapSymbols(catalog.symbol ?? [], settings.symbols);
         const assetsResult = await wire.ask('assets', accountPayload());
         assets = new Map((assetsResult.asset ?? []).map(row => [integer(row.assetId), String(row.name).slice(0, 12)]));
@@ -271,6 +273,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
           chosen = id;
           active = false;
           mapped = {};
+          portfolioCache = null;
           symbols = {};
           quotes = {};
           fxQuotes = {};
@@ -317,6 +320,38 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         return readHistory(pair.id, 'D1', before, from, limit, true);
       }), pair: pair.label,
         calendar: pair.calendar, inverse: pair.inverse };
+    },
+    async portfolio(requestedAccount) {
+      await ready();
+      const requireAccount = () => {
+        if (closed || chosen === null || chosen !== requestedAccount) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
+      };
+      requireAccount();
+      if (portfolioCache?.account === requestedAccount && now() - portfolioCache.value.at < 20_000) return portfolioCache.value;
+      if (portfolioJob?.account === requestedAccount) return portfolioJob.promise;
+      const job = { account: requestedAccount };
+      job.promise = recoverRead(async () => {
+        requireAccount();
+        const at = now(), payload = accountPayload(), catalog = names, currency = lastAccount?.currency ?? null;
+        const snapshot = await wire.ask('reconcile', payload);
+        requireAccount();
+        if (integer(snapshot.ctidTraderAccountId) !== requestedAccount) throw Object.assign(new Error('Conto demo discordante'), { status: 502 });
+        const optional = async (type, options = {}) => {
+          try {
+            const result = await wire.ask(type, { ...payload, ...options });
+            return integer(result.ctidTraderAccountId) === requestedAccount ? result : null;
+          } catch { return null; }
+        };
+        const [pnl, history] = await Promise.all([optional('pnl'), optional('deals', {
+          fromTimestamp: Math.max(0, at - 7 * 24 * 60 * minute), toTimestamp: at, maxRows: 100
+        })]);
+        requireAccount();
+        const value = portfolioRows({ snapshot, catalog, pnl, history, at, currency });
+        portfolioCache = { account: requestedAccount, value };
+        return value;
+      }).finally(() => { if (portfolioJob === job) portfolioJob = null; });
+      portfolioJob = job;
+      return job.promise;
     },
     async specification(name) {
       return recoverRead(async () => {

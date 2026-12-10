@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { createBrokerServer, readSettings } from '../broker/server.js';
 
-const output = fileURLToPath(new URL('../artifacts/android-ui/', import.meta.url));
+const output = fileURLToPath(new URL('../artifacts/android-ui-402/', import.meta.url));
 await mkdir(output, { recursive: true });
 const port = Number(process.env.TB_TEST_PORT ?? 28772);
 const origin = 'http://127.0.0.1:' + port;
@@ -42,6 +42,10 @@ const server = createBrokerServer(settings, {
         const c=process.env.PRESETS_ONLY ? 2300.5 : level-Math.cos(t/step)*1.3;
         return {t,sourceAt:t,end:t+step,o,h:Math.max(o,c)+.8,l:Math.min(o,c)-.8,c};
       }).filter(bar=>from == null || bar.t>=from)};
+    },
+    portfolio(account) {
+      assert.equal(account, 101);
+      return { positions: [], orders: [], exits: [], usedMargin: 0, at: Date.now(), currency: 'EUR' };
     },
     specification() { return spec; },
     async conversionHistory(currency,before,from,limit,account) {
@@ -155,7 +159,7 @@ try {
       for(const scale of width===320||width===390||width===844?[100,135]:[100]){
         await evaluate("document.documentElement.style.fontSize='"+scale+"%'");
         for(const view of ['home','scanner','chart','signals','more','intelligence-menu','strategy-menu','operation-menu','system-menu',
-          'analysis','macro','research','catalog','capital','execution','profiles','connection','notifications','diagnostics','settings','decisions','backtest','replay']){
+          'analysis','macro','research','catalog','monitor','capital','execution','profiles','connection','notifications','diagnostics','settings','decisions','backtest','replay']){
           await walk(view);
           const layout=await evaluate(`JSON.stringify((()=>{
             const surface=[...document.querySelectorAll('#app-page > section, #live-workspace')].find(el=>!el.hidden);
@@ -173,16 +177,34 @@ try {
     }
     await evaluate("document.documentElement.style.fontSize='100%'");
     await cmd('Emulation.setDeviceMetricsOverride',{mobile:true,width:390,height:844,deviceScaleFactor:2});
-    await walk('more');await screenshot('02-altro-390');
-    await evaluate("document.querySelector('#view-more [data-route=strategy-menu]').click()");
-    await until("!document.getElementById('view-strategy-menu').hidden");
-    await screenshot('03-menu-ricerca-390');
-    await evaluate("window.tradingBrainBack()");
-    await until("!document.getElementById('view-more').hidden");
+    await walk('home'); await screenshot('01-dashboard-390');
+    await evaluate("document.getElementById('app-menu').click()");
+    assert.ok(await evaluate("document.getElementById('main-drawer').open"));
+    await screenshot('02-drawer-390');
+    await evaluate("Array.from(document.querySelectorAll('#drawer-groups summary')).find(e=>e.textContent==='Strategie').click()");
+    await screenshot('03-drawer-strategie-390');
+    await evaluate("document.querySelector('#drawer-groups [data-route=catalog]:not([data-target])').click()");
+    assert.ok(await evaluate("document.getElementById('view-catalog').hidden===false && !document.getElementById('main-drawer').open"));
+    await screenshot('03-strategie-390');
+    await evaluate("document.getElementById('app-menu').click(); window.tradingBrainBack()");
+    assert.ok(await evaluate("!document.getElementById('main-drawer').open"));
     await walk('chart');
     await until("document.getElementById('name').textContent==='Oro' && !!document.getElementById('last').textContent");
     await until("document.getElementById('chart-empty').hidden");
     await screenshot('04-grafico-390');
+    await evaluate("document.getElementById('menu').click()");
+    assert.ok(await evaluate("document.getElementById('instrument-sheet').open"));
+    await evaluate("document.getElementById('instrument-search').value='Oro';document.getElementById('instrument-search').dispatchEvent(new Event('input'))");
+    assert.ok(await evaluate("document.querySelectorAll('#instrument-list .instrument-row').length===1"));
+    await screenshot('04-selettore-strumenti-390');
+    await evaluate("document.querySelector('#instrument-list .instrument-row button').click()");
+    await evaluate("document.querySelector('#tfs [data-frame=M1]').click()");
+    assert.ok(await evaluate("document.getElementById('sub').textContent.includes('M1 · Solo grafico')"));
+    await evaluate("document.querySelector('#tfs [data-frame=M5]').click()");
+    await evaluate("document.querySelector('#chart-statusbar [data-sheet=strategy-sheet]').click()");
+    await screenshot('04-selettore-strategie-390');
+    await evaluate("window.tradingBrainBack()");
+
     await evaluate("document.querySelector('[data-sheet=drawing-sheet]').click()");
     await until("document.getElementById('drawing-sheet').open");
     await screenshot('05-disegni-390');
@@ -204,24 +226,32 @@ try {
     await walk('connection');await screenshot('08-connessione-320');
     await walk('signals');await screenshot('09-segnali-320');
     await walk('scanner');await screenshot('10-mercati-320');
+    await evaluate("document.getElementById('monitor-stop').click()");
+    await until("document.getElementById('monitor-state').textContent.includes('Scanner sospeso')");
+    await evaluate("document.getElementById('monitor-start').click()");
+    await until("!document.getElementById('monitor-stop').disabled");
+    await walk('notifications');await screenshot('11-notifiche-320');
+    await walk('monitor');
+    await until("document.getElementById('broker-portfolio').textContent.includes('Ordini pendenti')");
     await walk('profiles');
     await evaluate("document.getElementById('profile-button').click()");
     assert.ok(await evaluate("document.getElementById('profile-settings').open"));
     await evaluate("window.tradingBrainBack()");
     await walk('capital');
+    await screenshot('12-capitale-320');
     await evaluate("document.getElementById('capital-edit').click()");
     assert.ok(await evaluate("document.getElementById('paper-capital').open"));
     await evaluate("document.getElementById('paper-close').click()");
     assert.ok(await evaluate("!document.getElementById('paper-capital').open"));
-    await walk('signals');
-    await evaluate("document.querySelector('#view-signals [data-proxy=ledger]').click()");
+    await walk('monitor');
+    await evaluate("document.getElementById('monitor-ledger').click()");
     assert.ok(await evaluate("document.getElementById('ledger').open"));
     await evaluate("window.tradingBrainBack()");
     await walk('settings');
     await evaluate("document.getElementById('theme-choice').value='light';document.getElementById('theme-choice').dispatchEvent(new Event('change'))");
     assert.equal(await evaluate("localStorage.getItem('trading-brain-theme')"),'light');
     await evaluate("document.getElementById('theme-choice').value='dark';document.getElementById('theme-choice').dispatchEvent(new Event('change'))");
-    console.log('Navigazione reale, sottomenu, storia, disegno, zoom, schermo intero e preferenza tema');
+    console.log('Navigazione in Chromium, sottomenu, storia, disegno, zoom, schermo intero e preferenza tema');
   }
   await walk('backtest');
   await until("document.getElementById('sim-quick-connection').textContent.includes('connesso')");
@@ -234,7 +264,7 @@ try {
       buttons:[...document.querySelectorAll('#sim-presets button')].map(b=>[b.offsetHeight,b.getBoundingClientRect().right<=innerWidth]),
       form:!document.querySelector('#sim-manual').open})`);
     const { inside, buttons: layoutButtons, form } = JSON.parse(layout);
-    assert.ok(inside && form && layoutButtons.every(([h,v])=>v && h >=44 && h<100), 'Viewport '+width+': '+layout);
+    assert.ok(inside && form && layoutButtons.length === 6 && layoutButtons.every(([h,v])=>v && h >=44 && h<100), 'Viewport '+width+': '+layout);
     console.log('Viewport',width,layout);
   }
   if(!process.env.LAYOUT_ONLY) {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 export const DEMO_ENDPOINT = 'wss://demo.ctraderapi.com:5036';
 export const REQUESTS = Object.freeze({
   application: [2100, 2101], account: [2102, 2103], assets: [2112, 2113], symbols: [2114, 2115],
-  symbol: [2116, 2117], trader: [2121, 2122], spots: [2127, 2128], bars: [2137, 2138],
+  symbol: [2116, 2117], trader: [2121, 2122], reconcile: [2124, 2125], deals: [2133, 2134], spots: [2127, 2128], bars: [2137, 2138],
   margin: [2139, 2140], accounts: [2149, 2150], leverage: [2177, 2178], pnl: [2187, 2188]
 });
 export const PERIODS = Object.freeze({ M1: 1, M5: 5, M15: 7, H1: 9, H4: 10, D1: 12 });

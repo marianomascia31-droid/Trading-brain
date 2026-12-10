@@ -5,7 +5,9 @@ export const SYMBOLS = Object.freeze({
   USA500: ['USA500', 'US500', 'SPX500', 'SP500'],
   US100: ['US100', 'NAS100', 'USTEC', 'NDX100'],
   US30: ['US30', 'USA30', 'DJ30', 'DJI30'],
-  GER40: ['GER40', 'DE40', 'DAX40', 'DEU40']
+  GER40: ['GER40', 'DE40', 'DAX40', 'DEU40'],
+  'EUR/USD': ['EURUSD'], 'GBP/USD': ['GBPUSD'], 'USD/JPY': ['USDJPY'], 'USD/CHF': ['USDCHF'],
+  'AUD/USD': ['AUDUSD'], 'USD/CAD': ['USDCAD'], 'XAG/USD': ['XAGUSD', 'SILVER']
 });
 export const PERIOD_MS = Object.freeze({ M1: 60_000, M5: 300_000, M15: 900_000, H1: 3_600_000, H4: 14_400_000, D1: 86_400_000 });
 export function integer(value) {
@@ -168,4 +170,39 @@ export function updateQuote(previous, event, receivedAt) {
 export function money(value, digits) {
   const amount = integer(value), scale = integer(digits);
   return amount !== null && scale !== null && scale >= 0 && scale <= 12 ? amount / 10 ** scale : null;
+}
+
+export function portfolioRows({ snapshot, catalog, pnl, history, at, currency }) {
+  const numeric = value => Number.isFinite(value) && value > 0 ? value : null;
+  const side = value => value === 'BUY' || integer(value) === 1 ? 'BUY' : value === 'SELL' || integer(value) === 2 ? 'SELL' : null;
+  const values = new Map((pnl?.positionUnrealizedPnL ?? []).map(row =>
+    [integer(row.positionId), money(row.netUnrealizedPnL, pnl.moneyDigits)]));
+  const symbol = id => catalog.get(id) ?? ('ID ' + id);
+  const positionShell = (id, trade) => ({
+    id, symbol: symbol(integer(trade.symbolId)), side: side(trade.tradeSide),
+    units: positive(trade.volume) ? positive(trade.volume) / 100 : null, openedAt: positive(trade.openTimestamp)
+  });
+  const positions = (snapshot.position ?? []).filter(row => positive(row.positionId) && positive(row.tradeData?.symbolId) &&
+      (row.positionStatus === 'POSITION_STATUS_OPEN' || integer(row.positionStatus) === 1)).map(row => ({
+    ...positionShell(integer(row.positionId), row.tradeData), price: numeric(row.price), stop: numeric(row.stopLoss),
+    target: numeric(row.takeProfit), pnl: values.get(integer(row.positionId)) ?? null, margin: money(row.usedMargin, row.moneyDigits)
+  }));
+  const orders = (snapshot.order ?? []).filter(row => positive(row.orderId) && positive(row.tradeData?.symbolId) &&
+      (row.orderStatus === 'ORDER_STATUS_ACCEPTED' || integer(row.orderStatus) === 1)).map(row => ({
+    ...positionShell(integer(row.orderId), row.tradeData), price: numeric(row.stopPrice ?? row.limitPrice),
+    stop: numeric(row.stopLoss), target: numeric(row.takeProfit), filledUnits: integer(row.executedVolume) != null ? integer(row.executedVolume) / 100 : null
+  }));
+  const exits = history ? (history.deal ?? []).filter(row => positive(row.dealId) && positive(row.symbolId) && row.closePositionDetail &&
+      ['FILLED','PARTIALLY_FILLED',2,3].includes(typeof row.dealStatus === 'string' && !integer(row.dealStatus) ? row.dealStatus : integer(row.dealStatus))).map(row => {
+    const details = row.closePositionDetail, digits = details.moneyDigits;
+    const gross = money(details.grossProfit, digits), swap = money(details.swap, digits), commission = money(details.commission, digits);
+    const fee = details.pnlConversionFee == null ? 0 : money(details.pnlConversionFee, digits);
+    const executionSide = side(row.tradeSide), volume = positive(details.closedVolume ?? row.filledVolume);
+    return { id: integer(row.dealId), symbol: symbol(integer(row.symbolId)),
+      side: executionSide === 'BUY' ? 'SELL' : executionSide === 'SELL' ? 'BUY' : null,
+      units: volume ? volume / 100 : null, price: numeric(details.entryPrice), exit: numeric(row.executionPrice),
+      closedAt: positive(row.executionTimestamp), gross, swap, commission, conversionFee: fee };
+  }).sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0)) : null;
+  const usedMargin = positions.every(row => row.margin != null) ? positions.reduce((sum, row) => sum + row.margin, 0) : null;
+  return { at, currency, positions, orders, exits, usedMargin, historyTruncated: history?.hasMore === true };
 }

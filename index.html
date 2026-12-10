@@ -8,10 +8,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V4.0.1</title>
+<title>Trading Brain V4.0.2</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
-box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+box-sizing:border-box}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0f14;--sf:#121820;--tx:#e7edf3;--mu:#8793a1;--bd:#242d38;--gr:#1a222c;--up:#2ed47a;--dn:#ff5a65;--cl:#5da2ff;--ac:#e7edf3;--ac2:#0b0f14}}
 :root[data-theme="dark"]{--bg:#0b0f14;--sf:#121820;--tx:#e7edf3;--mu:#8793a1;--bd:#242d38;--gr:#1a222c;--up:#2ed47a;--dn:#ff5a65;--cl:#5da2ff;--ac:#e7edf3;--ac2:#0b0f14}
 html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
@@ -328,13 +328,17 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 }
 
 </style>
+<link rel="stylesheet" href="./mobile.css">
 </head>
 <body>
 <div id="app-header">
   <button type="button" id="app-back" aria-label="Torna indietro" hidden>←</button>
   <div id="app-brand"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg></span>Trading Brain</div>
-  <button type="button" id="app-connection" data-route="connection"><i aria-hidden="true"></i><span>Connessione</span></button>
+  <div class="header-actions"><button type="button" id="app-connection" data-route="connection"><i aria-hidden="true"></i><span>Connessione</span></button>
+  <button type="button" class="icon-button" data-route="notifications" aria-label="Notifiche"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5z M10 20h4"/></svg></button>
+  <button type="button" class="icon-button" id="app-menu" aria-label="Apri menu principale" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button></div>
 </div>
+<dialog id="main-drawer" class="mobile-sheet" aria-labelledby="drawer-title"><div class="sheet-heading"><h2 id="drawer-title">Menu</h2><button type="button" data-close-sheet aria-label="Chiudi menu">×</button></div><div id="drawer-groups"></div></dialog>
 <main id="app-page">
 <section id="view-home" class="app-screen" aria-labelledby="home-title">
   <div class="page-heading"><h1 id="home-title">Dashboard</h1><span class="context-chip">Conto paper</span></div>
@@ -343,7 +347,8 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
     <div class="equity-metrics"><div><span class="field-label">Capitale a inizio giornata</span><b id="home-capital">—</b></div><div><span class="field-label">P&amp;L realizzato oggi</span><b id="home-pnl">—</b></div></div>
     <p id="home-account-info">Il capitale paper non è ancora configurato.</p>
   </article>
-  <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p></div><button type="button" data-route="connection"><span>Apri</span></button></article>
+  <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p></div><button type="button" data-route="connection"><span>Apri</span></button></article><div id="home-broker-metrics"></div><button type="button" data-sheet="guide-sheet">Configurazione guidata</button>
+  <section class="dashboard-section"><h2>Watchlist</h2><div id="home-watchlist" class="home-list"></div></section>
   <section class="dashboard-section" aria-labelledby="quick-title"><h2 id="quick-title">Accesso rapido</h2>
   <div class="quick-grid"><button type="button" data-route="scanner"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Scanner</span></button><button type="button" data-route="chart"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg><span>Grafici</span></button><button type="button" data-route="research"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>AI Intelligence</span></button><button type="button" data-route="macro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v15H5z M8 3v4m8-4v4M5 10h14m-10 4h3m2 0h2"/></svg><span>Macro Center</span></button><button type="button" data-route="backtest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6m-5 0v7l-6 9h16l-6-9V3m-6 12h8"/></svg><span>Strategy Lab</span></button><button type="button" data-route="capital"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z M12 8v5m0 3h.01"/></svg><span>Gestione rischio</span></button></div></section>
   <section class="dashboard-section home-list"><h2>Posizioni aperte</h2><div id="home-positions">Nessuna posizione aperta.</div></section>
@@ -352,10 +357,10 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 </section>
 <div id="live-workspace" hidden>
 <header>
-  <button id="menu" aria-label="Scegli strumento" aria-controls="dd" aria-expanded="false">☰</button>
+  <button id="menu" aria-label="Scegli strumento" aria-controls="instrument-sheet" aria-haspopup="dialog">⌄</button>
   <div><div id="name"></div><div id="sub"></div><div id="chart-signal"></div></div>
   <div id="px"><div id="last"></div><div id="chg"></div></div>
-  <div id="dd" hidden></div>
+
 </header>
 <div class="bar" id="tfs"></div>
 <div id="broker-chart-quote" hidden></div>
@@ -474,6 +479,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 </dialog>
 <section id="view-scanner" class="live-view" aria-labelledby="scanner-title" hidden>
   <div class="page-heading"><h1 id="scanner-title">Mercati</h1></div><div class="inline-actions"><button type="button" data-route="macro"><span>Intermarket</span></button></div>
+  <section class="prof-card"><h2>Monitoraggio mercati</h2><p id="monitor-state" role="status"></p><div class="prof-controls"><button type="button" id="monitor-start">Avvia</button><button type="button" id="monitor-stop">Ferma</button><button type="button" data-route="profiles">Profili</button><button type="button" data-route="notifications">Avvisi</button></div></section>
   <p id="scanner-status" role="status"></p>
   <details>
     <summary>Watchlist e priorità</summary>
@@ -490,12 +496,15 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 </section>
 <section id="view-signals" class="live-view" aria-labelledby="signals-title" hidden>
   <div class="page-heading"><h1 id="signals-title">Segnali</h1></div>
-  <p id="trade-monitor-status" role="status"></p>
+  <p id="signal-copy-status" role="status"></p><div id="professional-signals"></div>
+  <h2>Opportunity Radar</h2><div id="signal-opportunities" class="home-list"></div>
+  <div class="prof-controls"><button type="button" data-route="monitor">Trade Monitor</button><button type="button" data-route="decisions">Dettaglio decisioni</button></div>
+</section>
+<section id="view-monitor" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Trade Monitor</h1></div>
+  <div id="broker-portfolio" class="prof-card"></div>
+  <h2>Posizioni paper</h2><p id="trade-monitor-status" role="status"></p>
   <ol id="trade-monitor"></ol>
-  <div class="inline-actions"><button type="button" data-proxy="ledger">Registro operazioni</button><button type="button" data-route="decisions"><span>Dettaglio decisioni</span></button></div>
-  <div id="signal-opportunities" class="home-list"></div>
-  <h2>Ultimi avvisi</h2>
-  <ol id="alerts-inbox"></ol>
+  <div class="inline-actions"><button type="button" data-proxy="ledger" id="monitor-ledger">Registro operazioni</button><button type="button" data-route="decisions"><span>Dettaglio decisioni</span></button></div>
 </section>
 <section id="view-capital" class="live-view" aria-labelledby="capital-title" hidden>
   <h1 id="capital-title">Capitale paper</h1>
@@ -511,6 +520,14 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <p id="capital-warning" role="status"></p>
   <div class="inline-actions"><button hidden id="paper-capital-button">Capitale paper</button><button id="capital-edit">Capitale, broker e limiti giornalieri</button><button type="button" data-route="execution">Kill Switch</button></div>
   <div id="daily-dashboard"></div>
+  <section id="broker-capital" class="prof-card"></section>
+  <details id="lot-calculator" class="prof-card"><summary>Calcolatore lotti</summary>
+    <p>Usa il profilo paper e le specifiche configurate per lo strumento del grafico.</p>
+    <form id="lot-form" class="prof-grid"><label>Entrata<input name="reference" type="number" step="any" min="0.00000001" required></label>
+    <label>Stop loss<input name="stop" type="number" step="any" min="0.00000001" required></label>
+    <label>Target<input name="target" type="number" step="any" min="0.00000001" required></label>
+    <button>Calcola lotto</button></form><p id="lot-result" role="status"></p>
+  </details>
   <details>
     <summary>Risk Guard</summary>
     <form id="guard-form">
@@ -800,7 +817,11 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <div id="decision-diagnostics-content"></div>
 </details>
 </div>
-</section><section id="view-decisions" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Dettaglio delle decisioni</h1></div><div id="decision-slot"></div></section><section id="view-diagnostics" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Diagnostica</h1></div><div id="diagnostics-slot"></div></section><section id="view-catalog" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Catalogo strategie</h1></div><button type="button" data-sheet="strategy-sheet">Seleziona strategia</button><div id="catalog-strategies" class="catalog-list"></div></section><section id="view-profiles" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Profili operativi</h1></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div>  <details>
+</section><section id="view-decisions" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Dettaglio delle decisioni</h1></div><div id="decision-slot"></div></section><section id="view-diagnostics" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Diagnostica</h1></div><div id="diagnostics-slot"></div></section><section id="view-catalog" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Catalogo strategie</h1></div><button type="button" data-sheet="strategy-sheet">Seleziona strategia</button><section class="prof-card"><h2>Selezione automatica</h2><p>Selettore di regime sperimentale. Può restituire NO TRADE.</p><button id="strategy-auto" type="button">Attiva selezione automatica</button></section>
+<section id="strategy-recommendations" class="prof-card"><h2>Strategia consigliata</h2><div id="strategy-candidates"></div></section>
+<details id="strategy-manual" class="prof-card" open><summary>Selezione manuale</summary><div id="catalog-strategies" class="catalog-list"></div></details></section><section id="view-profiles" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Profili operativi</h1></div><div class="prof-card"><h2>Timeframe operativo</h2><p id="profile-timeframes"></p><details><summary>Guida ai profili</summary>
+<p>Scalping · M5 per il trigger e M15/H1 per il contesto, secondo la strategia. Intraday · M15 o M5 con conferme H1/H4. Operatività di sessione · M5/M15 per struttura e aperture, M1 per l’osservazione. Analisi swing · H4/D1 per il contesto e la struttura.</p>
+<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="test-notification">Invia notifica di prova</button></div><p id="test-notification-status" role="status"></p><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
     <summary>Impostazioni avvisi</summary>
     <form id="alerts-form">
       <div id="alert-types"></div>
@@ -812,7 +833,19 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   </details>
 </section><section id="view-settings" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Impostazioni</h1></div><div class="detail-card"><h2>Applicazione</h2><p id="system-version"></p>  <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
   <span id="app-update-status" role="status"></span>
-<p id="system-update-copy"></p><label>Tema <select id="theme-choice"><option value="dark">Scuro</option><option value="light">Chiaro</option><option value="system">Sistema</option></select></label></div></section><dialog id="drawing-sheet" class="mobile-sheet" aria-labelledby="drawing-sheet-title"><div class="sheet-heading"><h2 id="drawing-sheet-title">Strumenti di disegno</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div class="bar" id="tools">
+<p id="system-update-copy"></p><label>Tema <select id="theme-choice"><option value="dark">Scuro</option><option value="light">Chiaro</option><option value="system">Sistema</option></select></label></div><section class="prof-card"><h2>Accessi rapidi</h2><div id="shortcut-settings"></div><p id="shortcut-feedback" role="status"></p></section></section>
+<dialog id="instrument-sheet" class="mobile-sheet" aria-labelledby="instrument-title">
+  <div class="sheet-heading"><h2 id="instrument-title">Strumenti</h2><button data-close-sheet type="button" aria-label="Chiudi selettore">×</button></div>
+  <label for="instrument-search">Cerca per simbolo o nome</label><input id="instrument-search" type="search" autocomplete="off">
+  <label for="instrument-category">Categoria</label><select id="instrument-category"><option value="">Tutti</option><option value="favorites">Preferiti</option><option value="recent">Recenti</option><option value="fx">Forex</option><option value="metal">Metalli</option><option value="cfd">Indici CFD</option><option value="etf">ETF</option></select>
+  <div class="instrument-list" id="instrument-list"></div><p id="instrument-note"></p>
+</dialog>
+<dialog id="guide-sheet" class="mobile-sheet" aria-labelledby="guide-title">
+  <div class="sheet-heading"><h2 id="guide-title">Configurazione guidata</h2><button data-close-sheet type="button" aria-label="Chiudi guida">×</button></div>
+  <section class="prof-card" id="guide-broker"><h3>Conto demo in sola lettura</h3><button data-route="connection" type="button">Collega o verifica cTrader</button></section>
+  <section class="prof-card"><h3>Capitale per il paper trading</h3><p>Facoltativo per consultare i segnali.</p><button data-route="capital" data-target="capital-edit" type="button">Capitale, rischio e limiti</button></section>
+  <section class="prof-card"><h3>Mercati e avvisi</h3><div class="prof-controls"><button data-route="scanner" type="button">Watchlist</button><button id="guide-watchlist" type="button">Aggiungi i mercati principali</button><p id="guide-watchlist-status" role="status"></p><button data-route="notifications" type="button">Notifiche Android</button></div></section>
+</dialog><dialog id="drawing-sheet" class="mobile-sheet" aria-labelledby="drawing-sheet-title"><div class="sheet-heading"><h2 id="drawing-sheet-title">Strumenti di disegno</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div class="bar" id="tools">
   <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
 </div>
 </dialog><dialog id="strategy-sheet" class="mobile-sheet" aria-labelledby="strategy-sheet-title"><div class="sheet-heading"><h2 id="strategy-sheet-title">Motore decisionale</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div id="decision-bar">
@@ -822,7 +855,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 
 
 </div></dialog></main>
-<nav id="app-mode" aria-label="Navigazione principale"><button type="button" data-mode="home" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v10H3z M9 20v-6h6v6"/></svg><span>Home</span></button><button type="button" data-mode="scanner" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg><span>Mercati</span></button><button type="button" data-mode="live" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4v4m0 8v4M2 8h6v8H2zM12 2v3m0 6v9M9 5h6v6H9zM19 6v6m0 7v3m-3-10h6v7h-6z"/></svg><span>Grafico</span></button><button type="button" data-mode="signals" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h4l3-7 4 13 3-6h4"/></svg><span>Segnali</span></button><button type="button" data-mode="more" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Altro</span></button></nav>
+<nav id="app-mode" aria-label="Navigazione principale"></nav>
 <script type="module" src="./src/app.js"></script>
 </body>
 </html>

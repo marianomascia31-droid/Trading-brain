@@ -14,7 +14,7 @@ version=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$repo/android/And
 output=${1:-"$repo/artifacts/trading-brain-$version-debug.apk"}
 mkdir -p "$(dirname -- "$output")" "$build/classes" "$build/dex" "$build/java" "$build/assets/web"
 cp -R "$repo/src" "$repo/icons" "$build/assets/web/"
-cp "$repo/index.html" "$repo/manifest.webmanifest" "$repo/pwa-assets.js" "$build/assets/web/"
+cp "$repo/index.html" "$repo/mobile.css" "$repo/manifest.webmanifest" "$repo/pwa-assets.js" "$build/assets/web/"
 "$ANDROID_BUILD_TOOLS/aapt2" compile --dir "$repo/android/res" -o "$build/resources.zip"
 "$ANDROID_BUILD_TOOLS/aapt2" link -I "$ANDROID_PLATFORM_JAR" --manifest "$repo/android/AndroidManifest.xml" \
     -A "$build/assets" --java "$build/java" -o "$build/resources.apk" "$build/resources.zip"

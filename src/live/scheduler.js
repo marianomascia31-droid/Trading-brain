@@ -49,7 +49,7 @@ export function planLiveRequests({ root, selected, frame, trigger, roles, visibl
   for (const [id, cooldown] of Object.entries(root.cooldown)) put(id, cooldown.frame, 'analysis', true);
 
   const scanner = scannerSettings(root.scanner);
-  const symbols = scanner.watch.filter(id => id !== selected);
+  const symbols = root.monitoring?.paused ? [] : scanner.watch.filter(id => id !== selected);
   const preferred = scanner.priority.filter(id => symbols.includes(id));
   const rotation = [...symbols, ...preferred];
   const symbol = rotation.length ? rotation[cursor % rotation.length] : null;

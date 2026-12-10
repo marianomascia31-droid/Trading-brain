@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { defaultShortcuts, drawerGroups } from '../src/mobile-preferences.js';
 import { brokerConnectionMessage, mobileRoutes, primaryRoute, routeName } from '../src/mobile-shell.js';
 
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
 
 test('navigazione mobile ha cinque destinazioni primarie, con dettaglio contestuale', () => {
-  const nav = html.match(/<nav id="app-mode"[\s\S]*?<\/nav>/)[0];
-  const buttons = [...nav.matchAll(/data-mode="([^"]+)"/g)].map(([, mode]) => routeName(mode));
-  assert.deepEqual(buttons, ['home', 'scanner', 'chart', 'signals', 'more']);
+  assert.deepEqual(defaultShortcuts, ['home', 'chart', 'scanner', 'signals', 'catalog']);
   assert.equal(primaryRoute('analysis', 'chart'), 'chart');
   assert.equal(primaryRoute('decisions', 'signals'), 'signals');
   assert.equal(primaryRoute('replay', 'home'), 'more');
@@ -20,6 +19,10 @@ test('ogni destinazione e pannello hanno un solo identificativo e sono raggiungi
   assert.equal(new Set(ids).size, ids.length);
   for (const [, route] of html.matchAll(/\bdata-route="([^"]+)"/g)) {
     assert.ok(mobileRoutes.includes(route), route);
+  }
+  for (const [, rows] of drawerGroups) for (const [, route, target] of rows) {
+    assert.ok(mobileRoutes.includes(route), route);
+    if (target && target !== 'strategy-fusion') assert.ok(ids.includes(target), target);
   }
   for (const route of mobileRoutes) {
     if (['chart','replay','backtest'].includes(route)) continue;

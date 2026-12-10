@@ -178,12 +178,12 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       }
       if (!url.pathname.startsWith(PREFIX)) {
         const path = url.pathname === '/' ? '/index.html' : url.pathname;
-        if (req.method !== 'GET' || !/^\/(?:index\.html|manifest\.webmanifest|sw\.js|pwa-assets\.js|icons\/[\w-]+\.png|src\/(?:[\w-]+\/)*[\w-]+\.js)$/.test(path)) {
+        if (req.method !== 'GET' || !/^\/(?:index\.html|mobile\.css|manifest\.webmanifest|sw\.js|pwa-assets\.js|icons\/[\w-]+\.png|src\/(?:[\w-]+\/)*[\w-]+\.js)$/.test(path)) {
           json(res, 404, { error: 'Pagina non disponibile' }); return;
         }
         const file = resolve(root, '.' + path);
         if (!file.startsWith(resolve(root) + sep)) { json(res, 404, { error: 'Pagina non disponibile' }); return; }
-        const type = { '.js': 'text/javascript', '.html': 'text/html', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }[extname(file)];
+        const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png', '.webmanifest': 'application/manifest+json' }[extname(file)];
         const body = await readFile(file);
         res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
         res.end(body);
@@ -288,6 +288,10 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         }
         json(res, 200, action === 'bars' ? await demo.history(symbol, frame, before, from, limit, account) :
           await demo.conversionHistory(currency, before, from, limit, account));
+      } else if (action === 'portfolio' && req.method === 'GET') {
+        const account = integer(url.searchParams.get('account'));
+        if (!(account > 0)) { json(res, 400, { error: 'Conto demo non valido' }); return; }
+        json(res, 200, await demo.portfolio(account));
       } else if (action === 'spec' && req.method === 'GET' && Object.hasOwn(SYMBOLS, url.searchParams.get('symbol'))) {
         json(res, 200, await demo.specification(url.searchParams.get('symbol')));
       } else json(res, 404, { error: 'Funzione non disponibile' });

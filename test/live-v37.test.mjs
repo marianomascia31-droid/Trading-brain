@@ -283,7 +283,7 @@ test('dashboard somma rischio e P&L corrente, obiettivo e perdita intragiornalie
 test('pacchetto PWA relativo e cache con versione e inventario completo', async () => {
   const root = new URL('../', import.meta.url);
   const raw = await readFile(new URL('pwa-assets.js', root), 'utf8');
-  const expected = new Set(['./index.html', './manifest.webmanifest']);
+  const expected = new Set(['./index.html', './manifest.webmanifest', './mobile.css']);
   for (const folder of ['src', 'icons']) {
     for (const entry of await readdir(new URL(folder + '/', root), { withFileTypes: true, recursive: true })) {
       if (entry.isFile()) expected.add('./' + relative(fileURLToPath(root), join(entry.parentPath, entry.name)).split(sep).join('/'));

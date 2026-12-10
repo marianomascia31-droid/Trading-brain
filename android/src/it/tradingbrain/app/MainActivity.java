@@ -7,6 +7,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -64,7 +66,7 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) root.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            return insets;
+            return WindowInsets.CONSUMED;
         });
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
@@ -80,7 +82,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.1");
+        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.2");
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
@@ -89,11 +91,11 @@ public final class MainActivity extends Activity {
                 String path = uri.getPath();
                 if (!trusted(uri) || !"GET".equals(request.getMethod()) || path == null) return null;
                 if (path.equals("/")) path = "/index.html";
-                if (!path.matches("/(?:index\\.html|manifest\\.webmanifest|pwa-assets\\.js|icons/[\\w-]+\\.png|src/(?:[\\w-]+/)*[\\w-]+\\.js)"))
+                if (!path.matches("/(?:index\\.html|mobile\\.css|manifest\\.webmanifest|pwa-assets\\.js|icons/[\\w-]+\\.png|src/(?:[\\w-]+/)*[\\w-]+\\.js)"))
                     return null;
                 try {
                     String mime = path.endsWith(".js") ? "text/javascript" : path.endsWith(".png") ? "image/png" :
-                        path.endsWith(".webmanifest") ? "application/manifest+json" : "text/html";
+                        path.endsWith(".webmanifest") ? "application/manifest+json" : path.endsWith(".css") ? "text/css" : "text/html";
                     return new WebResourceResponse(mime, "UTF-8", 200, "OK",
                         responseHeaders(),
                         getAssets().open("web" + path));
@@ -216,6 +218,28 @@ public final class MainActivity extends Activity {
                     if (Build.VERSION.SDK_INT >= 33 && !notifyAllowed())
                         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
                     else sendStatus("permissionResult", notifyAllowed() ? "granted" : "denied");
+                    break;
+                case "copyTrade":
+                case "openCtrader":
+                    boolean actionOk = false;
+                    String actionReason = "Azione Android non disponibile";
+                    if (hasWindowFocus() && kind.equals("copyTrade")) {
+                        String text = data.optString("text", "");
+                        if (!text.isEmpty() && text.length() <= 8000) {
+                            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Scheda Trading Brain", text));
+                            actionOk = true;
+                        }
+                    } else if (hasWindowFocus()) {
+                        for (String packageName : new String[]{"com.pepperstoneuk.ct", "com.spotware.ct"}) {
+                            Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+                            if (launch == null) continue;
+                            try { startActivity(launch); actionOk = true; break; }
+                            catch (android.content.ActivityNotFoundException | SecurityException ignored) { }
+                        }
+                        actionReason = "cTrader non rilevato. Puoi copiare i livelli e aprirlo manualmente.";
+                    }
+                    send(new JSONObject().put("type", "actionAck").put("id", data.optString("id"))
+                        .put("ok", actionOk).put("reason", actionReason));
                     break;
                 case "exportStart":
                     if (!hasWindowFocus() || exporting || writing != null) throw new IllegalStateException();

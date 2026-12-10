@@ -47,7 +47,7 @@ export function createLivePanels(documentRoot, handlers) {
     row.append(watch.label, prefer.label);
     $('scanner-symbols').append(row);
   }
-  for (const [id, label] of Object.entries(ALERT_TYPES)) {
+  for (const [id, label] of Object.entries(ALERT_TYPES).filter(([id]) => id !== 'test')) {
     const field = checkbox(id, label);
     alertInputs.set(id, field.input);
     $('alert-types').append(field.label);

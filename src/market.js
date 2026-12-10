@@ -8,8 +8,13 @@ export const instruments = [
   { id: 'XAU/USD', name: 'Oro', label: 'XAU/USD · metallo spot', market: 'metal', digits: 2 },
   { id: 'SPY', name: 'S&P 500', label: 'SPY · ETF USA', market: 'etf', digits: 2 },
   { id: 'QQQ', name: 'Nasdaq 100', label: 'QQQ · ETF USA', market: 'etf', digits: 2 },
-  { id: 'EUR/USD', name: 'EUR/USD', label: 'EUR/USD · forex spot', market: 'fx', digits: 5 },
-  ...['USA500', 'US100', 'US30', 'GER40'].map(id => ({ id, name: id, label: id + ' · CFD demo', market: 'cfd', digits: 2, brokerOnly: true }))
+  { id: 'EUR/USD', name: 'Euro / Dollaro', label: 'EUR/USD · forex spot', market: 'fx', digits: 5 },
+  ...Object.entries({ USA500: 'S&P 500', US100: 'Nasdaq 100', US30: 'Dow Jones', GER40: 'DAX' })
+    .map(([id, name]) => ({ id, name, label: id + ' · CFD demo', market: 'cfd', digits: 2, brokerOnly: true })),
+  ...Object.entries({ 'GBP/USD': 'Sterlina / Dollaro', 'USD/JPY': 'Dollaro / Yen', 'USD/CHF': 'Dollaro / Franco svizzero',
+    'AUD/USD': 'Dollaro australiano / Dollaro', 'USD/CAD': 'Dollaro / Dollaro canadese', 'XAG/USD': 'Argento' })
+    .map(([id, name]) => ({ id, name, label: id + ' · cTrader demo', market: id === 'XAG/USD' ? 'metal' : 'fx',
+      digits: id === 'USD/JPY' || id === 'XAG/USD' ? 3 : 5, brokerOnly: true }))
 ];
 export const frames = {
   M5: { api: '5min', ms: 5 * MINUTE },

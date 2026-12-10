@@ -1299,7 +1299,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       preparing?.abort();
       if (currentAcquisition?.source === 'ctrader') { stopTask(); status('Acquisizione interrotta: conto demo cambiato'); }
     },
-    select(next) {
+    select(next, { preserveBacktest = false } = {}) {
+      if (preserveBacktest && next === 'live' && mode === 'backtest') {
+        panel.hidden = true;
+        return;
+      }
       if (mode !== next) {
         if (next !== 'backtest') selectedPreset = '';
         preparing?.abort();

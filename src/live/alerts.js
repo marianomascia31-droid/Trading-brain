@@ -2,6 +2,7 @@ import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { dayKey } from '../capital/daily.js';
 
 export const ALERT_TYPES = {
+  test: 'Notifica di prova', available: 'Ingresso valutabile', expired: 'Segnale scaduto', outside: 'Prezzo fuori dall’intervallo',
   buy: 'BUY confermato', sell: 'SELL confermato', close: 'CLOSE', stop: 'Stop loss',
   entry:'Ingresso paper', connection:'Connessione ripristinata', halt:'Arresto ingressi',
   target: 'Take profit', macro: 'Evento macro imminente', forming: 'Setup in formazione', invalidated: 'Invalidazione',
@@ -10,7 +11,7 @@ export const ALERT_TYPES = {
 
 export function alertSettings(options = {}) {
   const types = [...new Set(options.types ?? ['buy', 'sell', 'close', 'stop', 'target', 'goal', 'loss', 'feed'])];
-  if (types.some(type => !Object.hasOwn(ALERT_TYPES, type))) throw new RangeError('Tipo di avviso non valido');
+  if (types.some(type => !Object.hasOwn(ALERT_TYPES, type) || type === 'test')) throw new RangeError('Tipo di avviso non valido');
   return { types, local: Boolean(options.local) };
 }
 
@@ -39,7 +40,7 @@ export function tradeAlert(root, signal, position, estimate) {
   const plan = position.risk ?? signal.risk;
   const reference = position.reference ?? entry?.reference ?? null;
   return recordAlert(root, { id: signal.id, types, at: signal.observedAt, instrument: signal.instrument,
-    frame: signal.frame, strategy: position.setup?.name ?? 'Baseline V2', reference,
+    frame: signal.frame, direction: closing ? null : signal.type, strategy: position.setup?.name ?? 'Baseline V2', reference,
     stop: position.stop ?? plan?.stop ?? (reference == null || !position.atr ? null : reference - 1.5 * position.direction * position.atr),
     target: position.target ?? plan?.target ?? (reference == null || !position.atr ? null : reference + 3 * position.direction * position.atr),
     score: entry?.score ?? null, risk: position.capitalPlan?.initialRisk ?? estimate?.initialRisk ?? null,
@@ -101,7 +102,7 @@ export function claimLocalAlerts(root, now, maxAge = 360_000) {
 }
 
 export function alertText(event, date = value => new Date(value).toLocaleString('it-IT')) {
-  const title = ALERT_TYPES[event.type] + (event.instrument ? ' · ' + event.instrument : '');
+  const title = ALERT_TYPES[event.type] + (event.instrument ? ' · ' + event.instrument : '') + (event.direction ? ' · ' + event.direction : '');
   const price = value => value == null ? '—' : Number(value.toPrecision(10)).toString();
   const body = [
     strategyLabel(event.strategy), event.frame, date(event.at),
