@@ -413,6 +413,15 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 </section>
 <section id="view-capital" class="live-view" aria-labelledby="capital-title" hidden>
   <h1 id="capital-title">Capitale paper</h1>
+  <details id="execution-settings">
+    <summary>Modalità operativa e Kill Switch</summary>
+    <label>Modalità <select id="execution-mode"><option value="paper">Paper Trading</option><option value="signals">Solo segnali</option></select></label>
+    <p id="execution-status" role="status"></p>
+    <button id="paper-halt" type="button">Arresta ingressi paper</button>
+    <button id="paper-cancel" type="button">Annulla ingressi paper pendenti</button>
+    <button id="paper-close" type="button">Pianifica chiusura posizioni paper</button>
+    <p>La chiusura avviene alla prima apertura osservabile. cTrader demo automatico resta disattivato con l’accesso in sola lettura.</p>
+  </details>
   <p id="capital-warning" role="status"></p>
   <button id="capital-edit">Capitale, broker e limiti giornalieri</button>
   <div id="daily-dashboard"></div>

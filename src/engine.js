@@ -73,7 +73,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit, entryPlan, onHold, entryGate
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit, entryPlan, onHold, entryGate, signalOnly=false
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -189,6 +189,7 @@ export function processBatch(state, {
         if (gate?.blocked) { onDecision?.({ ...decision, state: 'noTrade', setup: undefined, reason: gate.reason }); check?.('intelligence'); continue; }
         openIntent(state, instrument, frame, bar, observedAt, setup, setup, { version: setup.strategyVersion }, setup);
         onSignal?.(state.signals.at(-1), state.positions[id], bar);
+        if(signalOnly)delete state.positions[id];
         check?.('entered');
       } else check?.(!state.config.enabled ? 'inactive' : decision?.state === 'confirmed' ? 'conflict' : decision?.state ?? 'noTrade');
       continue;
@@ -205,6 +206,7 @@ export function processBatch(state, {
     if (gate?.blocked) { check?.('intelligence'); continue; }
     openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy, plan);
     onSignal?.(state.signals.at(-1), state.positions[id], bar);
+    if(signalOnly)delete state.positions[id];
     check?.('entered');
   }
   onConfirmed?.(incoming, observedAt);

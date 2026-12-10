@@ -1,0 +1,135 @@
+import { createHash } from 'node:crypto';
+
+export const demoAvailability = Object.freeze({mode:'demo',enabled:false,scope:'accounts',requiredScope:'trading',
+  reason:'Trading cTrader demo disattivato. Servono consenso esplicito, autorizzazione trading e verifica del conto.'});
+const keyPattern=/^[A-Za-z0-9._|-]{12,120}$/;
+const operations=new Set(['open','amend','partial-close','close','cancel']);
+const positive=value=>Number.isFinite(value)&&value>0;
+const fingerprint=command=>createHash('sha256').update(JSON.stringify(command)).digest('hex');
+
+export function demoAuthorization(callback,urlState) {
+  if(typeof urlState!=='string'||!/^[A-Za-z0-9_-]{32,100}$/.test(urlState))throw Error('Stato OAuth non valido');
+  const redirect=new URL(callback.redirect);
+  if(redirect.protocol!=='https:'||redirect.username||redirect.password||redirect.hash)throw Error('Callback HTTPS richiesta');
+  const url=new URL('https://id.ctrader.com/my/settings/openapi/grantingaccess/');
+  url.search=new URLSearchParams({client_id:callback.clientId,redirect_uri:redirect.href,scope:'trading',product:'web',state:urlState});
+  return url.href;
+}
+
+function commandFrom(intent,account) {
+  if(!intent||!keyPattern.test(intent.id)||!operations.has(intent.action))throw Error('Operazione demo non valida');
+  const {id,action,positionId,orderId,side,symbol,volume,stop,target}=intent;
+  if(action==='open'&&(!['BUY','SELL'].includes(side)||!positive(stop)||!positive(target)||!positive(volume)))throw Error('Ingresso demo senza protezioni');
+  if(['amend','partial-close','close'].includes(action)&&!Number.isSafeInteger(positionId))throw Error('Posizione demo non valida');
+  if(action==='cancel'&&!Number.isSafeInteger(orderId))throw Error('Ordine demo non valido');
+  if(action==='partial-close'&&!positive(volume))throw Error('Volume parziale non valido');
+  if(action==='amend'&&(!positive(stop)||!positive(target)))throw Error('Protezione demo non valida');
+  return {id,action,account:account.id,positionId,orderId,side,symbol,volume,stop,target};
+}
+const onGrid=(volume, minimum, step)=>positive(step)&&volume>=minimum&&Math.abs((volume-minimum)/step-Math.round((volume-minimum)/step))<1e-7;
+
+function preflight(command,account,snapshot,limits,at) {
+  if(!snapshot||snapshot.accountId!==account.id||snapshot.isLive!==false||!snapshot.reconciled||!Array.isArray(snapshot.positions)||
+    !Array.isArray(snapshot.pending)||!Number.isFinite(snapshot.at)||at<snapshot.at||at-snapshot.at>limits.maxAge)throw Error('Conto demo da riconciliare');
+  if(command.action==='cancel'){
+    if(!snapshot.pending.some(order=>order.id===command.orderId))throw Error('Ordine non presente sul conto demo');
+    return;
+  }
+  if(command.action!=='open'){
+    const position=snapshot.positions.find(row=>row.id===command.positionId);
+    if(!position)throw Error('Posizione non presente sul conto demo');
+    if(command.action==='partial-close'){
+      const spec=snapshot.specs?.[position.symbol];
+      if(!spec||!onGrid(command.volume,spec.minVolume,spec.stepVolume)||!onGrid(position.volume-command.volume,spec.minVolume,spec.stepVolume)){
+        throw Error('Volume parziale o residuo fuori griglia');
+      }
+    }
+    if(command.action==='amend'){
+      const spec=snapshot.specs?.[position.symbol], quote=snapshot.quotes?.[position.symbol];
+      checkProtection(command,spec,quote,position.side,at,limits.maxAge);
+      if(!positive(position.stop)||(position.side==='BUY'?command.stop<position.stop:command.stop>position.stop))throw Error('Aumento del rischio su posizione esistente');
+    }
+    return;
+  }
+  const spec=snapshot.specs?.[command.symbol], quote=snapshot.quotes?.[command.symbol];
+  const risk=snapshot.orderRisk?.[command.id];
+  checkProtection(command,spec,quote,command.side,at,limits.maxAge);
+  if(!onGrid(command.volume,spec.minVolume,spec.stepVolume)||!positive(spec.maxVolume)||command.volume>spec.maxVolume)throw Error('Volume non ammesso dal broker');
+  if((quote.ask-quote.bid)/spec.tickSize>limits.maxSpreadTicks)throw Error('Spread oltre limite');
+  if(!Number.isFinite(snapshot.dailyPnl)||!Number.isFinite(snapshot.drawdownPercent)||!positive(snapshot.equity)||
+    !Number.isSafeInteger(snapshot.lossStreak)||!Number.isSafeInteger(snapshot.dailyTrades)||!Number.isFinite(snapshot.freeMargin)||
+    !Number.isFinite(snapshot.aggregateRisk)||!positive(risk?.cash)||!positive(risk?.margin)||risk.cash>limits.riskPerTrade||
+    risk.cash>snapshot.equity*limits.riskPercent/100||risk.margin>snapshot.freeMargin||
+    risk.cash+snapshot.aggregateRisk>limits.aggregateRisk||snapshot.dailyPnl<=-limits.dailyLoss||
+    snapshot.drawdownPercent>=limits.drawdownPercent||snapshot.lossStreak>=limits.lossStreak||
+    snapshot.dailyTrades>=limits.dailyTrades||snapshot.positions.length+snapshot.pending.length>=limits.positions||
+    !Number.isFinite(snapshot.correlatedRisk?.[command.symbol])||snapshot.correlatedRisk[command.symbol]+risk.cash>limits.correlatedRisk){
+    throw Error('Limiti capitale demo o stima del rischio indisponibile');
+  }
+  if(snapshot.positions.some(row=>row.symbol===command.symbol)||snapshot.pending.some(row=>row.symbol===command.symbol))
+    throw Error('Esposizione demo già presente sullo strumento');
+}
+
+function checkProtection(command,spec,quote,side,at,maxAge) {
+  if(!positive(spec?.tickSize)||!positive(spec?.minStopDistance)||!positive(spec?.minTargetDistance)||!positive(quote?.bid)||
+    quote.ask<quote.bid||!positive(quote.ask)||!Number.isFinite(quote.at)||quote.at>at||at-quote.at>maxAge)throw Error('Quotazione o specifiche broker insufficienti');
+  const direction=side==='BUY'?1:-1, reference=side==='BUY'?quote.ask:quote.bid;
+  if(direction*(reference-command.stop)<spec.minStopDistance||direction*(command.target-reference)<spec.minTargetDistance||
+    ![command.stop,command.target].every(p=>Math.abs(p/spec.tickSize-Math.round(p/spec.tickSize))<1e-6)){
+    throw Error('Distanza minima o tick di stop e target non validi');
+  }
+}
+
+export const conservativeDemoLimits=Object.freeze({riskPerTrade:5,riskPercent:.5,aggregateRisk:10,dailyLoss:15,drawdownPercent:5,
+  lossStreak:3,dailyTrades:5,positions:2,correlatedRisk:8,maxSpreadTicks:30,maxAge:15_000});
+
+// Le prenotazioni e il lock per conto richiedono atomiche lato datastore.
+// Un comando già prenotato resta in stato ambiguo finché il broker non lo riconcilia.
+export function createDemoOms({journal,transport,verifiedAccount,enabled=false,clock=Date.now,limits=conservativeDemoLimits}) {
+  if(Object.keys(conservativeDemoLimits).some(key=>!positive(limits[key])))throw Error('Configurazione di rischio demo non valida');
+  async function account() {
+    if(!enabled)throw Error(demoAvailability.reason);
+    const value=await verifiedAccount();
+    if(value?.isLive!==false||value?.scope!=='trading'||!Number.isSafeInteger(value.id)||value.id<=0||value.consent!==true)
+      throw Error('Conto demo e consenso trading verificati dal server richiesti');
+    return value;
+  }
+  return {
+    async execute(intent) {
+      const session=await account(), id=session.id, command=commandFrom(intent,session), digest=fingerprint(command);
+      return journal.exclusive(id,async()=>{
+        const prior=await journal.get(id,command.id);
+        if(prior) {
+          if(prior.digest!==digest)throw Error('Identificativo riutilizzato per un comando differente');
+          return prior;
+        }
+        if(command.action==='open'&&(await journal.halted(id)||await journal.unresolved(id)))throw Error('Ingressi demo sospesi o da riconciliare');
+        const snapshot=await transport.snapshot(session,command);
+        preflight(command,session,snapshot,limits,clock());
+        const pending={digest,status:'unconfirmed',sentAt:clock()};
+        await journal.reserve(id,command.id,pending);
+        let result;
+        try {result=await transport.submit(session,command);}
+        catch {return pending;}
+        if(!['accepted','partial','rejected'].includes(result?.status))return pending;
+        const recorded={...pending,status:result.status,brokerId:result.brokerId??null,filledVolume:result.filledVolume??null};
+        await journal.complete(id,command.id,recorded);
+        return recorded;
+      });
+    },
+    async reconcile(commandId) {
+      const session=await account(), id=session.id;
+      if(!keyPattern.test(commandId))throw Error('Identificativo demo non valido');
+      return journal.exclusive(id,async()=>{
+        const saved=await journal.get(id,commandId);
+        if(saved?.status!=='unconfirmed')return saved;
+        const match=await transport.lookup(session,commandId);
+        if(!['accepted','partial','rejected'].includes(match?.status))return saved;
+        const resolved={...saved,status:match.status,brokerId:match.brokerId??null,filledVolume:match.filledVolume??null};
+        await journal.complete(id,commandId,resolved);
+        return resolved;
+      });
+    },
+    async halt() { const session=await account();await journal.exclusive(session.id,()=>journal.halt(session.id)); }
+  };
+}

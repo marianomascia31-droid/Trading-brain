@@ -7,6 +7,7 @@ import { exchangeToken, createDemoSession } from './session.js';
 import { integer, SYMBOLS } from './model.js';
 import { PERIODS } from './protocol.js';
 import { macroFeed } from './macro.js';
+import { demoAvailability } from './demo-oms.js';
 import { createSessionVault, reauthorization, SESSION_SECONDS } from './vault.js';
 
 const PREFIX = '/api/broker/';
@@ -165,6 +166,10 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     try {
       if (url.pathname === '/healthz' && ['GET', 'HEAD'].includes(req.method)) {
         json(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });
+        return;
+      }
+      if (url.pathname === '/api/demo/status' && req.method === 'GET') {
+        json(res,200,demoAvailability,{'Cache-Control':'no-store'});
         return;
       }
       if (url.pathname === '/api/intelligence/macro' && req.method === 'GET') {

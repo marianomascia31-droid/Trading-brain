@@ -1,3 +1,4 @@
+import { modeOf, paperEmergency, paperHalted, updateExecution } from './live/execution-control.js';
 import { readResearchModel } from './research/ml.js';
 import { intelligenceAssessment, intelligenceModes } from './research/intelligence.js';
 import { MANAGEMENT, RESEARCH_MANAGEMENT, observeResearchExit, researchRisk } from './simulation/management.js';
@@ -68,6 +69,7 @@ const reason = {
   INVALIDAZIONE_STRUTTURALE: 'Invalidazione strutturale',
   DETERIORAMENTO_MOMENTUM: 'Deterioramento del momentum',
   CAMBIO_REGIME: 'Cambio di regime',
+  KILL_SWITCH_PAPER: 'Chiusura paper richiesta',
   DURATA_MOMENTUM: 'Durata massima Momentum',
   CAMBIO_SCENARIO: 'Cambio di scenario confermato'
 };
@@ -440,8 +442,29 @@ for(const field of ['intelligence-mode','intelligence-required','macro-pre','mac
   if(['macro','full'].includes(mode))void refreshMacro();
 };
 
+function renderExecution() {
+  $('execution-mode').value=modeOf(state);
+  $('execution-status').textContent=paperHalted(state)?'Nuovi ingressi paper sospesi · monitoraggio uscite attivo':
+    modeOf(state)==='signals'?'Solo segnali · nessuna posizione nuova':'Paper Trading · ingressi secondo lo stato del motore';
+  $('paper-halt').textContent=paperHalted(state)?'Riabilita ingressi paper':'Arresta ingressi paper';
+}
+$('execution-mode').onchange=event=>{
+  const mode=event.target.value;
+  void change(root=>{updateExecution(root,{mode,halted:paperHalted(root)},Date.now());clearExperimentalSetups(root);});
+};
+$('paper-halt').onclick=()=>void change(root=>{
+  const at=Date.now();
+  if(paperHalted(root))updateExecution(root,{mode:modeOf(root),halted:false},at);
+  else paperEmergency(root,'stop',at);
+  clearExperimentalSetups(root);
+  if(paperHalted(root))recordAlert(root,{id:'paper-halt|'+at,at,types:['loss'],reason:'Kill Switch paper attivato'});
+});
+$('paper-cancel').onclick=()=>void change(root=>{paperEmergency(root,'cancel',Date.now());clearExperimentalSetups(root);});
+$('paper-close').onclick=()=>void change(root=>{paperEmergency(root,'close',Date.now());clearExperimentalSetups(root);});
+
 function render() {
   renderMacro();
+  renderExecution();
   renderLivePanels();
   if ($('paper-capital').open) drawPaperCapital();
   if (appMode !== 'live' || liveTab !== 'chart') return;
@@ -911,7 +934,8 @@ async function refreshSeries(instrument, interval, priority, process) {
       processBatch(current, {
         instrument, frame: interval, ...batch,
         entryAfter: Math.max(scopeAt, resumeAt, usesDecision(current) ? current.decisionSince ?? 0 : 0),
-        allowEntries: isTrigger && asOf === batch.observedAt,
+        allowEntries: isTrigger && asOf === batch.observedAt && (!paperHalted(current) || modeOf(current)==='signals'),
+        signalOnly: modeOf(current)==='signals',
         entryGate: intelligenceSettings(current).mode === 'technical' ? undefined : (bar,at,choice) => {
           const assessment=selectedIntelligence(current,symbol,interval,at,choice.score);
           (current.intelligenceDecisions ??= {})[symbol]=assessment;
@@ -970,7 +994,7 @@ async function refreshSeries(instrument, interval, priority, process) {
         onSignal: (signal, position, bar) => {
           const regime = position.setup?.classifiedRegime ?? technicalAt(bar)?.regime;
           if (regime) signal.regime = regime;
-          paper.onSignal?.(signal, position, bar);
+          if(modeOf(current)!=='signals')paper.onSignal?.(signal, position, bar);
           tradeAlert(current, signal, position, estimatePaperTrade(current.paperCapital, position));
         },
         onPositionClosed: (position, bar, at) => {
