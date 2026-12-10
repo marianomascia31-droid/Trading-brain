@@ -33,6 +33,11 @@ import { baselineFilters } from './baseline-variants.js';
 import { validationWindows, withoutReviewedSample } from './validation.js';
 
 const DAY = frames.D1.ms;
+
+export function elapsedText(ms) {
+  const total = Math.max(0, Math.floor(ms));
+  return 'Tempo trascorso · ' + (total < 1000 ? total + ' ms' : Math.floor(total / 1000) + ' s');
+}
 const title = Object.fromEntries(VARIANTS);
 const number = (value, digits = 2) => value == null ? '—' :
   value.toLocaleString('it-IT', { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -140,6 +145,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   const profileStorage = () => { try { return globalThis.localStorage; } catch { return null; } };
   let labProfile = loadQuickProfile(profileStorage()), pendingPreset, quickTiming, preparedZip, retryTask, elapsedTimer;
   const activeHistory = () => running || Boolean(preparing || worker);
+  let updateElapsed;
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
   const brokerCaches = new Map(), specCache = new Map(), exchangeCache = new Map();
   let sourceChosen = false, preparing = null, selectedPreset = '';
@@ -264,12 +270,14 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         (event.page ? ' · ' + event.page + ' pagine elaborate' : '') +
         (event.phase === 'aggregate' ? ' aggregate localmente' : event.cached ? ' dalla cache' : '') +
         (Number.isFinite(event.warmup) ? ' · ' + event.warmup + ' prima del periodo' : '');
-    } else if (event.phase === 'recovery') {
-      label.textContent = frame + ' · recupero automatico dell’intervallo mancante · pagina ' + event.page;
+    } else if (event.phase === 'recovery' || event.phase === 'split') {
+      label.textContent = frame + (event.phase === 'split' ? ' · cursore fermo, suddivisione automatica' :
+        ' · recupero automatico dell’intervallo mancante · pagina ' + event.page);
       messages.textContent = new Date(event.from).toISOString() + ' – ' + new Date(event.to).toISOString();
     } else if (event.phase === 'request') {
       label.textContent = frame + ' · richiesta storica in corso' + (event.page ? ' · pagina ' + event.page : '');
     } else if (event.phase === 'error') {
+      label.textContent = frame + ' · acquisizione interrotta';
       messages.textContent = frame + ' · ' + event.detail;
     } else if (event.phase === 'waiting') {
       const description = LIMIT_LABELS[event.limit] ?? 'Connessione o servizio temporaneamente non disponibile';
@@ -299,7 +307,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     return historyCache;
   }
   function stopTask({ clock = true } = {}) {
-    if (clock) clearInterval(elapsedTimer);
+    if (clock) stopElapsed();
     generation++;
     controller?.abort();
     worker?.terminate();
@@ -725,13 +733,18 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       pendingPreset = null;
     } catch (error) { status(error.message); }
   };
+  function stopElapsed() {
+    clearInterval(elapsedTimer);
+    updateElapsed?.();
+    updateElapsed = null;
+  }
   function startElapsed(start) {
     clearInterval(elapsedTimer);
     const el = $('sim-elapsed');
     el.hidden = false;
-    const show = () => { el.textContent = 'Tempo trascorso · ' + Math.floor((performance.now() - start) / 1000) + ' s'; };
-    show();
-    elapsedTimer = setInterval(show, 1000);
+    updateElapsed = () => { el.textContent = elapsedText(performance.now() - start); };
+    updateElapsed();
+    elapsedTimer = setInterval(updateElapsed, 250);
   }
   async function startPreset(id) {
     if (mode !== 'backtest' || running || worker || preparing) return;
@@ -786,7 +799,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     } finally {
       if (preparing === job) preparing = null;
       if (!running && !worker && !preparing) {
-        clearInterval(elapsedTimer);
+        stopElapsed();
         for (const button of quickButtons) button.disabled = false;
         $('sim-cancel').hidden = true;
         $('sim-resume').hidden = !retryTask;
@@ -889,6 +902,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     event.preventDefault();
     if (running || worker || preparing) return;
     const timing = quickTiming ?? { startup: performance.now(), brokerRequests: broker?.client.requestCount ?? 0 };
+    startElapsed(timing.startup);
     const from = Date.parse(inputs.start.value + 'T00:00Z');
     const end = Date.parse(inputs.end.value + 'T00:00Z') + DAY;
     const configuration = () => JSON.stringify([...new FormData(form)].map(([name, value]) => [name,
@@ -911,6 +925,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     if (advanced && (source === 'ctrader' || selectedPreset) && !inputs.allowBrokerEstimates.checked) {
       status('Conferma le ipotesi sui costi accanto al pulsante, poi avvia il test.');
       inputs.allowBrokerEstimates.focus();
+      stopElapsed();
       return;
     }
     try {
@@ -942,15 +957,18 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
             }
             if (usesHistory && instrument.quoteCurrency !== 'EUR') {
               if (!instrument.quoteCurrency) throw new Error('Valuta quotata cTrader assente. Seleziona un cambio fisso esplicito.');
-              const exchangeFrom = Math.max(0, historicalWarmup(instrument, inputs.frame.value, from) - 8 * DAY);
+              const requiredFrom = historicalWarmup(instrument, inputs.frame.value, from);
+              const exchangeFrom = Math.max(0, requiredFrom - 3 * DAY);
               const exchangeTo = Math.min(end, Date.now());
               fxCacheKey = [account, instrument.quoteCurrency, exchangeFrom, exchangeTo].join('|');
+              const stored = inputs.reuseHistory.checked ?
+                await (await getHistoryCache(account)).readExchange().catch(() => null) : null;
+              const legacyKey = [account, instrument.quoteCurrency, Math.max(0, requiredFrom - 8 * DAY), exchangeTo].join('|');
               fxHistory = exchangeCache.get(fxCacheKey);
-              if (!fxHistory && inputs.reuseHistory.checked) {
-                const exchangeStore = await getHistoryCache(account);
-                const stored = await exchangeStore.readExchange().catch(() => null);
-                if (stored?.key === fxCacheKey && stored.history?.rows?.length) fxHistory = stored.history;
+              if (!fxHistory && (stored?.key === fxCacheKey || stored?.key === legacyKey) && stored.history?.rows?.length) {
+                fxHistory = stored.history;
               }
+              const cached = stored?.key?.startsWith(account + '|' + instrument.quoteCurrency + '|') ? stored.history : null;
               if (!fxHistory) {
                 const exchange = createHistoricalQueue({ read: request => broker.client.conversionHistory({
                   currency: instrument.quoteCurrency, account, from: request.from, before: request.before,
@@ -959,7 +977,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
                 $('sim-acquisition-progress').value = 0;
                 $('sim-acquisition-diagnostics').textContent = '';
                 try {
-                  fxHistory = await acquireEuroHistory(exchange, instrument, { from: exchangeFrom, end: exchangeTo, signal: job.signal,
+                  fxHistory = await acquireEuroHistory(exchange, instrument, { from: exchangeFrom, end: exchangeTo, requiredFrom, cached, signal: job.signal,
                     notify: progress => {
                       if (generation !== started || job.signal.aborted) return;
                       acquisitionProgress('Cambio D1 cTrader', null, null, { ...progress, fx: true, total: 1,
@@ -1015,6 +1033,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
         if (!originalRisk && variants.every(id => id === 'baseline')) throw new Error('Scegli una variante da confrontare con la Baseline');
       }
     } catch (error) {
+      stopElapsed();
       if (!selectedPreset) $('sim-manual').open = true;
       if (advanced) $('sim-advanced-config').open = true;
       status(error.message);
@@ -1190,7 +1209,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       }
     } catch (error) {
       if (current === generation) {
-        clearInterval(elapsedTimer);
+        stopElapsed();
         status(error.message);
         showRetry();
       }

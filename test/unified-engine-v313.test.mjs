@@ -93,7 +93,13 @@ test('il gateway usa una coppia FX del conto demo per spot e storico, mantenendo
     assert.equal((await session.status()).fx.USD.rate, 0.8);
     await assert.rejects(() => session.conversionHistory('USD', date, date - day, 10, 102), { status: 403 });
     assert.equal((await session.conversionHistory('USD', date, date - day, 10, 101)).pair, 'EURUSD');
-    assert.equal(calls.find(([name]) => name === 'bars')[1].symbolId, 8);
+    const [page] = calls.filter(([name]) => name === 'bars');
+    assert.equal(page[1].symbolId, 8);
+    assert.equal(page[1].toTimestamp, date - MINUTE);
+    await session.conversionHistory('USD', date + 1, date - day + 1, 10, 101);
+    const [, inclusive] = calls.filter(([name]) => name === 'bars').at(-1);
+    assert.equal(inclusive.toTimestamp, date);
+    assert.equal(inclusive.fromTimestamp, date - day + MINUTE);
     await assert.rejects(() => session.conversionHistory('CHF', date, date - day, 10, 101), { code: 'BROKER_FX' });
   } finally { session.close(); }
 });

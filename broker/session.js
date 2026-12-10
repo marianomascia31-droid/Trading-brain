@@ -215,11 +215,16 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     })().catch(() => {}).finally(() => { accountJob = null; });
     return accountJob;
   }
-  async function readHistory(symbol, frame, before, from, limit) {
+  async function readHistory(symbol, frame, before, from, limit, minuteBounds = false) {
     const lower = from ?? Math.max(0, before - (limit + 8) * PERIOD_MS[frame] * 2);
     const account = chosen;
+    // FX trendbar timestamps are expressed in UTC minutes. Translate the half-open
+    // HTTP window to inclusive whole minutes on the wire, even at a page boundary.
+    const wireFrom = minuteBounds ? Math.ceil(lower / 60_000) * 60_000 : lower;
+    const wireTo = minuteBounds ? Math.ceil(before / 60_000) * 60_000 - 60_000 : before - 1;
+    if (wireTo < wireFrom) return { bars: [], rejected: 0, more: false };
     const result = await wire.ask('bars', { ...accountPayload(), symbolId: symbol, period: PERIODS[frame],
-      toTimestamp: before - 1, fromTimestamp: lower, count: limit });
+      toTimestamp: wireTo, fromTimestamp: wireFrom, count: limit });
     if (chosen !== account || integer(result.ctidTraderAccountId) !== account ||
         (result.symbolId != null && integer(result.symbolId) !== symbol) ||
         (integer(result.period) !== PERIODS[frame] && result.period !== frame)) throw Object.assign(new Error('Serie demo discordante'), { status: 502, code: 'BROKER_SERIES_MISMATCH' });
@@ -282,7 +287,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       if (!pair?.calendar) throw Object.assign(new Error('Cambio storico cTrader indisponibile'), { status: 422, code: 'BROKER_FX' });
       return { ...await recoverRead(() => {
         if (chosen !== requestedAccount) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
-        return readHistory(pair.id, 'D1', before, from, limit);
+        return readHistory(pair.id, 'D1', before, from, limit, true);
       }), pair: pair.label,
         calendar: pair.calendar, inverse: pair.inverse };
     },

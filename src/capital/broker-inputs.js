@@ -44,7 +44,7 @@ function checkFxPage(response) {
 
 export function historicalEuroRates(response, now) {
   checkFxPage(response);
-  if (response.more) throw new Error('Cambio D1 cTrader · paginazione non conclusa');
+  if (response.more || response.hasMore) throw new Error('Cambio D1 cTrader · paginazione non conclusa');
   const instrument = { brokerCalendar: response.calendar };
   const raw = response.bars.filter(bar => valid(bar.c) && Number.isFinite(bar.t) && bar.t <= now &&
     bar.end - bar.t === DAY && !brokerBarStatus(instrument, 'D1', bar)).sort((a, b) => a.t - b.t);
@@ -57,19 +57,28 @@ export function historicalEuroRates(response, now) {
 
 // Join native pages before computing closing times. This preserves the next-bar
 // evidence at page boundaries and avoids treating a partial page as complete history.
-export async function acquireEuroHistory(queue, instrument, { from, end, now = Date.now, signal, notify }) {
-  const cutoff = Math.min(end, now());
-  const bars = new Map(), label = 'Cambio D1 cTrader';
+export async function acquireEuroHistory(queue, instrument, { from, end, requiredFrom, cached, now = Date.now, signal, notify }) {
+  const cutoff = Math.min(end, now()), label = 'Cambio D1 cTrader';
+  const bars = new Map(), requested = new Set(), stalled = [];
   let metadata, page = 0;
+  let leftEdge = from;
+  const ordered = () => [...bars.values()].sort((a, b) => a.t - b.t);
+  const closeBars = () => brokerClosingBars({ brokerCalendar: metadata.calendar }, 'D1', ordered());
+  const period = (left, right) => new Date(left).toISOString() + ' – ' + new Date(right).toISOString();
+
   async function getRange(left, right, repair = false) {
     for (let before = right; before > left;) {
-      if (signal?.aborted) throw new Error('Acquisizione annullata');
-      if (++page > 128) throw new Error(label + ' · limite di paginazione raggiunto');
+      signal?.throwIfAborted();
+      const key = left + '|' + before;
+      if (requested.has(key) || metadata && before - left <= 372 * DAY && !brokerWindows(metadata.calendar, left, before).length) return;
+      if (++page > 128) throw new Error(label + ' · limite di paginazione raggiunto · ' + period(left, before));
+      requested.add(key);
       notify?.({ phase: repair ? 'recovery' : 'request', page, from: left, to: before });
       const response = await queue.read({ instrument, frame: 'D1', from: left, before,
         limit: Math.min(500, Math.ceil((before - left) / DAY) + 1), signal, priority: 'analysis' }, event => {
         if (!repair || event.phase !== 'request') notify?.({ ...event, page });
       });
+      signal?.throwIfAborted();
       checkFxPage(response);
       const identity = { calendar: response.calendar, pair: response.pair, inverse: response.inverse };
       if (metadata && JSON.stringify(identity) !== JSON.stringify(metadata)) {
@@ -80,39 +89,67 @@ export async function acquireEuroHistory(queue, instrument, { from, end, now = D
       for (const bar of response.bars) {
         const stamp = bar?.sourceAt ?? bar?.t;
         if (!bar || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c, stamp].every(Number.isFinite) ||
-            stamp !== bar.t || stamp < left || stamp >= before || bar.end - bar.t !== DAY ||
+            stamp !== bar.t || stamp < left || stamp > before || bar.end - bar.t !== DAY ||
             bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) {
           throw new Error(label + ' · candela non valida o fuori dalla pagina ' + page);
         }
-        const previous = bars.get(bar.t);
+        const previous = bars.get(stamp);
         if (previous && !sameBar(previous, bar)) throw new Error(label + ' · prezzi discordanti alla pagina ' + page);
-        bars.set(bar.t, bar);
+        // A provider can repeat the cursor exactly. This is overlap, not coverage of the requested window.
+        if (stamp === before) continue;
+        bars.set(stamp, previous ?? bar);
         oldest = Math.min(oldest, stamp);
       }
-      if (response.more && !(oldest < before)) throw new Error(label + ' · cTrader segnala altre pagine ma il cursore non avanza');
+      const more = response.more === true || response.hasMore === true;
+      if (more && !(oldest < before)) {
+        if (before - left <= DAY) {
+          stalled.push(period(left, before));
+          return;
+        }
+        // Split strictly inside the failed range. Visit the more recent half first.
+        const middle = left + Math.floor((before - left) / 2 / 60_000) * 60_000;
+        notify?.({ phase: 'split', page, from: left, to: before });
+        await getRange(middle, before, true);
+        await getRange(left, middle, true);
+        return;
+      }
       notify?.({ phase: 'coverage', page, bars: bars.size,
-        fraction: repair || !response.more ? 1 : Math.max(0, Math.min(1, (cutoff - oldest) / (cutoff - from))) });
-      if (!response.more) return;
+        fraction: repair || !more ? 1 : Math.max(0, Math.min(1, (cutoff - oldest) / (cutoff - leftEdge))) });
+      if (!more) return;
       before = oldest;
     }
   }
-  await getRange(from, cutoff);
-  if (!metadata || !bars.size) throw new Error(label + ' · nessuna candela restituita nel periodo richiesto');
-  const native = brokerClosingBars({ brokerCalendar: metadata.calendar }, 'D1',
-    [...bars.values()].sort((a, b) => a.t - b.t));
-  const gaps = [];
+
+  if (cached?.native?.length && cached.calendar && cached.from <= cutoff && cached.cutoff >= from) {
+    metadata = { calendar: cached.calendar, pair: cached.pair, inverse: cached.inverse };
+    for (const bar of cached.native) if (bar.t >= from && bar.t < cutoff) bars.set(bar.t, bar);
+  }
+  if (!bars.size) await getRange(from, cutoff);
+  if (!metadata || !bars.size) {
+    const detail = stalled.length ? 'cTrader segnala altre pagine ma il cursore non avanza · ' + stalled[0] :
+      'nessuna candela restituita nel periodo richiesto';
+    throw new Error(label + ' · ' + detail);
+  }
+  const native = closeBars(), gaps = [];
   for (let i = 1; i < native.length; i++) {
     const left = native[i - 1].end, right = native[i].t;
     if (right > left && brokerWindows(metadata.calendar, left, right).length) gaps.push([left, right]);
   }
-  // Recover the window edges as well. Limit the right edge to full daily slots.
   const earliest = native[0].t, latest = native.at(-1).end;
   if (earliest - from >= DAY && brokerWindows(metadata.calendar, from, earliest).length) gaps.unshift([from, earliest]);
-  if (cutoff - latest >= DAY + GRACE && brokerWindows(metadata.calendar, latest, cutoff - DAY + GRACE).length) gaps.push([latest, cutoff]);
+  if (cached?.cutoff < cutoff && bars.size && native.at(-1).t < cached.cutoff) {
+    gaps.push([native.at(-1).t + 60_000, cutoff]);
+  } else if (cutoff - latest >= DAY + GRACE && brokerWindows(metadata.calendar, latest, cutoff - DAY + GRACE).length) {
+    gaps.push([latest, cutoff]);
+  }
   for (const [left, right] of gaps) await getRange(left, right, true);
-  const history = historicalEuroRates({ ...metadata, bars: [...bars.values()] }, cutoff);
-  notify?.({ phase: 'frame-complete', page, bars: history.rows.length });
-  return history;
+  if (Number.isFinite(requiredFrom) && !closeBars().some(bar => bar.end + GRACE <= requiredFrom)) {
+    leftEdge = Math.max(0, requiredFrom - 8 * DAY);
+    await getRange(leftEdge, from, true);
+  }
+  const history = historicalEuroRates({ ...metadata, bars: ordered() }, cutoff);
+  notify?.({ phase: 'frame-complete', page, bars: history.rows.length, cached: page === 0 });
+  return { ...history, native: ordered(), inverse: metadata.inverse, from: leftEdge, cutoff, stalled };
 }
 
 export function euroRateAt(history, at) {
@@ -135,7 +172,8 @@ export function withHistoricalEuroRates(dataset, history, frame) {
     const quote = euroRateAt(history, bar.t);
     if (!quote) throw new Error('Cambio storico D1 cTrader · ' + (history.pair ?? '') +
       ' senza una chiusura valida prima di ' + new Date(bar.t).toISOString() +
-      '. Il recupero automatico non ha coperto questo intervallo. Puoi scegliere una stima fissa esplicita.');
+      '. Il recupero automatico non ha coperto questo intervallo.' +
+      (history.stalled?.length ? ' Intervallo con paginazione ferma · ' + history.stalled[0] + '.' : ''));
     return { ...bar, quoteToEur: quote.rate, quoteAvailableAt: quote.at };
   });
   return { ...dataset, series, executionRates: 'D1 cTrader ' + (history.pair ?? '') + ' · ultima chiusura disponibile all’apertura' };
