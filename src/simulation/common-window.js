@@ -1,6 +1,6 @@
 import { GRACE, hasGap, inspectBars } from '../market.js';
 
-const confirmedAt = bar => bar.availableAt ?? bar.end + GRACE;
+const confirmedAt = bar => Math.max(bar.end + GRACE, bar.availableAt ?? 0);
 
 // Intersect continuous confirmed coverage across all required frames. Keep the
 // longest elapsed-time interval; ties prefer the earlier interval.

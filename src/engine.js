@@ -55,7 +55,8 @@ function openIntent(state, instrument, frame, bar, now, result, choice, strategy
 }
 
 function closePosition(state, position, bar, now, exit) {
-  const result = ['SCORE_OPPOSTO', 'INVALIDAZIONE_STRUTTURALE', 'CAMBIO_SCENARIO', 'STOP_OUT'].includes(exit.reason) ?
+  const result = ['SCORE_OPPOSTO', 'INVALIDAZIONE_STRUTTURALE', 'CAMBIO_SCENARIO', 'STOP_OUT',
+    'DETERIORAMENTO_MOMENTUM', 'CAMBIO_REGIME'].includes(exit.reason) ?
     position.exitIntent : null;
   position.status = 'closed';
   position.exit = { ...exit, candleAt: bar.t, observedAt: now };

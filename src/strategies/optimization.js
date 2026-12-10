@@ -66,8 +66,9 @@ export function evaluateAdaptiveSelector(snapshot, options) {
     classifiedRegime: market.regime, trendStrength: market.strength } } : {}) };
 }
 
-export function momentumFilter(variant, context, direction, at) {
-  if (!observed(context, at)) return false;
+export function momentumFilterIssue(variant, context, direction, at) {
+  if (!observed(context, at)) return 'Contesto tecnico confermato insufficiente';
+  if (variant === 'baseline-no-range') return context.trend === 'range' ? 'Mercato laterale escluso' : null;
   const { momentum, volatility, structure, levels, patterns, lastBar } = context;
   const directional = () => momentum.adx >= 20 && sign(momentum.direction) === direction &&
     Number.isFinite(momentum.roc) && direction * momentum.roc > 0 &&
@@ -81,7 +82,11 @@ export function momentumFilter(variant, context, direction, at) {
     return volatility.atr > 0 && !volatility.abnormal && !volatility.compression && !patterns.some(against) &&
       lastBar && (obstacle?.distanceATR == null || obstacle.distanceATR >= .5);
   };
-  if (variant === 'momentum-directional-filter') return directional();
-  if (variant === 'momentum-breakout-filter') return Boolean(breakout());
-  return variant === 'momentum-combined-filter' && context.trend !== 'range' && directional() && breakout();
+  const combined = variant === 'momentum-combined-filter';
+  if (combined && context.trend === 'range') return 'Mercato laterale escluso';
+  if ((combined || variant === 'momentum-directional-filter') && !directional()) return 'Momentum o struttura senza conferma direzionale';
+  if ((combined || variant === 'momentum-breakout-filter') && !breakout()) return 'Volatilità, livello vicino o falso breakout';
+  return null;
 }
+
+export const momentumFilter = (variant, context, direction, at) => momentumFilterIssue(variant, context, direction, at) === null;

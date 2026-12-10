@@ -1,6 +1,6 @@
 import { MANAGEMENT, RESEARCH_MANAGEMENT, observeResearchExit, researchRisk } from './simulation/management.js';
-import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, MOMENTUM_FILTERS, momentumFilter } from './strategies/optimization.js';
-import { baselineQualityGate, isOptimizedMomentum } from './simulation/baseline-variants.js';
+import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, MOMENTUM_FILTERS, momentumFilterIssue } from './strategies/optimization.js';
+import { isOptimizedMomentum } from './simulation/baseline-variants.js';
 import { FUSION_VARIANTS, fusionVariantSetup } from './simulation/data.js';
 import { MOMENTUM, evaluateMomentum, isMomentum, requiresMomentumGuide, momentumScheduledExit, momentumSpread } from './momentum/variants.js';
 import { brokerCalendarLabel, isBrokerCoarse } from './broker/calendar.js';
@@ -256,6 +256,7 @@ function clearExperimentalSetups(root) {
   root.decisionSince = Date.now();
   root.decisions = {};
   root.radar = {};
+  root.baselineScan = {};
 }
 
 const localAlerts = platform.alerts;
@@ -464,6 +465,7 @@ function render() {
   const usableDecision = (marketSource !== 'ctrader' || instrument.brokerCalendar) && triggerInfo?.status === 'ready' && !missingRoles.length && platform.online() && sourceReady() &&
     decision?.candleCloseAt === triggerInfo.lastCloseAt ? decision : null;
   const lastClose = !position && marks.at(-1)?.type === 'CLOSE' ? marks.at(-1) : null;
+  const filterObservation = liveMomentumFilter(state.decisionMode) ? state.baselineScan?.[seriesKey(id, frame)] : null;
   const ticket = tradeTicket({ instrument: id, position, mark, setup: usableDecision?.setup, best, paper: state.paperCapital,
     fallbackName: position ? position.strategyId ?? 'baseline' : study?.id ?? (individual(state) ||
       liveMomentumFilter(state.decisionMode) || isMomentum(state.decisionMode) || state.decisionMode === ADAPTIVE_SELECTOR ||
@@ -474,8 +476,8 @@ function render() {
   const fallbackReason = study ? 'Regole operative da definire e validare' : !state.config.enabled ? 'Paper trading · ingressi OFF' :
     !sourceReady() || !platform.online() || !info?.healthy ? status :
       decisionMode ? state.series[seriesKey(id, decisionFrame)]?.info?.cycle?.reason ?? 'In attesa del trigger multi-timeframe' :
-      best?.score < state.config.threshold ? 'Score tecnico sotto la soglia ' + state.config.threshold :
-        'In attesa di una nuova candela confermata';
+      filterObservation?.reason ?? (best?.score < state.config.threshold ? 'Score tecnico sotto la soglia ' + state.config.threshold :
+        'In attesa di una nuova candela confermata');
   const explanation = position?.exitIntent ? (reason[position.exitIntent.reason] ?? 'Uscita teorica') + ' · apertura in attesa' :
     position?.capitalReason ?? position?.setup?.reason ?? mark?.reason ?? strategyReason(usableDecision?.reason) ??
     (missingRoles.length ? 'Dati insufficienti: ' + missingRoles.join(', ') : fallbackReason);
@@ -708,7 +710,18 @@ function updateScanner(current, archive, interval, at, symbol, snapshot) {
   if (interval === baselineFrame && info.status === 'ready' && at - info.lastCloseAt <= ENTRY_AGE) {
     const key = seriesKey(symbol, interval);
     if (current.baselineScan?.[key]?.candleCloseAt !== info.lastCloseAt) {
-      const result = baselineObservation(archive.series[interval].intelligence.history, current.config.threshold);
+      const technical = archive.series[interval].intelligence;
+      const mode = current.decisionMode;
+      const result = baselineObservation(technical.history, current.config.threshold, liveMomentumFilter(mode) ? (choice, baselineResult) => {
+        const context = marketContext(technical, { asOf: at });
+        const issue = momentumFilterIssue(mode, context, choice.direction, at);
+        if (issue) return issue;
+        const preset = current.paperManagement;
+        if (['atr-stop', 'structural-target'].includes(preset) && !researchRisk(preset, {
+          bar: context.lastBar, result: baselineResult, choice, context, settings: effectiveRisk(current)
+        })) return 'Piano di stop e target non idoneo';
+        return null;
+      } : undefined);
       if (result) (current.baselineScan ??= {})[key] = { ...result, candleCloseAt: info.lastCloseAt, at };
     }
   }
@@ -719,9 +732,12 @@ function updateScanner(current, archive, interval, at, symbol, snapshot) {
   const roles = Object.values(rolesFor(current)).filter(Boolean);
   if (roles.some(role => dataStatus(archive, role, at).status !== 'ready')) return;
   const context = snapshot(profileFor(current));
-  const observation = usesFusion(current) ? { ...decideMarket(current, archive.instrument, context, at, archive, previous),
-    frame: radarFrame, observedAt: at, candleCloseAt: triggerInfo.lastCloseAt, direction: context.direction,
-    regime: context.frames[context.roles.structure]?.context?.regime } : radarObservation(context, previous, {
+  let observation;
+  if (usesFusion(current) || current.decisionMode === ADAPTIVE_SELECTOR) {
+    const decision = decideMarket(current, archive.instrument, context, at, archive, previous);
+    observation = { ...decision, frame: radarFrame, observedAt: at, candleCloseAt: triggerInfo.lastCloseAt, direction: context.direction,
+      regime: decision.market?.regime ?? context.frames[context.roles.structure]?.context?.regime };
+  } else observation = radarObservation(context, previous, {
     settings: effectiveRisk(current), enabledStrategies: enabledFor(current)
   });
   if (!observation) return;
@@ -813,11 +829,7 @@ async function refreshSeries(instrument, interval, priority, process) {
         allowEntries: isTrigger && asOf === batch.observedAt,
         ...(filtered ? { strategy: { ...baseline, id: filterMode, managementPreset: preset,
           version: baseline.version + '+' + filterMode + (preset === 'original' ? '' : '+' + preset) + '/1' },
-          entryFilter: (bar, result, choice) => {
-            const context = technicalAt(bar);
-            return isOptimizedMomentum(filterMode) ? momentumFilter(filterMode, context, choice.direction, asOf) :
-              baselineQualityGate(filterMode, { result, context });
-          },
+          entryFilter: (bar, _result, choice) => !momentumFilterIssue(filterMode, technicalAt(bar), choice.direction, asOf),
           entryPlan: ['atr-stop', 'structural-target'].includes(preset) ? (bar, result, choice) => {
             const risk = researchRisk(preset, { bar, result, choice, context: technicalAt(bar), settings: effectiveRisk(current) });
             return risk ? { strategyId: filterMode, name: strategyLabel(filterMode), risk, reason: 'Piano di rischio sperimentale' } : null;

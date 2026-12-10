@@ -18,12 +18,12 @@ export function radarObservation(snapshot, previous, options) {
     regime: snapshot.frames[snapshot.roles.structure]?.context?.regime ?? null };
 }
 
-export function baselineObservation(history, threshold) {
+export function baselineObservation(history, threshold, entryIssue) {
   const result = baseline.evaluate(history);
   if (!result) return null;
   const choice = strongest(result);
   return { score: choice.score, reason: choice.score < threshold ? 'Score tecnico sotto la soglia Baseline' :
-    'Soglia tecnica raggiunta; operatività soggetta ai controlli del motore' };
+    entryIssue?.(choice, result) ?? 'Soglia tecnica raggiunta; operatività soggetta ai controlli del motore' };
 }
 
 export function describeScanner(root, id, frame, radarFrame, experimental, asOf, entryAllowed = true) {
@@ -51,7 +51,7 @@ export function describeScanner(root, id, frame, radarFrame, experimental, asOf,
   const study = isPriceStudy(root.decisionMode);
   const compatible = study ? [] : radar?.strategies.filter(row => row.compatible).map(row => strategyLabel(row.id, row.name)) ?? [];
   if (momentum && data?.status === 'ready') compatible.unshift(strategyLabel(root.decisionMode));
-  if (!study && !experimental && !momentum && data?.status === 'ready') compatible.unshift(strategyLabel('baseline'));
+  if (!study && !experimental && !momentum && data?.status === 'ready') compatible.unshift(strategyLabel(root.decisionMode ?? 'baseline'));
   const markCurrent = mark && (position?.id === mark.positionId ||
     mark.type === 'CLOSE' && mark.frame === trigger && mark.candleCloseAt === data?.lastCloseAt);
   const price = data?.lastPrice ?? display?.c ?? null;
