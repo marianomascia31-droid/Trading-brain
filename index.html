@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V3.13.1</title>
+<title>Trading Brain V3.13.2</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -110,6 +110,12 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
 #sim-export-zip{border-color:var(--cl);margin:8px 0}
 #sim-stats .sim-gap-warning{border-left:3px solid var(--cl);padding:8px;background:var(--gr)}
 #sim-manual,#sim-preflight{min-width:0;margin:8px 0}
+#sim-preflight,#sim-actions{grid-column:1/-1}
+#sim-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+#simulation #sim-actions button{min-height:44px;align-self:center;flex:0 1 auto}
+#simulation #sim-estimates-label{flex-basis:100%}
+#simulation #sim-estimates-label span{display:flex;align-items:center;gap:7px;line-height:1.35}
+#sim-estimates-label input{flex:none}
 #sim-acquisition progress{width:100%;accent-color:var(--cl)}
 #sim-acquisition{margin:8px 0}
 #sim-config-summary p{margin:6px 0;overflow-wrap:anywhere}
@@ -477,7 +483,6 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
       <div id="sim-broker-options" hidden>
         <label><input name="autoBroker" type="checkbox" checked> Carica automaticamente specifiche e costi cTrader</label>
         <label>Cambio EUR <select name="fxMode"><option value="history">Storico cTrader (D1 confermato)</option><option value="estimate">Stima fissa esplicita</option></select></label>
-        <label><input name="allowBrokerEstimates" type="checkbox"> Usa le stime configurate per costi o leva non disponibili</label>
       </div>
       <button id="sim-use-broker" type="button" hidden>Carica specifiche cTrader</button><p id="sim-broker-feedback" role="status"></p><div id="sim-capital-fields" class="capital-fields"></div>
       <details>
@@ -531,9 +536,12 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label id="sim-reuse-label"><span><input name="reuseHistory" type="checkbox" checked> Riusa lo storico salvato sul dispositivo</span></label>
     </details>
     <fieldset id="sim-preflight" tabindex="-1"><legend>Configurazione effettiva</legend><div id="sim-config-summary"></div></fieldset>
-    <button id="sim-start">Prepara replay</button>
-    <button id="sim-cancel" type="button" hidden>Annulla</button>
-    <button id="sim-resume" type="button" hidden>Riprendi acquisizione</button>
+    <div id="sim-actions">
+      <label id="sim-estimates-label" hidden><span><input name="allowBrokerEstimates" type="checkbox"> Confermo le ipotesi di simulazione per costi e altri valori stimati</span></label>
+      <button id="sim-start" type="submit">Prepara replay</button>
+      <button id="sim-cancel" type="button" hidden>Annulla</button>
+      <button id="sim-resume" type="button" hidden>Riprendi acquisizione</button>
+    </div>
   </form>
   <section id="sim-acquisition" aria-label="Acquisizione dello storico" hidden>
     <label for="sim-acquisition-progress" id="sim-acquisition-label">Verifica della cache OHLC</label>

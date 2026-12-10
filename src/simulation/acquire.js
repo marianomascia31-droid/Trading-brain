@@ -51,7 +51,8 @@ export async function acquireSimulationHistory(adapter, instrument, options, { c
       dataset.exclusions.push(...result.exclusions);
       if (result.acquisition.issue) dataset.warnings.push(target + ': ' + result.acquisition.issue);
       completed.add(target);
-      report(target, { phase: 'frame-complete', bars: result.bars.length, issue: result.acquisition.issue });
+      report(target, { phase: 'frame-complete', bars: result.bars.length,
+        warmup: result.bars.filter(bar => bar.availableAt < start).length, issue: result.acquisition.issue });
       return;
     }
     const prior = cached?.acquisition?.[target];

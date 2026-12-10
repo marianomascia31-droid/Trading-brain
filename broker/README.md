@@ -85,3 +85,11 @@ Upstash riceve solo un record cifrato con AES-256-GCM. Il browser riceve un iden
 Il refresh usa il token più recente verificato nell'archivio. Una lease Redis e un aggiornamento atomico proteggono la rotazione tra istanze. Se una risposta di salvataggio va persa, il gateway verifica lo stato remoto e riprova la stessa scrittura. Un'interruzione dell'archivio genera un errore temporaneo, mentre un refresh esplicitamente revocato invalida la sessione. Se il processo muore dopo la rotazione da parte di cTrader e prima di qualsiasi salvataggio, il nuovo token non è recuperabile dal gateway. In questo caso, o se il cookie o la chiave sono persi, serve una nuova autorizzazione.
 
 Il pulsante **Aggiorna applicazione** verifica e attiva il nuovo service worker senza cancellare IndexedDB, le preferenze o il cookie. Render Free può sospendere il processo inattivo. Il ripristino parte alla prima visita, attendendo l'avvio del servizio. La persistenza conserva la connessione autorizzata, mentre il processo sospeso non riceve quotazioni.
+
+## Storico cTrader · V3.13.2
+
+In V3.13.1 il cambio D1 era acquisito con una sola richiesta. Un risultato con `hasMore=true` finiva nello stesso messaggio usato per calendario mancante e righe respinte. La V3.13.2 segue il cursore verso le pagine precedenti, verifica la coerenza della coppia e unisce le barre prima di calcolare le chiusure. I prezzi FX entrano nel backtest soltanto dopo chiusura e margine di conferma. Se il cambio disponibile non copre il periodo, una stima fissa richiede una scelta esplicita.
+
+Lo storico dello strumento controlla le barre effettive anche nelle zone già esaminate in cache. Il calendario esclude le chiusure previste. I buchi in sessione vengono richiesti separatamente e quelli che il provider non copre restano visibili nel risultato. L'avanzamento mostra cambio D1, pagine, recuperi e candele acquisite prima del periodo per il warm-up. La diagnostica riporta timeframe, intervallo UTC e motivo quando una richiesta fallisce.
+
+Per eseguire un preset di Strategy Lab, selezionalo, conferma le ipotesi di simulazione accanto al pulsante e premi **Calcola backtest**. Fonte e conferma rimangono selezionate durante i test successivi nella stessa vista.

@@ -1,5 +1,5 @@
-import { brokerBarStatus, brokerClosingBars, brokerWindows } from '../broker/calendar.js';
-import { GRACE, frames } from '../market.js';
+import { brokerBarStatus, brokerClosingBars, brokerNextClose, brokerWindows } from '../broker/calendar.js';
+import { GRACE, frames, sameBar } from '../market.js';
 
 const DAY = frames.D1.ms;
 const valid = value => Number.isFinite(value) && value > 0;
@@ -36,17 +36,83 @@ export function brokerParameters(spec, quote, fx, { now = Date.now(), historical
   return { values, notes, missing, commissionQuotePerLot };
 }
 
+function checkFxPage(response) {
+  if (!response?.calendar) throw new Error('Cambio D1 cTrader · calendario della coppia assente');
+  if (response.rejected) throw new Error('Cambio D1 cTrader · ' + response.rejected + ' righe OHLC respinte dal gateway');
+  if (!Array.isArray(response.bars)) throw new Error('Cambio D1 cTrader · risposta priva della serie OHLC');
+}
+
 export function historicalEuroRates(response, now) {
-  if (!response?.calendar || response.rejected || response.more || !Array.isArray(response.bars)) {
-    throw new Error('Storico del cambio cTrader non completo o non valido');
-  }
+  checkFxPage(response);
+  if (response.more) throw new Error('Cambio D1 cTrader · paginazione non conclusa');
   const instrument = { brokerCalendar: response.calendar };
   const raw = response.bars.filter(bar => valid(bar.c) && Number.isFinite(bar.t) && bar.t <= now &&
     bar.end - bar.t === DAY && !brokerBarStatus(instrument, 'D1', bar)).sort((a, b) => a.t - b.t);
   const rows = brokerClosingBars(instrument, 'D1', raw).flatMap(bar => bar.end + GRACE <= now ?
-    [{ at: bar.end + GRACE, end: bar.end, rate: response.inverse ? 1 / bar.c : bar.c }] : []);
+    [{ at: bar.end + GRACE, end: bar.end, nextExpectedAt: brokerNextClose(response.calendar, bar, DAY, true),
+      rate: response.inverse ? 1 / bar.c : bar.c }] : []);
   if (!rows.length) throw new Error('Nessuna quotazione D1 del cambio cTrader confermata');
   return { rows, pair: response.pair, calendar: response.calendar };
+}
+
+// Join native pages before computing closing times. This preserves the next-bar
+// evidence at page boundaries and avoids treating a partial page as complete history.
+export async function acquireEuroHistory(queue, instrument, { from, end, now = Date.now, signal, notify }) {
+  const cutoff = Math.min(end, now());
+  const bars = new Map(), label = 'Cambio D1 cTrader';
+  let metadata, page = 0;
+  async function getRange(left, right, repair = false) {
+    for (let before = right; before > left;) {
+      if (signal?.aborted) throw new Error('Acquisizione annullata');
+      if (++page > 128) throw new Error(label + ' · limite di paginazione raggiunto');
+      notify?.({ phase: repair ? 'recovery' : 'request', page, from: left, to: before });
+      const response = await queue.read({ instrument, frame: 'D1', from: left, before,
+        limit: Math.min(500, Math.ceil((before - left) / DAY) + 1), signal, priority: 'analysis' }, event => {
+        if (!repair || event.phase !== 'request') notify?.({ ...event, page });
+      });
+      checkFxPage(response);
+      const identity = { calendar: response.calendar, pair: response.pair, inverse: response.inverse };
+      if (metadata && JSON.stringify(identity) !== JSON.stringify(metadata)) {
+        throw new Error(label + ' · coppia, direzione o calendario cambiati durante la lettura');
+      }
+      metadata = identity;
+      let oldest = Infinity;
+      for (const bar of response.bars) {
+        const stamp = bar?.sourceAt ?? bar?.t;
+        if (!bar || ![bar.t, bar.end, bar.o, bar.h, bar.l, bar.c, stamp].every(Number.isFinite) ||
+            stamp !== bar.t || stamp < left || stamp >= before || bar.end - bar.t !== DAY ||
+            bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) {
+          throw new Error(label + ' · candela non valida o fuori dalla pagina ' + page);
+        }
+        const previous = bars.get(bar.t);
+        if (previous && !sameBar(previous, bar)) throw new Error(label + ' · prezzi discordanti alla pagina ' + page);
+        bars.set(bar.t, bar);
+        oldest = Math.min(oldest, stamp);
+      }
+      if (response.more && !(oldest < before)) throw new Error(label + ' · cTrader segnala altre pagine ma il cursore non avanza');
+      notify?.({ phase: 'coverage', page, bars: bars.size,
+        fraction: repair || !response.more ? 1 : Math.max(0, Math.min(1, (cutoff - oldest) / (cutoff - from))) });
+      if (!response.more) return;
+      before = oldest;
+    }
+  }
+  await getRange(from, cutoff);
+  if (!metadata || !bars.size) throw new Error(label + ' · nessuna candela restituita nel periodo richiesto');
+  const native = brokerClosingBars({ brokerCalendar: metadata.calendar }, 'D1',
+    [...bars.values()].sort((a, b) => a.t - b.t));
+  const gaps = [];
+  for (let i = 1; i < native.length; i++) {
+    const left = native[i - 1].end, right = native[i].t;
+    if (right > left && brokerWindows(metadata.calendar, left, right).length) gaps.push([left, right]);
+  }
+  // Recover the window edges as well. Limit the right edge to full daily slots.
+  const earliest = native[0].t, latest = native.at(-1).end;
+  if (earliest - from >= DAY && brokerWindows(metadata.calendar, from, earliest).length) gaps.unshift([from, earliest]);
+  if (cutoff - latest >= DAY + GRACE && brokerWindows(metadata.calendar, latest, cutoff - DAY + GRACE).length) gaps.push([latest, cutoff]);
+  for (const [left, right] of gaps) await getRange(left, right, true);
+  const history = historicalEuroRates({ ...metadata, bars: [...bars.values()] }, cutoff);
+  notify?.({ phase: 'frame-complete', page, bars: history.rows.length });
+  return history;
 }
 
 export function euroRateAt(history, at) {
@@ -59,9 +125,7 @@ export function euroRateAt(history, at) {
   const last = history.rows[left - 1];
   if (!last || at - last.at > 7 * DAY) return null;
   // Closed weekends/holidays do not expire the last quote; a missing trading day does.
-  const nextAfter = last.end + DAY;
-  if (at >= nextAfter + GRACE &&
-      brokerWindows(history.calendar, last.end, at - DAY + GRACE).some(window => window.start < at - DAY)) return null;
+  if (last.nextExpectedAt !== null && at >= last.nextExpectedAt + GRACE) return null;
   return last;
 }
 
@@ -69,7 +133,9 @@ export function withHistoricalEuroRates(dataset, history, frame) {
   const series = { ...dataset.series };
   series[frame] = (series[frame] ?? []).map(bar => {
     const quote = euroRateAt(history, bar.t);
-    if (!quote) throw new Error('Cambio storico cTrader non disponibile al ' + new Date(bar.t).toISOString() + ' · seleziona una stima esplicita');
+    if (!quote) throw new Error('Cambio storico D1 cTrader · ' + (history.pair ?? '') +
+      ' senza una chiusura valida prima di ' + new Date(bar.t).toISOString() +
+      '. Il recupero automatico non ha coperto questo intervallo. Puoi scegliere una stima fissa esplicita.');
     return { ...bar, quoteToEur: quote.rate, quoteAvailableAt: quote.at };
   });
   return { ...dataset, series, executionRates: 'D1 cTrader ' + (history.pair ?? '') + ' · ultima chiusura disponibile all’apertura' };

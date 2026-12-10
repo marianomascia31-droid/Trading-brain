@@ -1,4 +1,4 @@
-import { euroRateAt, historicalEuroRates, withHistoricalEuroRates } from '../capital/broker-inputs.js';
+import { acquireEuroHistory, euroRateAt, withHistoricalEuroRates } from '../capital/broker-inputs.js';
 import { isMomentum } from '../momentum/variants.js';
 import { brokerCalendarLabel } from '../broker/calendar.js';
 import { memoryHistoryCache } from './history-cache.js';
@@ -136,7 +136,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   const quickButtons = ['sim-quick-global', 'sim-quick-fusion', 'sim-quick-momentum', 'sim-quick-original-risk', 'sim-quick-original-holdout'].map($);
   let mode = 'replay', replay = null, reports = [], validationResult = null, chosen = 0, running = null, timer = null, worker = null;
   const brokerCaches = new Map(), specCache = new Map(), exchangeCache = new Map();
-  let sourceChosen = false, preparing = null;
+  let sourceChosen = false, preparing = null, selectedPreset = '', acquisitionOffset = 0;
   let completedHistory = null, historyCache, cacheVolatile = false, pausedAcquisition = null, currentAcquisition = null;
   let quotaTimer = null;
   let controller = null, generation = 0, lastReportAt = 0, chartKey = '', config = null;
@@ -154,9 +154,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       (!isMomentum(inputs.variant.value) || inputs.variant.value === 'momentum-pro');
     $('sim-reuse-label').hidden = inputs.source.value === 'csv';
     $('sim-use-broker').hidden = $('sim-broker-options').hidden = inputs.source.value !== 'ctrader' || !advanced;
+    $('sim-estimates-label').hidden = study || !advanced || inputs.source.value !== 'ctrader' && !selectedPreset;
     const target = $('sim-config-summary');
     target.replaceChildren();
     if (mode === 'backtest') {
+      if (selectedPreset) summaryLine(selectedPreset + ' · preset caricato', target);
       const selection = name => inputs[name].selectedOptions[0]?.textContent ?? '';
       const day = value => value ? value.split('-').reverse().join('/') : '—';
       summaryLine(inputs.instrument.value + ' · ' + inputs.frame.value + ' · ' + selection('profile') + ' · ' +
@@ -247,11 +249,16 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const label = $('sim-acquisition-label');
     const messages = $('sim-acquisition-diagnostics');
     if (event.phase === 'coverage' || event.phase === 'frame-complete' || event.phase === 'aggregate') {
-      bar.value = 100 * (event.completed + (event.phase === 'coverage' ? event.fraction : 0)) / event.total;
+      const fraction = (event.completed + (event.phase === 'coverage' ? event.fraction : 0)) / event.total;
+      bar.value = event.fx ? 20 * fraction : acquisitionOffset + (100 - acquisitionOffset) * fraction;
       label.textContent = frame + ' · ' + event.bars + ' candele' +
-        (event.phase === 'aggregate' ? ' aggregate localmente' : event.cached ? ' dalla cache' : '');
+        (event.phase === 'aggregate' ? ' aggregate localmente' : event.cached ? ' dalla cache' : '') +
+        (Number.isFinite(event.warmup) ? ' · ' + event.warmup + ' prima del periodo' : '');
+    } else if (event.phase === 'recovery') {
+      label.textContent = frame + ' · recupero automatico dell’intervallo mancante · pagina ' + event.page;
+      messages.textContent = new Date(event.from).toISOString() + ' – ' + new Date(event.to).toISOString();
     } else if (event.phase === 'request') {
-      label.textContent = frame + ' · richiesta storica in corso';
+      label.textContent = frame + ' · richiesta storica in corso' + (event.page ? ' · pagina ' + event.page : '');
     } else if (event.phase === 'error') {
       messages.textContent = frame + ' · ' + event.detail;
     } else if (event.phase === 'waiting') {
@@ -269,9 +276,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   }
   async function getHistoryCache(account) {
     if (account) {
-      if (!brokerCaches.has(account)) brokerCaches.set(account, broker.openHistory(account));
-      try { return await brokerCaches.get(account); }
-      catch (error) { brokerCaches.delete(account); throw error; }
+      if (!brokerCaches.has(account)) brokerCaches.set(account, broker.openHistory(account).catch(() => {
+        cacheVolatile = true;
+        return memoryHistoryCache();
+      }));
+      return brokerCaches.get(account);
     }
     if (!historyCache) historyCache = Promise.resolve().then(() => openHistory()).catch(() => {
       cacheVolatile = true;
@@ -652,6 +661,15 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
   }
   inputs.variant.onchange();
   refreshPreflight();
+  function finishPreset(button) {
+    selectedPreset = $(button).textContent.trim();
+    inputs.variant.onchange();
+    inputs.source.onchange();
+    $('sim-manual').open = false;
+    refreshPreflight();
+    $('sim-start').focus({ preventScroll: true });
+    $('sim-actions').scrollIntoView({ block: 'nearest' });
+  }
   $('sim-quick-fusion').onclick = () => {
     if (mode !== 'backtest' || running || worker || preparing) return;
     const source = choosePresetSource(inputs.source.value);
@@ -668,14 +686,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     $('sim-capital-compare').checked = false;
     capitalFields.load(quickFusionCapital(), QUICK_FUSION.instrument);
     fusionSetups.load();
-    inputs.variant.onchange();
-    inputs.source.onchange();
-    $('sim-manual').open = false;
-    refreshPreflight();
-    $('sim-preflight').focus();
+    finishPreset('sim-quick-fusion');
   };
 
-  function applyMomentumPreset(preset) {
+  function applyMomentumPreset(preset, button) {
     if (mode !== 'backtest' || running || worker || preparing) return;
     const source = choosePresetSource(preset.source === 'csv' ? 'csv' : inputs.source.value);
     for (const [name, value] of Object.entries({ ...preset, source })) inputs[name].value = value;
@@ -688,15 +702,11 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     inputs.simPartials.checked = inputs.fusionMulti.checked = inputs.momentumPartials.checked = false;
     $('sim-capital-compare').checked = false;
     capitalFields.load(quickMomentumCapital(), QUICK_MOMENTUM.instrument);
-    inputs.variant.onchange();
-    inputs.source.onchange();
-    $('sim-manual').open = false;
-    refreshPreflight();
-    $('sim-preflight').focus();
+    finishPreset(button);
   }
-  $('sim-quick-momentum').onclick = () => applyMomentumPreset(QUICK_MOMENTUM);
-  $('sim-quick-original-risk').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_RISK);
-  $('sim-quick-original-holdout').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_HOLDOUT);
+  $('sim-quick-momentum').onclick = () => applyMomentumPreset(QUICK_MOMENTUM, 'sim-quick-momentum');
+  $('sim-quick-original-risk').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_RISK, 'sim-quick-original-risk');
+  $('sim-quick-original-holdout').onclick = () => applyMomentumPreset(QUICK_ORIGINAL_HOLDOUT, 'sim-quick-original-holdout');
 
   $('sim-quick-global').onclick = () => {
     if (mode !== 'backtest' || running || worker || preparing) return;
@@ -712,14 +722,13 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       }
     }
     preset.source = choosePresetSource(inputs.source.value);
-    applyMomentumPreset(preset);
+    applyMomentumPreset(preset, 'sim-quick-global');
     inputs.reuseHistory.checked = true;
     inputs.compare.checked = inputs.simRequireCalendar.checked = false;
     inputs.fusionMode.value = 'structure';
     inputs.simAdaptive.value = '';
     fusionSetups.load();
     refreshPreflight();
-    form.requestSubmit();
   };
 
   function renderValidation(result) {
@@ -800,7 +809,12 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const global = lab === GLOBAL_AUDIT_LAB;
     const variants = global ? globalAuditVariants : originalRisk ? ['baseline'] : momentumLabs.includes(lab) ? momentumVariants : lab === 'fusion' || auditLabs.includes(lab) ? ['institutional-fusion'] : mode === 'backtest' && inputs.compare.checked && !capitalComparison && !historicalStudy && !lab ?
       VARIANTS.filter(([id]) => !isPriceStudy(id)).map(([id]) => id) : [inputs.variant.value];
-    let costs, risk, capital, research, filters, validation, opening, fusion, fxHistory;
+    let costs, risk, capital, research, filters, validation, opening, fusion, fxHistory, fxCacheKey;
+    if (advanced && (source === 'ctrader' || selectedPreset) && !inputs.allowBrokerEstimates.checked) {
+      status('Conferma le ipotesi sui costi accanto al pulsante, poi avvia il test.');
+      inputs.allowBrokerEstimates.focus();
+      return;
+    }
     try {
       if ((global || originalRisk || momentumLabs.includes(lab)) && !advanced) throw new Error('Il confronto Momentum richiede il capitale avanzato EUR');
       if (auditLabs.includes(lab) && !advanced) throw new Error('Il confronto Fusion richiede il capitale avanzato EUR');
@@ -831,23 +845,35 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
               if (!instrument.quoteCurrency) throw new Error('Valuta quotata cTrader assente. Seleziona un cambio fisso esplicito.');
               const exchangeFrom = Math.max(0, historicalWarmup(instrument, inputs.frame.value, from) - 8 * DAY);
               const exchangeTo = Math.min(end, Date.now());
-              const key = [account, instrument.quoteCurrency, exchangeFrom, exchangeTo].join('|');
-              fxHistory = exchangeCache.get(key);
+              fxCacheKey = [account, instrument.quoteCurrency, exchangeFrom, exchangeTo].join('|');
+              fxHistory = exchangeCache.get(fxCacheKey);
               if (!fxHistory) {
                 const exchange = createHistoricalQueue({ read: request => broker.client.conversionHistory({
-                  currency: instrument.quoteCurrency, account, from: request.from, before: request.before, signal: request.signal
+                  currency: instrument.quoteCurrency, account, from: request.from, before: request.before,
+                  limit: request.limit, signal: request.signal
                 }) });
-                const response = await exchange.read({ instrument, frame: 'D1', signal: job.signal,
-                  from: exchangeFrom, before: exchangeTo }, event => {
-                  if (event.phase === 'waiting') status('Cambio cTrader · ' + (LIMIT_LABELS[event.limit] ?? event.detail));
-                });
-                if (job.signal.aborted) throw new Error('Configurazione broker annullata');
-                fxHistory = historicalEuroRates(response, Date.now());
+                $('sim-acquisition-progress').value = 0;
+                $('sim-acquisition-diagnostics').textContent = '';
+                try {
+                  fxHistory = await acquireEuroHistory(exchange, instrument, { from: exchangeFrom, end: exchangeTo, signal: job.signal,
+                    notify: progress => {
+                      if (generation !== started || job.signal.aborted) return;
+                      acquisitionProgress('Cambio D1 cTrader', null, null, { ...progress, fx: true, total: 1,
+                        completed: Number(progress.phase === 'frame-complete') });
+                    } });
+                } catch (error) {
+                  if (!job.signal.aborted) acquisitionProgress('Cambio D1 cTrader', null, null, { phase: 'error', detail: error.message });
+                  throw error;
+                }
                 if (exchangeCache.size >= 8) exchangeCache.delete(exchangeCache.keys().next().value);
-                exchangeCache.set(key, fxHistory);
+                exchangeCache.set(fxCacheKey, fxHistory);
               }
               const firstRate = euroRateAt(fxHistory, from);
-              if (!firstRate) throw new Error('Cambio storico cTrader indisponibile all’inizio del periodo.');
+              if (!firstRate) {
+                exchangeCache.delete(fxCacheKey);
+                throw new Error('Cambio storico D1 cTrader · ' + (fxHistory.pair ?? instrument.quoteCurrency) +
+                  ' senza una chiusura valida prima dell’inizio del periodo ' + new Date(from).toISOString());
+              }
               capitalFields.applyHistoricalRate(firstRate.rate);
             } else if (usesHistory) capitalFields.applyHistoricalRate(1);
             if (job.signal.aborted || generation !== started || inputs.instrument.value !== instrument.id ||
@@ -893,14 +919,14 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     const options = { start: from, end, frame: inputs.frame.value, profile: inputs.profile.value, costs, risk,
       historical: true, captureHistory: mode === 'backtest', capitalModel, threshold: Number(inputs.threshold.value), variant: variants[0], variants, capital, capitalComparison, research, filters, validation, opening, lab, fusion, momentumPartials: advanced && inputs.momentumPartials.checked };
     void run({ instrument, options, mode, source, account, macroFile: inputs.simCalendar.files[0],
-      file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked, fxHistory,
+      file: inputs.csv.files[0], reuse: inputs.reuseHistory.checked, fxHistory, fxCacheKey,
       rateMethod: source === 'ctrader' && advanced ? (inputs.fxMode.value === 'history' ? 'historical' : 'estimate') : null });
   };
 
   async function run(task) {
     stopTask();
     const current = generation;
-    const { instrument, options, source, account, macroFile, file, reuse, fxHistory, rateMethod } = task;
+    const { instrument, options, source, account, macroFile, file, reuse, fxHistory, fxCacheKey, rateMethod } = task;
     const { start: from, end, fusion } = options;
     const previous = completedHistory;
     const sameHistory = options.lab === GLOBAL_AUDIT_LAB && previous?.source === source &&
@@ -911,7 +937,8 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     currentAcquisition = source !== 'csv' ? task : null;
     $('sim-resume').hidden = true;
     $('sim-acquisition').hidden = source === 'csv';
-    $('sim-acquisition-progress').value = 0;
+    acquisitionOffset = fxHistory ? 20 : 0;
+    $('sim-acquisition-progress').value = acquisitionOffset;
     $('sim-acquisition-label').textContent = 'Verifica della cache OHLC';
     $('sim-acquisition-diagnostics').textContent = '';
     running = true;
@@ -964,7 +991,10 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       if (current !== generation) return;
       if (options.validation?.excludeEntireReviewedSample) dataset = withoutReviewedSample(dataset);
       const rawDataset = dataset;
-      if (fxHistory) dataset = withHistoricalEuroRates(dataset, fxHistory, options.frame);
+      if (fxHistory) {
+        try { dataset = withHistoricalEuroRates(dataset, fxHistory, options.frame); }
+        catch (error) { exchangeCache.delete(fxCacheKey); throw error; }
+      }
       else if (rateMethod) dataset = { ...dataset, executionRates: rateMethod === 'estimate' ?
         'Cambio fisso di simulazione' : 'Strumento quotato in EUR (1:1)' };
       currentAcquisition = null;
@@ -1032,6 +1062,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     },
     select(next) {
       if (mode !== next) {
+        if (next !== 'backtest') selectedPreset = '';
         preparing?.abort();
         if (currentAcquisition) pausedAcquisition = currentAcquisition;
         pause();

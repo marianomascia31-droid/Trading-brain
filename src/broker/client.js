@@ -61,8 +61,8 @@ export function createBrokerClient(fetcher = globalThis.fetch, base = '/api/brok
     },
     select: id => call('account?id=' + encodeURIComponent(id), { method: 'POST' }),
     disconnect: () => call('disconnect', { method: 'POST' }),
-    conversionHistory: ({ currency, account, from, before, signal }) =>
-      call('fx-history?' + new URLSearchParams({ currency, account, from, before, limit: 5000 }), { signal }),
+    conversionHistory: ({ currency, account, from, before, limit = 5000, signal }) =>
+      call('fx-history?' + new URLSearchParams({ currency, account, from, before, limit }), { signal }),
     specification: symbol => call('spec?symbol=' + encodeURIComponent(symbol)),
     async read({ instrument, frame, limit, now, signal, before, from }) {
       const params = new URLSearchParams({ symbol: instrument.id, frame, limit: String(limit), account: String(instrument.brokerAccount) });

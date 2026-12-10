@@ -1,5 +1,5 @@
 import { isBrokerCoarse } from '../broker/calendar.js';
-import { frames, GRACE, hasGap, sameBar } from '../market.js';
+import { frames, GRACE, hasGap, inspectBars, sameBar } from '../market.js';
 
 const DAY = frames.D1.ms;
 const MAX_ROWS = 120_000;
@@ -19,13 +19,13 @@ function mergeIntervals(intervals) {
 export function missingHistoryRanges(instrument, frame, from, to, history, now) {
   const span = frame === 'M1' ? 60_000 : frames[frame].ms;
   const covered = mergeIntervals([
-    ...history.bars.map(bar => [timestamp(bar, frame), frame === 'D1' ? timestamp(bar, frame) + span : bar.end]),
+    ...history.bars.map(bar => [timestamp(bar, frame), frame === 'D1' && !instrument.brokerSource ? timestamp(bar, frame) + span : bar.end]),
     ...history.examined.filter(row => row.until > now).map(row => [row.from, row.to])
   ]);
   let cursor = from;
   const missing = [];
   const append = end => {
-    if (cursor < end && (frame === 'M1' || hasGap(instrument, cursor, end))) missing.push({ from: cursor, to: end });
+    if (cursor < end && (frame === 'M1' && !instrument.brokerSource || hasGap(instrument, cursor, end))) missing.push({ from: cursor, to: end });
   };
   for (const [start, end] of covered) {
     if (end <= cursor) continue;
@@ -105,53 +105,93 @@ export async function collectHistoryFrame(queue, cache, instrument, frame, { fro
   const calendar = instrument.brokerSource ? '|cTrader:' + instrument.brokerAccount + '|calendar-' + (coarse ? 'v2|' : 'v3|') + JSON.stringify(instrument.brokerCalendar) : '';
   const key = instrument.id + '|' + frame + calendar;
   let history = await cache.read(key);
-  const to = Math.min(end, now() - GRACE);
-  const ranges = missingHistoryRanges(instrument, frame, from, to, reuse ? history : empty(), now()).reverse();
+  const broker = Boolean(instrument.brokerSource);
+  const to = broker ? Math.min(end, now()) - GRACE : Math.min(end, now() - GRACE);
+  const step = frame === 'M1' ? 60_000 : frames[frame].ms;
+  const hasSession = (from, to) => frame === 'M1' && !broker || hasGap(instrument, from, to);
+  const cachedCoverage = reuse ? history : empty();
+  const ranges = missingHistoryRanges(instrument, frame, from, to, broker ?
+    { ...cachedCoverage, examined: [] } : cachedCoverage, now()).reverse();
   const total = ranges.reduce((sum, range) => sum + range.to - range.from, 0);
   let remaining = total, issue = null, page = 0;
-  const update = () => notify?.({ phase: 'coverage', frame, page, fraction: total ? 1 - remaining / total : 1,
+  const update = () => notify?.({ phase: 'coverage', frame, page, fraction: total ? Math.max(0, 1 - remaining / total) : 1,
     bars: history.bars.filter(bar => bar.end > from && bar.end + GRACE <= Math.min(end, now())).length, cached: !ranges.length });
-  update();
-  for (const range of ranges) {
+  async function download(range, repair = false) {
     let before = range.to;
-    while (before > range.from && (frame === 'M1' || hasGap(instrument, range.from, before))) {
+    while (before > range.from && hasSession(range.from, before)) {
       if (signal?.aborted) throw new Error('Acquisizione annullata');
-      page++;
+      if (++page > 256 && broker) {
+        issue = 'Limite di paginazione raggiunto · restringi il periodo richiesto';
+        return;
+      }
+      const lowerBound = broker ? Math.max(range.from, before - step * 4998) : range.from;
+      if (!hasSession(lowerBound, before)) {
+        if (!repair) remaining -= before - lowerBound;
+        before = lowerBound;
+        continue;
+      }
+      if (repair) notify?.({ phase: 'recovery', frame, page, from: lowerBound, to: before });
       try {
-        const step = frame === 'M1' ? 60_000 : frames[frame].ms;
-        const limit = Math.min(5000, Math.ceil((before - range.from) / step) + 2);
+        const limit = Math.min(5000, Math.ceil((before - lowerBound) / step) + 2);
         const overlap = coarse && history.bars.some(bar => (bar.sourceAt ?? bar.t) === before);
-        const batch = await queue.read({ instrument, frame, before: before + Number(Boolean(overlap)), from: range.from, limit, signal, priority: 'analysis' }, notify);
-        if (batch.validation?.rejected) throw new Error('Validazione locale: righe storiche non valide');
-        const oldest = (batch.displayBars ?? batch.bars)[0];
-        const oldestStamp = oldest && timestamp(oldest, frame);
-        if (batch.bars.length === 0 && !oldest) throw new Error('Nessuna candela restituita dal provider');
-        if (!Number.isFinite(oldestStamp) || oldestStamp >= before) throw new Error('La pagina storica non avanza');
-        const checkedAt = now(), lower = Math.max(range.from, oldestStamp);
+        const batch = await queue.read({ instrument, frame, before: before + Number(Boolean(overlap)), from: lowerBound,
+          limit, signal, priority: 'analysis' }, event => {
+          if (!repair || event.phase !== 'request') notify?.({ ...event, page });
+        });
+        if (batch.validation?.rejected) throw new Error('Validazione locale · ' + batch.validation.rejected +
+          ' righe storiche respinte · ' + Object.keys(batch.validation.reasons ?? {}).join(', '));
+        const rows = batch.displayBars ?? batch.bars;
+        const oldest = rows.find(bar => timestamp(bar, frame) < before);
+        if (!oldest && (!broker || batch.more)) throw new Error(batch.more ?
+          'Il provider segnala altre pagine ma il cursore non avanza' : 'Nessuna candela restituita dal provider');
+        const checkedAt = now(), lower = oldest ? Math.max(lowerBound, timestamp(oldest, frame)) : lowerBound;
         const bars = batch.bars.filter(bar => !bar.displayOnly && !bar.provisional &&
-          timestamp(bar, frame) >= range.from && timestamp(bar, frame) < before &&
+          timestamp(bar, frame) >= lowerBound && timestamp(bar, frame) < before &&
           bar.end + GRACE <= checkedAt).map(bar => ({ ...bar, availableAt: bar.end + GRACE }));
-        const exclusions = (batch.displayBars ?? []).filter(bar => bar.displayOnly &&
-          timestamp(bar, frame) >= range.from && timestamp(bar, frame) < before)
+        const exclusions = rows.filter(bar => bar.displayOnly &&
+          timestamp(bar, frame) >= lowerBound && timestamp(bar, frame) < before)
           .map(bar => ({ frame, bar, reason: bar.exclusion, status: 'excluded' }));
-        // Keep the confirmed bars permanently within cache limits, and reconsider empty slots on later runs.
         const until = (Math.floor(checkedAt / 900_000) + 2) * 900_000;
         history = await cache.save(key, { bars, exclusions, examined: [{ from: lower, to: before, until }], now: checkedAt });
-        remaining -= before - lower;
+        if (!repair) remaining -= before - lower;
         before = lower;
         update();
       } catch (error) {
         if (signal?.aborted) throw error;
-        issue = error.message;
+        issue = error.message + (broker ? ' · ' + new Date(lowerBound).toISOString() + ' – ' + new Date(before).toISOString() : '');
         notify?.({ phase: 'error', frame, detail: issue, httpStatus: error.httpStatus, apiCode: error.apiCode });
-        break;
+        return;
       }
     }
+    if (!repair) remaining -= before - range.from;
+  }
+
+  for (const range of ranges) {
+    await download(range);
     if (issue) break;
-    remaining -= before - range.from;
+  }
+  const confirmed = () => history.bars.filter(bar => bar.end > from && bar.end + GRACE <= Math.min(end, now()));
+  function uncovered() {
+    const rows = confirmed(), last = rows.at(-1);
+    const edge = last && !inspectBars(instrument, frame, [last], Math.min(end, now())).stale ? Math.min(last.end, to) : to;
+    return missingHistoryRanges(instrument, frame, from, edge, { bars: rows, examined: [] }, now())
+      .filter(range => range.from !== from || range.to - from >= step);
+  }
+  if (broker && !issue) {
+    for (const range of uncovered()) {
+      await download(range, true);
+      if (issue) break;
+    }
+  }
+  const missingRanges = broker ? uncovered() : [];
+  if (missingRanges.length && !issue) {
+    const first = missingRanges[0];
+    issue = 'Copertura incompleta dopo il recupero · ' + missingRanges.length +
+      ' intervalli di mercato · primo ' + new Date(first.from).toISOString() + ' – ' + new Date(first.to).toISOString();
+    notify?.({ phase: 'error', frame, detail: issue });
   }
   update();
-  const bars = history.bars.filter(bar => bar.end > from && bar.end + GRACE <= Math.min(end, now()));
+  const bars = confirmed();
   return { bars, exclusions: history.exclusions.filter(row => (row.bar?.end ?? row.at) > from && (row.bar?.t ?? row.at) < end),
-    acquisition: { from, complete: !issue, issue } };
+    acquisition: { from, complete: !issue, issue, ...(broker ? { missingRanges } : {}) } };
 }
