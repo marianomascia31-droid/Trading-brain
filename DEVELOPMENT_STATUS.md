@@ -9,6 +9,6 @@ Il ramo locale `feature/v4-development` parte da `2baf9b0`. Il ramo remoto segui
 | Versione | Stato | Evidenze | Prossimo passaggio |
 |---|---|---|---|
 | V3.15 | Checkpoint locale `v3.15-development` | 5 test mirati, 9 eventi BLS e 20 righe Treasury da fonti reali | Pipeline cronologica ML |
-| V3.16 | Da avviare | Archivi OHLC XAU/USD già osservati | Pipeline cronologica con inferenza disattivata finché priva di validazione idonea |
+| V3.16 | Checkpoint locale `v3.16-development` | 3 test mirati, 656 osservazioni reali descrittive, Brier peggiore del riferimento | Motore paper e predisposizione OMS demo |
 | V3.17 | Da avviare | cTrader attuale con SCOPE_VIEW | Paper e OMS con trasporto demo bloccato |
 | V4.0 | Da avviare | Java 21 disponibile, verifica SDK Android 35 in corso | Build nativa ibrida, notifiche e regressione completa |

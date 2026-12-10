@@ -119,7 +119,7 @@ function comparisonTable(results) {
   return table;
 }
 
-export function createSimulationPanel(panel, { adapter, hasKey, openHistory, broker, marketSource }) {
+export function createSimulationPanel(panel, { adapter, hasKey, openHistory, broker, marketSource, researchModel }) {
   const $ = id => panel.querySelector('#' + id);
   const form = $('simulation-form'), inputs = form.elements;
   const capitalFields = createCapitalFields($('sim-capital-fields'));
@@ -1112,6 +1112,16 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     try {
       if (macroFile?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
+      if (inputs.compareModel.checked) {
+        const model=researchModel?.();
+        if (inputs.compareIntelligence.checked || options.validation || task.mode!=='backtest') throw Error('Avvia il confronto ML separatamente in modalità backtest');
+        if(!model || options.start<=model.observedThrough)throw Error('Importa un modello e scegli un periodo interamente successivo ai dati osservati dal modello');
+        options.variants=['baseline'];
+        options.lab=null;
+        options.capitalComparison=false;
+        options.scenarios=[{variant:'baseline',scenarioKey:'baseline',labLabel:'Original'},
+          {variant:'baseline',scenarioKey:'baseline@ml',labLabel:'Original · filtro ML di ricerca',model}];
+      }
       if (inputs.compareIntelligence.checked) {
         if (options.validation || task.mode !== 'backtest') throw Error('Avvia il confronto Intelligence in modalità backtest senza un secondo confronto');
         const referenceFile = inputs.intermarketCsv.files[0];

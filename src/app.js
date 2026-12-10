@@ -1,3 +1,4 @@
+import { readResearchModel } from './research/ml.js';
 import { intelligenceAssessment, intelligenceModes } from './research/intelligence.js';
 import { MANAGEMENT, RESEARCH_MANAGEMENT, observeResearchExit, researchRisk } from './simulation/management.js';
 import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, MOMENTUM_FILTERS, momentumFilterIssue } from './strategies/optimization.js';
@@ -101,8 +102,32 @@ const budgetedAdapter = createBudgetedAdapter(createTwelveDataAdapter(() => key)
 const feed = createFeed({ read: request => marketSource === 'ctrader' ? brokerApi.read(request) : budgetedAdapter.read(request) });
 const paperFields = createCapitalFields($('paper-fields'));
 const eur = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
+const modelKey='trading-brain-research-model';
+function savedResearchModel() {
+  try {const raw=localStorage.getItem(modelKey);return raw?readResearchModel(raw):null;}catch{return null;}
+}
+function renderResearch() {
+  const model=savedResearchModel(), target=$('research-status');
+  const metrics=model?.walkForward?.at?.(-1)?.metrics;
+  if(!model){target.textContent='Nessun modello caricato';return;}
+  target.textContent=model.version+' · '+String(model.dataset??'')+' · dati osservati fino a '+new Date(model.observedThrough).toISOString()+
+    (Number.isFinite(metrics?.brier)?' · Brier '+metrics.brier.toFixed(3)+' · riferimento '+Number(metrics.referenceBrier).toFixed(3):'')+
+    (Number.isFinite(metrics?.featureOutsideTrainScale)?' · feature fuori scala '+(metrics.featureOutsideTrainScale*100).toFixed(1)+'%':'')+
+    ' · ricerca, inferenza operativa disattivata';
+}
+$('research-model').onchange=async event=>{
+  try{
+    const file=event.target.files[0];
+    if(!file||file.size>150000)throw Error('Modello JSON assente o troppo grande');
+    const model=readResearchModel(await file.text());
+    localStorage.setItem(modelKey,JSON.stringify(model));
+    renderResearch();
+  }catch(error){$('research-status').textContent=error.message;}
+};
+$('research-disable').onclick=()=>{localStorage.removeItem(modelKey);renderResearch();};
+renderResearch();
 const simulator = createSimulationPanel($('simulation'), { adapter: budgetedAdapter, hasKey: () => Boolean(key && twelveStore), openHistory: platform.openHistory, marketSource: () => marketSource,
-  broker: { client: brokerApi, status: () => brokerStatus,
+  researchModel:savedResearchModel, broker: { client: brokerApi, status: () => brokerStatus,
     refresh: () => brokerPanel.refresh(), preferredAccount: () => brokerAccount, account: () => brokerStatus.connected ? brokerStatus.selected : null,
     instrument: marketInstrument, quote: symbol => brokerStatus.quotes?.[symbol], fx: currency => brokerStatus.fx?.[currency], openHistory: platform.openBrokerHistory } });
 let appMode = 'live', liveTab = 'chart';

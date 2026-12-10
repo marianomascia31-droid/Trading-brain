@@ -208,6 +208,13 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <button id="macro-refresh" type="button">Aggiorna fonti</button>
   <div id="macro-status" aria-live="polite"></div>
 </details>
+<details id="research-center">
+  <summary>Machine Learning · ricerca</summary>
+  <p>Inferenza operativa disattivata. I modelli importati sono destinati a periodi successivi alla valutazione.</p>
+  <label>Modello JSON <input type="file" id="research-model" accept=".json,application/json"></label>
+  <button type="button" id="research-disable">Rimuovi modello</button>
+  <div id="research-status" role="status">Nessun modello caricato</div>
+</details>
 <section id="trade-ticket" aria-label="Riepilogo operativo">
   <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
   <p id="ticket-reason"></p>
@@ -478,6 +485,7 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option><option value="ctrader">cTrader demo storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
+    <label><input type="checkbox" name="compareModel"> Confronto ML · Original su periodo successivo</label>
     <label><input type="checkbox" name="compareIntelligence"> Confronto Original · tecnica, macro e intermarket</label>
     <label>Serie intermarket CSV <input name="intermarketCsv" type="file" accept=".csv,text/csv"></label>
     <label>Simbolo serie guida <select name="intermarketSymbol"><option>EUR/USD</option><option>USA500</option><option>US100</option><option>US30</option><option>GER40</option></select></label>

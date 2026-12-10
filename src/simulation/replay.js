@@ -1,3 +1,4 @@
+import { extractFeatures, researchPrediction } from '../research/ml.js';
 import { intelligenceAssessment } from '../research/intelligence.js';
 import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, momentumFilter } from '../strategies/optimization.js';
 import { commonWindow } from './common-window.js';
@@ -283,9 +284,18 @@ export function createSimulation(dataset, options) {
     if (!studyMode && !gapLocked) {
       processBatch(state, {
         instrument, frame, strategy, bars: accepted, observedAt: at, entryAfter: start - 1, allowEntries: visible,
-        entryGate: options.intelligence?.mode && options.intelligence.mode!=='technical' ? (bar,time,choice) => {
+        entryGate: options.model || options.intelligence?.mode && options.intelligence.mode!=='technical' ? (bar,time,choice) => {
           const assessment = intelligenceAssessment({ ...options.intelligence, historicalCalendar:fusionOptions.calendar,
             instrument:instrument.id, at:time, score:choice.score, primary:archive.series[frame].intelligence.history });
+          if(options.model && !assessment.blocked){
+            const features=extractFeatures(archive.series[frame].intelligence.history,{at:time,direction:choice.direction,
+              context:context(),intelligence:assessment,score:choice.score});
+            const inference=researchPrediction(options.model,features,time);
+            if(inference.status!=='research'||inference.score<50){
+              assessment.blocked=true;
+              assessment.reason=inference.status==='research'?'Filtro ML sperimentale sotto soglia 50':'Feature ML o modello non disponibili';
+            }
+          }
           if(visible && assessment.degraded)countEntryCheck(regimes,'Intelligence · dati parziali');
           if(visible && assessment.blocked)countEntryCheck(regimes,'Intelligence · '+assessment.reason);
           return assessment;

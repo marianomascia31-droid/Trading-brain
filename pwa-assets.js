@@ -1,6 +1,7 @@
 const BUILD_VERSION = '3.14.0';
 const ASSETS = [
   './src/research/intelligence.js',
+  './src/research/ml.js',
   './index.html',
   './manifest.webmanifest',
   './src/app.js',
