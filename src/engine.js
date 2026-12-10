@@ -73,7 +73,7 @@ function closePosition(state, position, bar, now, exit) {
 // Shared live/replay entry point. Pass only bars observable by observedAt.
 export function processBatch(state, {
   instrument, frame, bars, observedAt, requestedAt = observedAt, allowEntries = true, entryAfter = 0,
-  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit, entryPlan, onHold
+  strategy = baseline, onConfirmed, validation, entryDecision, onDecision, contextForExit, onFill, onPositionClosed, onPositionMark, decisionDelay = 0, entryFilter, onSignal, scheduledExit, onEntryCheck, onCancel, manageProfit, entryPlan, onHold, entryGate
 }) {
   const id = instrument.id, key = seriesKey(id, frame);
   const series = state.series[key] ??= { history: [], cursor: null, requestAt: -1 };
@@ -185,6 +185,8 @@ export function processBatch(state, {
       const setup = decision?.setup;
       if (state.config.enabled && decision?.state === 'confirmed' && setup?.frame === frame &&
           setup.candleCloseAt === bar.end && setup.reference === bar.c && setup.observedAt === observedAt) {
+        const gate = entryGate?.(bar, observedAt, setup);
+        if (gate?.blocked) { onDecision?.({ ...decision, state: 'noTrade', setup: undefined, reason: gate.reason }); check?.('intelligence'); continue; }
         openIntent(state, instrument, frame, bar, observedAt, setup, setup, { version: setup.strategyVersion }, setup);
         onSignal?.(state.signals.at(-1), state.positions[id], bar);
         check?.('entered');
@@ -199,6 +201,8 @@ export function processBatch(state, {
     if (entryFilter && !entryFilter(bar, result, choice)) { check?.('filter'); continue; }
     const plan = entryPlan?.(bar, result, choice);
     if (entryPlan && !plan) { check?.('filter'); continue; }
+    const gate = entryGate?.(bar, observedAt, choice, result);
+    if (gate?.blocked) { check?.('intelligence'); continue; }
     openIntent(state, instrument, frame, bar, observedAt, result, choice, strategy, plan);
     onSignal?.(state.signals.at(-1), state.positions[id], bar);
     check?.('entered');

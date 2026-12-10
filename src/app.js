@@ -1,3 +1,4 @@
+import { intelligenceAssessment, intelligenceModes } from './research/intelligence.js';
 import { MANAGEMENT, RESEARCH_MANAGEMENT, observeResearchExit, researchRisk } from './simulation/management.js';
 import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, MOMENTUM_FILTERS, momentumFilterIssue } from './strategies/optimization.js';
 import { isOptimizedMomentum } from './simulation/baseline-variants.js';
@@ -359,7 +360,63 @@ function drawLedger() {
   records.replaceChildren(...(items.length ? items : [node('li', 'Nessun segnale registrato')]));
 }
 
+let liveMacro, macroRequest, macroCheckedAt = 0;
+const italy = new Intl.DateTimeFormat('it-IT',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Rome'});
+const intelligenceSettings = root => root.intelligence ?? {mode:'technical',before:15,after:15};
+function selectedIntelligence(root,symbol,interval,at,score) {
+  const policies = intelligenceSettings(root);
+  return intelligenceAssessment({ ...policies,live:liveMacro,instrument:symbol,at,score,
+    historicalCalendar:root.fusionOptions?.calendar,
+    primary:root.multiTimeframe?.[symbol]?.series?.[interval]?.native,
+    references:Object.fromEntries(Object.entries(root.multiTimeframe ?? {}).filter(([key,archive])=>key!==symbol &&
+      archive.series[interval]?.native?.length).map(([key,archive])=>[key,archive.series[interval].native])) });
+}
+async function refreshMacro(force=false) {
+  if (macroRequest || !force && (liveMacro?.expiresAt > Date.now() || Date.now()-macroCheckedAt < 60_000)) return macroRequest;
+  macroCheckedAt=Date.now();
+  macroRequest = fetch(new URL('./api/intelligence/macro',location.href),{signal:AbortSignal.timeout(10000),cache:'no-store'})
+    .then(async response=>{if(!response.ok)throw Error('HTTP '+response.status);liveMacro=await response.json();})
+    .catch(()=>{})
+    .finally(()=>{macroRequest=null;renderMacro();});
+  return macroRequest;
+}
+function renderMacro() {
+  const config=intelligenceSettings(state);
+  $('intelligence-mode').value=config.mode;
+  $('intelligence-required').checked=config.requireData===true;
+  if (!$('macro-center').open) return;
+  const now=Date.now();
+  const recent = liveMacro?.expiresAt >= now ? liveMacro : null;
+  const context = selectedIntelligence(state,id,frame,now);
+  const items = [node('p', recent ? 'BLS · '+recent.calendar.status+' · acquisizione '+italy.format(recent.fetchedAt) :
+    'Calendario BLS indisponibile o scaduto'),node('p',context.reason)];
+  for(const event of (recent?.calendar?.events??[]).filter(row=>row.scheduledAt>=now).slice(0,8)) {
+    items.push(node('p',italy.format(event.scheduledAt)+' · '+event.name+' · '+event.currency+' · '+event.importance+
+      ' · tra '+Math.ceil((event.scheduledAt-now)/60000)+' min · precedente / consenso / effettivo —'));
+  }
+  const yields=recent?.treasury?.rows[0];
+  if(yields)items.push(node('p','U.S. Treasury · '+yields.date+' · 2Y '+yields.y2+'% · 10Y '+yields.y10+'%'));
+  if(context.intermarket) {
+    items.push(node('p','Intermarket · '+context.intermarket.risk));
+    for(const row of context.intermarket.markets) items.push(node('p',row.symbol+' · '+(row.ready ?
+      row.series.map(s=>s.window+' barre '+(s.correlation?.toFixed(2)??'—')).join(' / ') +
+      (row.unstable ? ' · instabile' : '') : 'serie non sincrona o obsoleta')));
+  }
+  for(const [name,value] of Object.entries(context.scores)) if(value!=null)items.push(node('span',name+' '+value+'/100 · '));
+  $('macro-status').replaceChildren(...items);
+}
+$('macro-center').ontoggle=()=>{if($('macro-center').open)void refreshMacro();renderMacro();};
+$('macro-refresh').onclick=()=>void refreshMacro(true);
+for(const field of ['intelligence-mode','intelligence-required','macro-pre','macro-post'])$(field).onchange=()=>{
+  const mode=$('intelligence-mode').value;
+  if(!Object.hasOwn(intelligenceModes,mode))return;
+  void change(root=>{root.intelligence={mode,requireData:$('intelligence-required').checked,
+    before:Math.max(0,Math.min(120,Number($('macro-pre').value))),after:Math.max(0,Math.min(120,Number($('macro-post').value)))};});
+  if(['macro','full'].includes(mode))void refreshMacro();
+};
+
 function render() {
+  renderMacro();
   renderLivePanels();
   if ($('paper-capital').open) drawPaperCapital();
   if (appMode !== 'live' || liveTab !== 'chart') return;
@@ -481,10 +538,12 @@ function render() {
   const explanation = position?.exitIntent ? (reason[position.exitIntent.reason] ?? 'Uscita teorica') + ' · apertura in attesa' :
     position?.capitalReason ?? position?.setup?.reason ?? mark?.reason ?? strategyReason(usableDecision?.reason) ??
     (missingRoles.length ? 'Dati insufficienti: ' + missingRoles.join(', ') : fallbackReason);
+  const latestIntelligence = state.intelligenceDecisions?.[id];
   const badge = $('badge'), heading = node('b', title);
   if (position) heading.className = position.direction > 0 ? 'ticket-buy' : 'ticket-sell';
   const compact = [heading, node('span', ticket.name), ...(ticket.score != null ? [node('span', 'Score tecnico ' + ticket.score + '/100' + (!mark && !info?.healthy ? ' · ultimo dato valido' : ''))] : [])];
   const regime = position?.setup?.classifiedRegime ?? mark?.regime ?? usableDecision?.market?.regime ?? position?.setup?.regime;
+  if (latestIntelligence?.mode===intelligenceSettings(state).mode && latestIntelligence?.blocked) compact.push(node('span',latestIntelligence.reason));
   if (regime) compact.push(node('span', 'Regime ' + regime));
   if (position?.setup?.researchMode || position?.strategyId && liveMomentumFilter(position.strategyId) ||
       !position && (state.decisionMode === ADAPTIVE_SELECTOR || liveMomentumFilter(state.decisionMode))) {
@@ -518,6 +577,7 @@ function render() {
     ];
     metrics.append(...rows.map(([label, value]) => node('span', label + ' · ' + value)));
     detail.replaceChildren(node('p', explanation), metrics);
+    if(latestIntelligence && latestIntelligence.mode===intelligenceSettings(state).mode)detail.append(node('p',Object.entries(latestIntelligence.scores).map(([label,value])=>label+' '+(value??'—')).join(' · ')+' · score di contesto'));
     if (ticket.projected != null) detail.append(node('p', (ticket.estimated ? 'Stima al riferimento' : 'Stima al target') +
       ' · spread, slippage e commissioni inclusi · overnight escluso'));
     const plan = position?.setup ?? usableDecision?.setup;
@@ -827,6 +887,11 @@ async function refreshSeries(instrument, interval, priority, process) {
         instrument, frame: interval, ...batch,
         entryAfter: Math.max(scopeAt, resumeAt, usesDecision(current) ? current.decisionSince ?? 0 : 0),
         allowEntries: isTrigger && asOf === batch.observedAt,
+        entryGate: intelligenceSettings(current).mode === 'technical' ? undefined : (bar,at,choice) => {
+          const assessment=selectedIntelligence(current,symbol,interval,at,choice.score);
+          (current.intelligenceDecisions ??= {})[symbol]=assessment;
+          return assessment;
+        },
         ...(filtered ? { strategy: { ...baseline, id: filterMode, managementPreset: preset,
           version: baseline.version + '+' + filterMode + (preset === 'original' ? '' : '+' + preset) + '/1' },
           entryFilter: (bar, _result, choice) => !momentumFilterIssue(filterMode, technicalAt(bar), choice.direction, asOf),
@@ -1022,6 +1087,7 @@ async function refresh() {
       render();
       if (!sourceReady() || !platform.online() || inBacktest()) break;
       const historical = appMode !== 'live';
+      if(!historical && platform.visible() && ['macro','full'].includes(intelligenceSettings(state).mode)) void refreshMacro();
       const plans = planLiveRequests({ root: state, selected: id, frame, trigger: activeTrigger(state),
         roles: state.decisionMode === 'momentum-scalping' ? { setup: 'M5' } : rolesFor(state), visible: platform.visible(), historical, cursor: scannerCursor });
       scannerCursor = plans.next;
@@ -1035,7 +1101,13 @@ async function refresh() {
         if (recovered) monitoring.recovery = recovered;
         monitoring.lastCycle = now;
         checkFeedAge(current, now, historical);
-        if (!historical) macroAlerts(current, now);
+        if (!historical) {
+          macroAlerts(current, now);
+          const config=intelligenceSettings(current);
+          if(['macro','full'].includes(config.mode)) for(const event of selectedIntelligence(current,id,frame,now).calendar?.alert??[]) {
+            recordAlert(current,{id:'official-macro|'+event.id+'|'+event.scheduledAt,types:['macro'],at:now,reason:event.name+' · '+italy.format(event.scheduledAt)});
+          }
+        }
       });
       if (!storageError && platform.visible() && plans.rows.length) lastPause = null;
       emitLocalAlerts();

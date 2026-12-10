@@ -1112,6 +1112,20 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
     try {
       if (macroFile?.size > 2_000_000) throw new RangeError('Calendario troppo grande');
       if (macroFile) fusion.calendar = importCalendar(await macroFile.text());
+      if (inputs.compareIntelligence.checked) {
+        if (options.validation || task.mode !== 'backtest') throw Error('Avvia il confronto Intelligence in modalità backtest senza un secondo confronto');
+        const referenceFile = inputs.intermarketCsv.files[0];
+        const symbol=inputs.intermarketSymbol.value;
+        if(!macroFile || !referenceFile || symbol===instrument.id)throw Error('Per il confronto servono il calendario point-in-time e un CSV guida di un altro strumento');
+        if(referenceFile.size>15_000_000)throw Error('CSV guida troppo grande');
+        const reference=importCsv(await referenceFile.text(),instrumentFor(symbol),options.frame);
+        const references={[symbol]:reference.series[options.frame]};
+        options.variants=['baseline'];
+        options.lab=null;
+        options.capitalComparison=false;
+        options.scenarios=['technical','macro','intermarket','full'].map(mode=>({variant:'baseline',scenarioKey:'baseline@'+mode,
+          labLabel:'Intelligence · '+mode,intelligence:{mode,references,requireData:true}}));
+      }
       const framesNeeded = simulationFrames(options);
       let dataset;
       const reusable = sameHistory && (previous.rawDataset ?? previous.dataset);

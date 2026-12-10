@@ -199,6 +199,15 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
   <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
   <span id="app-update-status" role="status"></span>
 </div>
+<details id="macro-center">
+  <summary>Macro e intermarket · sperimentale</summary>
+  <label>Modalità <select id="intelligence-mode"><option value="technical">Solo tecnica</option><option value="macro">Tecnica + macro</option><option value="intermarket">Tecnica + intermarket</option><option value="full">Intelligence completa</option></select></label>
+  <label><input id="intelligence-required" type="checkbox"> Richiedi dati per i nuovi ingressi</label>
+  <label>Minuti prima <input id="macro-pre" type="number" min="0" max="120" value="15"></label>
+  <label>Minuti dopo <input id="macro-post" type="number" min="0" max="120" value="15"></label>
+  <button id="macro-refresh" type="button">Aggiorna fonti</button>
+  <div id="macro-status" aria-live="polite"></div>
+</details>
 <section id="trade-ticket" aria-label="Riepilogo operativo">
   <button id="badge" aria-expanded="false" aria-controls="ticket-details"></button>
   <p id="ticket-reason"></p>
@@ -469,6 +478,9 @@ header{display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(
     <label>Al giorno incluso (UTC) <input name="end" type="date" required></label>
     <label>Fonte <select name="source"><option value="csv">Importa CSV</option><option value="twelve">Twelve Data storico</option><option value="ctrader">cTrader demo storico</option></select></label>
     <label id="simulation-csv-label">File OHLC <input name="csv" type="file" accept=".csv,text/csv"></label>
+    <label><input type="checkbox" name="compareIntelligence"> Confronto Original · tecnica, macro e intermarket</label>
+    <label>Serie intermarket CSV <input name="intermarketCsv" type="file" accept=".csv,text/csv"></label>
+    <label>Simbolo serie guida <select name="intermarketSymbol"><option>EUR/USD</option><option>USA500</option><option>US100</option><option>US30</option><option>GER40</option></select></label>
     <label>Copertura <select name="coverageMode"><option value="integral">Periodo integrale</option><option value="common">Segmento comune completo</option></select></label>
     <label id="sim-lab-selector" hidden>Confronto Strategy Lab
       <select name="lab"><option value="">Strategie o profili</option><option value="global-audit">Globale · strategie operative</option><option value="strategy-optimization">Ottimizzazione · varianti sperimentali</option><option value="original-risk">Original · rischio e margine</option><option value="momentum">Momentum · confronto completo</option><option value="momentum-thresholds">Momentum · soglie 70 / 80 / 90</option><option value="momentum-risk">Momentum · profili di rischio</option><option value="momentum-costs">Momentum · stress dei costi</option><option value="momentum-parameters">Momentum · sensibilità al R/R</option><option value="thresholds">Soglie 70 / 80 / 90</option><option value="costs">Sensibilità ai costi</option><option value="fusion">Fusion completa e sei setup isolati</option><option value="management">Gestione Fusion e Core Momentum</option><option value="margin">Limiti margine Fusion (30 / 50 / 70%)</option><option value="fusion-thresholds">Fusion e Core Momentum · soglie 70 / 80 / 90</option></select>

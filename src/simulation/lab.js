@@ -120,7 +120,7 @@ export function labScenarios(options) {
 export const ENTRY_CHECKS = Object.freeze({
   position: 'Posizione già aperta o pendente', cooldown: 'Pausa tra operazioni', feed: 'Candela non utilizzabile',
   initial: 'Inizializzazione della serie', inactive: 'Ingressi sospesi', warmup: 'Storico insufficiente',
-  threshold: 'Score sotto soglia', filter: 'Vincoli della variante', forming: 'Setup in formazione',
+  intelligence: 'Esclusione macro, intermarket o modello di ricerca', threshold: 'Score sotto soglia', filter: 'Vincoli della variante', forming: 'Setup in formazione',
   invalidated: 'Setup invalidato', noTrade: 'Decisione NO TRADE', entered: 'Segnale emesso', conflict: 'Setup non allineato al trigger'
 });
 

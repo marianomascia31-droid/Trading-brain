@@ -1,3 +1,4 @@
+import { intelligenceAssessment } from '../research/intelligence.js';
 import { ADAPTIVE_SELECTOR, evaluateAdaptiveSelector, momentumFilter } from '../strategies/optimization.js';
 import { commonWindow } from './common-window.js';
 import { quantitativeTradeAudit } from './quantitative-audit.js';
@@ -282,6 +283,13 @@ export function createSimulation(dataset, options) {
     if (!studyMode && !gapLocked) {
       processBatch(state, {
         instrument, frame, strategy, bars: accepted, observedAt: at, entryAfter: start - 1, allowEntries: visible,
+        entryGate: options.intelligence?.mode && options.intelligence.mode!=='technical' ? (bar,time,choice) => {
+          const assessment = intelligenceAssessment({ ...options.intelligence, historicalCalendar:fusionOptions.calendar,
+            instrument:instrument.id, at:time, score:choice.score, primary:archive.series[frame].intelligence.history });
+          if(visible && assessment.degraded)countEntryCheck(regimes,'Intelligence · dati parziali');
+          if(visible && assessment.blocked)countEntryCheck(regimes,'Intelligence · '+assessment.reason);
+          return assessment;
+        } : undefined,
         entryDecision: momentum ? (candle, time) => {
           const history = state.series[instrument.id + '|' + frame].history;
           const guides = requiresMomentumGuide(variant) ? getSnapshot() : null;
