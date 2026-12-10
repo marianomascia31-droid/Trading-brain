@@ -1,4 +1,5 @@
-import { GRACE, hasGap, sessionExclusionCategory } from '../market.js';
+import { brokerExecutionBar, brokerGapCategory } from '../broker/calendar.js';
+import { GRACE, hasGap, inspectBars, sessionExclusionCategory } from '../market.js';
 
 const iso = time => Number.isFinite(time) ? new Date(time).toISOString() : '';
 const quote = value => '"' + String(value ?? '').replaceAll('"', '""') + '"';
@@ -10,13 +11,13 @@ export function historyCsv(dataset, { start, end, frames }, reports = []) {
   const lines = [columns.join(',')];
   const symbol = dataset.instrument.id;
   const seen = new Set();
-  function write(record, frame, bar, { status, reason, count, observedAt, t = bar?.t, to = bar?.end } = {}) {
+  function write(record, frame, bar, { status, reason, count, observedAt, t = bar?.t, to = bar?.end, category = '' } = {}) {
     const at = bar?.availableAt ?? (record === 'input' ? bar.end + GRACE : null);
     const phase = !Number.isFinite(at) ? '' : at > end ? 'after_end' : at < start ? 'warmup' : 'sample';
     const row = [record, symbol, frame, iso(t), iso(to), iso(bar?.sourceAt), iso(at), iso(observedAt),
       bar?.o, bar?.h, bar?.l, bar?.c, bar?.volume, bar?.spreadTicks, bar?.quoteToEur,
       dataset.source, ['local', 'historical-aggregate'].includes(bar?.source) ? 'aggregate' : bar ? 'native' : '', bar?.sourceFrame,
-      phase, status, reason, count, record === 'exclusion' ? sessionExclusionCategory(dataset.instrument, t, reason) : '', iso(bar?.closedByNextAt), iso(bar?.quoteAvailableAt)].map(quote).join(',');
+      phase, status, reason, count, record === 'exclusion' ? sessionExclusionCategory(dataset.instrument, t, reason) : category, iso(bar?.closedByNextAt), iso(bar?.quoteAvailableAt)].map(quote).join(',');
     if (!seen.has(row)) {
       seen.add(row);
       lines.push(row);
@@ -28,9 +29,21 @@ export function historyCsv(dataset, { start, end, frames }, reports = []) {
     for (const bar of bars) {
       const confirmed = !bar.provisional && !bar.displayOnly;
       const used = confirmed && (bar.availableAt ?? bar.end + GRACE) <= end;
-      if (used && prior && hasGap(dataset.instrument, prior.end, bar.t)) {
-        write('gap', frame, null, { t: prior.end, to: bar.t, status: 'missing_in_input',
-          reason: 'Intervallo in sessione privo di barre native; eventuali aggregati usati sono registrati separatamente' });
+      if (used && prior && bar.t !== prior.end) {
+        const missing = hasGap(dataset.instrument, prior.end, bar.t);
+        if (missing || dataset.instrument.brokerSource && bar.t > prior.end) {
+          const category = dataset.instrument.brokerSource ?
+            brokerGapCategory(dataset.instrument.brokerCalendar, prior.end, bar.t) : '';
+          let from = prior.end, to = bar.t;
+          if (!missing) {
+            from = brokerExecutionBar(dataset.instrument, frame, prior).end;
+            to = brokerExecutionBar(dataset.instrument, frame, bar).t;
+          }
+          write(missing ? 'gap' : 'closure', frame, null, { t: from, to, category,
+            status: missing ? 'missing_in_input' : 'scheduled',
+            reason: missing ? 'Intervallo in sessione privo di barre native; eventuali aggregati usati sono registrati separatamente' :
+              'Intervallo chiuso da calendario cTrader' });
+        }
       }
       if (used) prior = bar;
       write(used ? 'input' : 'exclusion', frame, bar, {
@@ -39,7 +52,8 @@ export function historyCsv(dataset, { start, end, frames }, reports = []) {
       });
     }
     if (!prior && !reports.some(report => report.timeframes?.[frame]?.aggregate > 0)) write('gap', frame, null, { t: start, to: end, status: 'missing_in_input', reason: 'Timeframe nativo assente' });
-    else if (prior && prior.end < end - GRACE && hasGap(dataset.instrument, prior.end, end - GRACE)) {
+    else if (prior && (dataset.instrument.brokerSource ? inspectBars(dataset.instrument, frame, [prior], end).stale :
+      prior.end < end - GRACE && hasGap(dataset.instrument, prior.end, end - GRACE))) {
       write('gap', frame, null, { t: prior.end, to: end, status: 'coverage_boundary', reason: 'Copertura finale da verificare' });
     }
   }

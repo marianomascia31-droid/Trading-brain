@@ -1,3 +1,4 @@
+import { brokerExecutionBar } from './broker/calendar.js';
 import { GRACE, MINUTE, hasGap, inspectBars, sameBar, seriesKey } from './market.js';
 import { baseline, strongest, WINDOW } from './strategy.js';
 import { fillEntry, protectiveExit } from './positions.js';
@@ -113,7 +114,8 @@ export function processBatch(state, {
     const check = onEntryCheck && bar.t === last.t && bar.end > entryAfter ? code => onEntryCheck(code, bar) : null;
     if (position?.frame === frame) {
       check?.('position');
-      if (position.status === 'pending' && Number.isFinite(position.setup?.expiresAt) && bar.t >= position.setup.expiresAt) {
+      const executionBar = brokerExecutionBar(instrument, frame, bar);
+      if (position.status === 'pending' && Number.isFinite(position.setup?.expiresAt) && executionBar.t >= position.setup.expiresAt) {
         position.status = 'cancelled';
         position.cancelReason = 'Segnale Momentum scaduto';
         onCancel?.(position, bar, observedAt);
@@ -121,9 +123,9 @@ export function processBatch(state, {
         delete state.positions[id];
         continue;
       }
-      if (position.status === 'pending' && bar.t >= position.signalAt + decisionDelay) {
-        fillEntry(position, bar);
-        if (position.status === 'open' && onFill?.(position, bar, observedAt) === false) {
+      if (position.status === 'pending' && executionBar.t >= position.signalAt + decisionDelay) {
+        fillEntry(position, executionBar);
+        if (position.status === 'open' && onFill?.(position, executionBar, observedAt) === false) {
           position.status = 'cancelled';
           position.cancelReason ??= 'Capitale o rischio disponibile insufficiente';
           position.entry = null;
@@ -135,12 +137,13 @@ export function processBatch(state, {
           continue;
         }
       }
-      if (position.status === 'open' && bar.t >= position.entry.at) {
-        const evaluateExit = () => protectiveExit(position, bar, scheduledExit?.(position, bar), decisionDelay);
+      if (position.status === 'open' && executionBar.t >= position.entry.at) {
+        const evaluateExit = () => protectiveExit(position, executionBar, scheduledExit?.(position, executionBar), decisionDelay);
         const exit = position.profit && manageProfit ?
-          manageProfit(position, bar, observedAt, { evaluateExit, decisionDelay, reliable: !blocked && !revisions }) : evaluateExit();
+          manageProfit(position, executionBar, observedAt, { evaluateExit, decisionDelay, reliable: !blocked && !revisions }) : evaluateExit();
         if (exit) {
-          closePosition(state, position, bar, observedAt, exit);
+          closePosition(state, position, bar, observedAt, exit.at == null && executionBar.end < bar.end ?
+            { ...exit, at: executionBar.end - 1 } : exit);
           onPositionClosed?.(position, bar, observedAt);
         } else if (position.risk) {
           updateRiskAtClose(position, bar, observedAt, timely ? contextForExit?.(position) : null,

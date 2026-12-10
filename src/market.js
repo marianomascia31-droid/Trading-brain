@@ -119,6 +119,8 @@ const CONFLICT = 'Candele duplicate in conflitto';
 
 export function sessionExclusionCategory(instrument, time, reason) {
   if (!Number.isFinite(time)) return '';
+  if (reason === 'Candela a cavallo di una chiusura cTrader') return 'sovrapposizione_sessione_ctrader';
+  if (reason === 'Candela fuori dal calendario cTrader') return 'fuori_calendario_ctrader';
   if (reason === OUTSIDE_SESSION) {
     if (tradingSession(instrument, time)) return 'orario_supportato_da_verificare';
     if (instrument.market !== 'metal') return 'fuori_calendario';

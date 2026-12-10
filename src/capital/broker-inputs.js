@@ -27,11 +27,11 @@ export function brokerParameters(spec, quote, fx, { now = Date.now(), historical
   const quoteFee = tariff?.type === 4 || tariff?.type === 'QUOTE_CCY_PER_LOT' ||
     quoteCurrency === 'USD' && (tariff?.type === 2 || tariff?.type === 'USD_PER_LOT');
   let commissionQuotePerLot = null;
-  if (quoteFee && quoteCurrency && Number.isSafeInteger(tariff.rawRate) && tariff.rawRate >= 0 &&
+  if (quoteFee && quoteCurrency && Number.isSafeInteger(tariff.rawRate) && tariff.rawRate > 0 &&
       (tariff.minRaw == null || tariff.minRaw === 0)) {
     commissionQuotePerLot = tariff.rawRate / 1e8;
     notes.push('Tariffa cTrader ' + commissionQuotePerLot + ' ' + quoteCurrency + ' per lotto, applicata per lato al cambio pertinente.');
-  } else missing.push('Commissione cTrader assente o non riproducibile con questo modello: indica una stima per lotto e lato.');
+  } else missing.push('Commissione cTrader assente, zero non verificato o tariffa non riproducibile: si usa la stima configurata per lotto e lato.');
   notes.push('Slippage e overnight sono ipotesi. La dimensione tick è desunta dalle cifre dello strumento.');
   return { values, notes, missing, commissionQuotePerLot };
 }

@@ -191,7 +191,7 @@ export function createSimulation(dataset, options) {
     for (const bar of bars) {
       if (lastTrigger && bar.t <= lastTrigger.t) continue;
       if (lastTrigger && hasGap(instrument, lastTrigger.end, bar.t)) {
-        if (visible) gaps++;
+        if (visible && bar.t > start && hasGap(instrument, Math.max(lastTrigger.end, start), bar.t)) gaps++;
         if (state.positions[instrument.id]) {
           gapLocked = true;
           firstFrozenGap ??= { from: lastTrigger.end, to: bar.t, detectedAt: at };
@@ -482,6 +482,9 @@ export function createSimulation(dataset, options) {
         compound: capital.compound, cashRisk: capital.cashRisk, fixedLots: capital.fixedLots,
         marginLimitPercent: capital.marginLimitPercent, conversion: dataset.executionRates, spreadSource: dataset.instrument.brokerSource ?
           'Ipotesi fissa salvo valori storici allegati; OHLC non equivale a bid/ask eseguibile' : undefined,
+        commissionSource: capital.brokers[instrument.id].commissionQuotePerLot != null ?
+          'Tariffa cTrader nella valuta quotata' : 'Ipotesi di simulazione in EUR per lotto e lato',
+        overnightSource: 'Ipotesi di simulazione in bps per notte',
         daily: capital.daily, broker: capital.brokers[instrument.id]
       } : { ...costs } } : {}),
       ...(options.labLabel ? { labLabel: options.labLabel } : {}),

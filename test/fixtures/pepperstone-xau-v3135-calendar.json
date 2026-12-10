@@ -1,0 +1,55 @@
+{
+  "zone": "America/New_York",
+  "schedule": [
+    {
+      "from": 64860,
+      "to": 147540
+    },
+    {
+      "from": 151260,
+      "to": 233940
+    },
+    {
+      "from": 237660,
+      "to": 320340
+    },
+    {
+      "from": 324060,
+      "to": 406740
+    },
+    {
+      "from": 410460,
+      "to": 492900
+    }
+  ],
+  "holidays": [
+    {
+      "day": 20811,
+      "zone": "Europe/Moscow",
+      "annual": false,
+      "from": 78300,
+      "to": 86399
+    },
+    {
+      "day": 20812,
+      "zone": "Europe/Moscow",
+      "annual": false,
+      "from": 0,
+      "to": 86400
+    },
+    {
+      "day": 20818,
+      "zone": "Europe/Moscow",
+      "annual": false,
+      "from": 82500,
+      "to": 86399
+    },
+    {
+      "day": 20819,
+      "zone": "Europe/Moscow",
+      "annual": false,
+      "from": 0,
+      "to": 86400
+    }
+  ]
+}

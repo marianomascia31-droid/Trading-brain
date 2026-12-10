@@ -739,7 +739,7 @@ export function createSimulationPanel(panel, { adapter, hasKey, openHistory, bro
       const profile = quickProfile({
         instrument: inputs.instrument.value, frame: inputs.frame.value, profile: inputs.profile.value,
         source: inputs.source.value, threshold: Number(inputs.threshold.value), fxMode: inputs.fxMode.value,
-        capital: capitalFields.read(inputs.instrument.value), accepted: labProfile.accepted
+        capital: capitalFields.read(inputs.instrument.value), costVersion: labProfile.costVersion, accepted: labProfile.accepted
       });
       if (storeProfile(profile)) status('Profilo dei test rapidi salvato.');
       $('sim-quick-consent').hidden = true;
