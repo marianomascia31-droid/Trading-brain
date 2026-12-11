@@ -194,8 +194,8 @@ test('gateway HTTP e WebSocket fixture: upgrade, BUY, SL/TP, parziale, chiusura 
   assert.doesNotMatch(JSON.stringify([...ctx.redis.values]),/trade-fixture|refresh-fixture|clientOrderId/);
 });
 
-test('conti live, OAuth con più conti o quote obsolete fermano le scritture',async t=>{
-  for (const flags of [{live:true},{broad:true},{stale:true}]) await t.test(JSON.stringify(flags),async child=>{
+test('il conto configurato live e le quote obsolete fermano le scritture',async t=>{
+  for (const flags of [{live:true},{stale:true}]) await t.test(JSON.stringify(flags),async child=>{
     const { request, grant, writes }=await fixture(child,flags);
     const callback=await grant('demo-authorize','trade-code');
     if(flags.stale) {
@@ -210,6 +210,26 @@ test('conti live, OAuth con più conti o quote obsolete fermano le scritture',as
   const [unverified] = demoAccounts({permissionScope:'SCOPE_TRADE',ctidTraderAccount:[
     {ctidTraderAccountId:71,brokerTitleShort:'Pepperstone'}]},new Set([71]),71);
   assert.equal(unverified.isLive,undefined);
+});
+
+test('un grant con conto demo e live espone e autentica esclusivamente il conto demo configurato',async t=>{
+  const ctx=await fixture(t,{broad:true});
+  assert.equal((await ctx.grant('demo-authorize','trade-code')).location,'/?broker=connected');
+  const {data:status}=await ctx.request('status');
+  assert.deepEqual(status.accounts.map(row=>row.id),[account]);
+  assert.equal(status.tradingAuthorized,true);
+  assert.equal((await ctx.request('demo-control')).data.mode,null);
+  assert.deepEqual([...new Set(ctx.tradingAccountAuths)],[account]);
+  assert.ok(ctx.addresses.every(url=>url===DEMO_ENDPOINT));
+  assert.equal(ctx.writes.length,0);
+});
+
+test('il protocollo rifiuta un comando per un conto estraneo prima di aprire il WebSocket',async()=>{
+  class UnexpectedSocket { constructor(){ assert.fail('WebSocket non previsto'); } }
+  const wire=demoProtocol({ WebSocket:UnexpectedSocket, executionAccount:account });
+  await assert.rejects(wire.ask('account',{ctidTraderAccountId:72}),{status:403});
+  await assert.rejects(wire.submitDemo('ProtoOANewOrderReq',{ctidTraderAccountId:72}),{status:403});
+  await assert.rejects(demoProtocol({ WebSocket:UnexpectedSocket }).submitDemo('ProtoOANewOrderReq',{ctidTraderAccountId:account}),{status:403});
 });
 
 test('OAuth trading: il flag demo omesso richiede la prova sul WebSocket demo prima di aggiornare il vault',async t=>{
@@ -237,7 +257,7 @@ test('OAuth identifica la condizione che ha rifiutato il grant senza esporre i d
     ['SCOPE_VIEW',[demo],'scope-view'],
     [undefined,[demo],'scope-missing-or-unknown'],
     ['SCOPE_TRADE',[],'account-list-empty'],
-    ['SCOPE_TRADE',[demo,{...demo,ctidTraderAccountId:72}],'account-list-outside-demo-pin'],
+    ['SCOPE_TRADE',[{...demo,ctidTraderAccountId:72}],'authorized-demo-account-missing'],
     ['SCOPE_TRADE',[{...demo,isLive:true}],'account-live'],
     ['SCOPE_TRADE',[{...demo,isLive:'false'}],'account-live-flag-invalid'],
     ['SCOPE_TRADE',[{...demo,brokerTitleShort:'Other'}],'broker-name-mismatch']

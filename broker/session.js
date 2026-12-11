@@ -35,9 +35,10 @@ export function demoAccounts(result, allowed, tradingAccount = null) {
     if (!trade) throw grantFailure(view ? 'scope-view' : 'scope-missing-or-unknown');
     const rows = result.ctidTraderAccount;
     if (!Array.isArray(rows) || !rows.length) throw grantFailure('account-list-empty');
-    if (rows.some(row => integer(row?.ctidTraderAccountId) !== tradingAccount)) throw grantFailure('account-list-outside-demo-pin');
-    if (rows.length !== 1) throw grantFailure('account-list-duplicate');
-    const [row] = rows;
+    const matches = rows.filter(row => integer(row?.ctidTraderAccountId) === tradingAccount);
+    if (!matches.length) throw grantFailure('authorized-demo-account-missing');
+    if (matches.length !== 1) throw grantFailure('account-list-duplicate');
+    const [row] = matches;
     if (!allowed.has(tradingAccount)) throw grantFailure('account-outside-allowlist');
     if (row.isLive === true) throw grantFailure('account-live');
     if (Object.hasOwn(row, 'isLive') && row.isLive !== false) throw grantFailure('account-live-flag-invalid');
@@ -72,6 +73,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
   }
   let nextReconnect = 0, retry = 0, lastAccountRequest = null, accountJob, selecting = false;
   const wire = protocol({
+    executionAccount: tradingAccount,
     onSpot(event) {
       if (!event || integer(event.ctidTraderAccountId) !== chosen) return;
       const name = Object.keys(mapped).find(key => integer(mapped[key].symbolId) === integer(event.symbolId));

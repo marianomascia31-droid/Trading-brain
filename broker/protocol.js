@@ -25,7 +25,7 @@ function limiter(limit) {
   };
 }
 
-export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbolChanged, onTokenInvalidated, onDisconnect } = {}) {
+export function demoProtocol({ WebSocket = globalThis.WebSocket, executionAccount = null, onSpot, onSymbolChanged, onTokenInvalidated, onDisconnect } = {}) {
   let socket, opening, heartbeat, nextHistory = 0, cooldown = 0, waitingHistory = 0, waitingOther = 0;
   const pending = new Map(), rate = limiter(20);
   let historicalSent = [];
@@ -108,6 +108,11 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
     return turn;
   }
   async function request(operation, payload, trade, guard) {
+    if ((trade && !Number.isSafeInteger(executionAccount)) ||
+        (executionAccount !== null && (trade || Object.hasOwn(payload ?? {}, 'ctidTraderAccountId')) &&
+          payload?.ctidTraderAccountId !== executionAccount)) {
+      throw Object.assign(new Error('Conto estraneo al trasporto Pepperstone demo'), { status: 403 });
+    }
     const definition = trade ? Object.hasOwn(TRADE_REQUESTS, operation) && [TRADE_REQUESTS[operation],2126] :
       Object.hasOwn(REQUESTS, operation) && REQUESTS[operation];
     if (!definition) throw new Error('Messaggio Open API non consentito');
