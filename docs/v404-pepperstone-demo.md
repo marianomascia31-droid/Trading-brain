@@ -38,3 +38,11 @@ Render Free può sospendere il gateway e Android può sospendere la WebView. Le 
 ## Evidenze e limiti
 
 I test HTTP usano il vero gateway contro un WebSocket e un Upstash di prova. Coprono OAuth, rifiuto di conto live o grant esteso, prezzi obsoleti, consenso, BUY, SELL, protezioni, parziale, chiusura, kill switch, caduta della connessione e riconciliazione senza reinvio. Le pretese di esecuzione si riferiscono al protocollo di prova. La disponibilità dei campi, l’accettazione dell’ordine e il saldo del conto Pepperstone richiedono il collaudo effettivo autorizzato. La consegna della notifica sul telefono resta da verificare fisicamente.
+
+### Verifiche di regressione del candidato
+
+- Suite Node 22 con i 313 test precedenti e 7 prove aggiuntive, compresi i sottocasi di integrazione.
+- Chromium a 320, 360, 375, 390, 412, 430 e 480 px, più il layout orizzontale a 844×390 e testo al 135%. Verificati avvio e arresto in Solo segnali, schermata di consenso automatico e annullamento della conferma.
+- Migrazione PWA 4.0.3 → 4.0.4 nello stesso profilo Chromium. Conservati fonte, conto di prova, posizione paper, impostazioni, storico e cache M5/H4.
+- Le 24 configurazioni confrontate sull’archivio OHLC Pepperstone hanno mantenuto lo stesso hash dei risultati quantitativi delle versioni precedenti. Questo verifica la regressione delle strategie esistenti, mentre il trasporto ordini è stato provato separatamente con un gateway e un WebSocket di prova.
+- APK compilato e verificato con lo stesso certificato della 4.0.3. Per il collaudo fisico usa **Aggiorna** sul dispositivo con la versione precedente installata.

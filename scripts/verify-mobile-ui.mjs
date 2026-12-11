@@ -12,7 +12,7 @@ const terminalOnly = process.env.TERMINAL_ONLY === '1';
 const realNow = Date.now.bind(Date);
 let testOffset = 0, terminalBid = 2300.5;
 if (terminalOnly) Date.now = () => realNow() + testOffset;
-const output = fileURLToPath(new URL('../artifacts/android-ui-403/', import.meta.url));
+const output = fileURLToPath(new URL('../artifacts/android-ui-404/', import.meta.url));
 await mkdir(output, { recursive: true });
 const port = Number(process.env.TB_TEST_PORT ?? 28772);
 const origin = 'http://127.0.0.1:' + port;
@@ -159,6 +159,19 @@ try {
   await evaluate("document.getElementById('broker-source').value='ctrader';document.getElementById('broker-source').dispatchEvent(new Event('change'))");
   await until("document.getElementById('app-connection').textContent.includes('cTrader')");
 
+  if (!terminalOnly && !process.env.PRESETS_ONLY) {
+    await walk('home');
+    await until("document.getElementById('demo-facts').textContent.includes('Equity')");
+    await evaluate("document.getElementById('demo-start').click()");
+    await until("document.getElementById('demo-assistant').textContent.includes('solo segnali')");
+    await evaluate("document.getElementById('demo-stop').click()");
+    await until("document.getElementById('demo-assistant').textContent.includes('fermo')");
+    await evaluate("document.getElementById('demo-mode').value='automatic';document.getElementById('demo-start').click()");
+    assert.ok(await evaluate("document.getElementById('demo-confirm').open"));
+    await evaluate("window.tradingBrainBack();document.getElementById('demo-mode').value='signals'");
+    assert.ok(await evaluate("!document.getElementById('demo-confirm').open"));
+    await screenshot('pepperstone-dashboard-390');
+  }
   if (terminalOnly) {
     await evaluate(`(async () => {
       const { createBrowserPlatform } = await import('./src/platform.js');

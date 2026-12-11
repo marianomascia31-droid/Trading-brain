@@ -220,3 +220,13 @@ test('risposta persa dopo il SELL: journal ambiguo, nessun reinvio, riconciliazi
   assert.equal(writes.length,1);
   assert.equal(writes[0].payload.tradeSide,'SELL');
 });
+
+test('il trasporto resta spento per impostazione predefinita e richiede il conto nella allowlist',()=>{
+  const flags={CTRADER_APP_ORIGIN:origin,CTRADER_DEMO_ACCOUNTS:'71',
+    CTRADER_CLIENT_ID:'test-client',CTRADER_CLIENT_SECRET:'fixture-secret',
+    CTRADER_VAULT_URL:'https://fixture.upstash.io',CTRADER_VAULT_TOKEN:'fixture-token',CTRADER_VAULT_KEY:'x'.repeat(32)};
+  assert.equal(readSettings(flags).executionEnabled,false);
+  assert.throws(()=>readSettings({...flags,CTRADER_EXECUTION_ENABLED:'true',CTRADER_EXECUTION_ACCOUNT:'72'}),/allowlist/);
+  assert.throws(()=>readSettings({...flags,CTRADER_EXECUTION_ENABLED:'true',CTRADER_EXECUTION_ACCOUNT:'71',
+    CTRADER_APP_ORIGIN:'http://localhost:3000'}),/HTTPS/);
+});

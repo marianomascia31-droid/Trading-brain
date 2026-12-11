@@ -76,6 +76,11 @@ export function createSessionVault({ url, token, key, namespace }, fetcher = glo
   }
   return {
     executionAccount,
+    async readExecutionAccount(account) {
+      if (!Number.isSafeInteger(account) || account <= 0) throw unavailable();
+      const id='execution:' + account;
+      return open(id,await send(['GET',storageKey(id)])) ?? {orders:{},arm:null};
+    },
     executionFence: account => send(['GET', storageKey('execution:' + account) + ':stop']),
     async stopExecution(account) {
       if (await send(['SET', storageKey('execution:' + account) + ':stop', newSessionId(), 'EX', SESSION_SECONDS]) !== 'OK') throw unavailable();
