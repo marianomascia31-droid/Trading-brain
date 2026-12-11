@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collaudo Pepperstone Demo</title>
+<main>
+  <h1>Collaudo Pepperstone Demo</h1>
+  <p>Prepara un ordine al volume minimo e legge quotazioni, margine e costi dal broker. Da questa pagina non parte alcun ordine.</p>
+  <p>Apri il collaudo nello stesso browser in cui hai autorizzato Pepperstone Demo. <a href="/">Apri Trading Brain</a>.</p>
+  <form>
+    <label>Strumento <select name="symbol" required></select></label>
+    <label>Direzione <select name="side" required><option value="">Seleziona</option><option>BUY</option><option>SELL</option></select></label>
+    <button disabled>Prepara preventivo in modalità manuale</button>
+  </form>
+  <pre role="status">Verifica della sessione…</pre>
+</main>
+<script type="module" src="/src/broker/demo-collaudo.js"></script>
+</html>

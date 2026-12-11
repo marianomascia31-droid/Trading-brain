@@ -1,6 +1,7 @@
 import { demoOpenApiRequest, conservativeDemoLimits } from './demo-oms.js';
 import { integer, money } from './model.js';
 import { brokerWindows } from '../src/broker/calendar.js';
+import { randomUUID } from 'node:crypto';
 
 const positive = value => Number.isFinite(value) && value > 0;
 const required = (condition, field) => {
@@ -173,7 +174,8 @@ export function createDemoTransport(demo, journal, { clock = Date.now, ensureArm
       const budget=Math.min(conservativeDemoLimits.riskPerTrade,
         conservativeDemoLimits.aggregateRisk-aggregate,conservativeDemoLimits.correlatedRisk-aggregate,
         equity*Math.min(command.riskPercent,conservativeDemoLimits.riskPercent)/100);
-      let low=-1,high=Math.floor((spec.maxVolume-spec.minVolume)/spec.stepVolume)+1;
+      let low=-1,high=command.purpose==='collaudo-demo' ? 1 :
+        Math.floor((spec.maxVolume-spec.minVolume)/spec.stepVolume)+1;
       while(high-low>1) {
         const middle=Math.floor((low+high)/2);
         const volume=spec.minVolume+middle*spec.stepVolume;
@@ -230,6 +232,17 @@ export function createDemoTransport(demo, journal, { clock = Date.now, ensureArm
       verifiedState:true, brokerExecution:Boolean(related && positive(integer(event.deal?.filledVolume))),filledVolume:related?integer(event.deal?.filledVolume):null };
   }
   return { prepare, lookup,
+    collaudoIntent(account,key,side) {
+      required(['BUY','SELL'].includes(side),'Direzione del collaudo assente');
+      const at=clock();
+      const {spec,quote,reference}=symbol(demo.executionMarket(account.id),key,side,at);
+      const tick=spec.tickSize, direction=sign(side);
+      const distance=spec.minStopDistance+(quote.ask-quote.bid)+5*tick;
+      const stop=round(reference-direction*distance,tick,side==='SELL');
+      const target=round(reference+direction*Math.max(spec.minTargetDistance+5*tick,Math.abs(reference-stop)+tick),tick,side==='BUY');
+      return { id:'collaudo-'+randomUUID(),action:'open',mode:'manual',symbol:key,side,
+        riskPercent:conservativeDemoLimits.riskPercent,issuedAt:at,expiresAt:at+60000,reference,stop,target };
+    },
     manifest(command,snapshot) {
       return { command,request:demoOpenApiRequest(command,snapshot),
         previousVolume:snapshot.positions.find(row=>row.id===command.positionId)?.volume ?? null };

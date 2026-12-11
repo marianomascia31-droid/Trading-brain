@@ -19,6 +19,10 @@ export function demoAuthorization(callback,urlState) {
 function commandFrom(intent,account, serverSizing) {
   if(!intent||!keyPattern.test(intent.id)||!operations.has(intent.action))throw Error('Operazione demo non valida');
   const {id,action,positionId,orderId,side,symbol,volume,stop,target,issuedAt,expiresAt,riskPercent,reference,mode}=intent;
+  const collaudo = serverSizing && id.startsWith('collaudo-');
+  if (collaudo && (action !== 'open' || mode !== 'manual' || intent.confirmCollaudo !== true)) {
+    throw Error('Collaudo demo riservato alla conferma manuale esplicita');
+  }
   if(action==='open'&&(!['BUY','SELL'].includes(side)||!positive(stop)||!positive(target)||(!serverSizing&&!positive(volume))))throw Error('Ingresso demo senza protezioni');
   if(['amend','partial-close','close'].includes(action)&&!Number.isSafeInteger(positionId))throw Error('Posizione demo non valida');
   if(action==='cancel'&&!Number.isSafeInteger(orderId))throw Error('Ordine demo non valido');
@@ -29,6 +33,7 @@ function commandFrom(intent,account, serverSizing) {
       expiresAt-issuedAt > 300000 || !positive(riskPercent) || riskPercent > conservativeDemoLimits.riskPercent ||
       !positive(reference) || !['manual','automatic'].includes(mode))) throw Error('Rischio o validità del segnale demo non validi');
   return {id,action,account:account.id,positionId,orderId,side,symbol,volume:serverSizing && action==='open'?undefined:volume,stop,target,
+    ...(collaudo ? { purpose:'collaudo-demo' } : {}),
     ...(serverSizing && action==='open' ? {issuedAt,expiresAt,riskPercent,reference,mode} : mode==='automatic' ? {mode} : {})};
 }
 const onGrid=(volume, minimum, step)=>positive(step)&&volume>=minimum&&Math.abs((volume-minimum)/step-Math.round((volume-minimum)/step))<1e-7;
@@ -100,6 +105,17 @@ export function createDemoOms({journal,transport,verifiedAccount,enabled=false,c
     return value;
   }
   return {
+    async previewCollaudo(intent) {
+      const session=await account();
+      const command=commandFrom({...intent,confirmCollaudo:true},session,true);
+      if (command.purpose!=='collaudo-demo') throw Error('Identificativo di collaudo non valido');
+      if (await journal.halted(session.id) || await journal.unresolved(session.id)) throw Error('Ingressi demo sospesi o da riconciliare');
+      const ready=await transport.prepare(session,command);
+      preflight(ready.command,session,ready.snapshot,limits,clock());
+      const { volume,stop,target }=ready.command;
+      return {id:command.id,purpose:command.purpose,symbol:command.symbol,side:command.side,reference:command.reference,
+        stop,target,volumeUnits:volume/100,...ready.snapshot.orderRisk[command.id],expiresAt:command.expiresAt};
+    },
     async execute(intent) {
       const session=await account(), id=session.id, command=commandFrom(intent,session,Boolean(transport.prepare)), digest=fingerprint(command);
       return journal.exclusive(id,async()=>{
@@ -167,6 +183,7 @@ export function demoOpenApiRequest(command,snapshot) {
     throw Error('Specifica ordine, slippage o protezioni demo non confermati');
   }
   return {message:'ProtoOANewOrderReq',payload:{...account,symbolId:spec.symbolId,orderType:'MARKET_RANGE',
-    tradeSide:command.side,volume:command.volume,timeInForce:'IMMEDIATE_OR_CANCEL',clientOrderId:fingerprint(command).slice(0,50),baseSlippagePrice:base,
+    tradeSide:command.side,volume:command.volume,timeInForce:'IMMEDIATE_OR_CANCEL',clientOrderId:
+      command.purpose==='collaudo-demo'?'collaudo-'+fingerprint(command).slice(0,40):fingerprint(command).slice(0,50),baseSlippagePrice:base,
     slippageInPoints:spec.slippageInPoints,relativeStopLoss,relativeTakeProfit}};
 }

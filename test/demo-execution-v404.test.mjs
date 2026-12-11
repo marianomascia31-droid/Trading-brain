@@ -224,6 +224,29 @@ test('un grant con conto demo e live espone e autentica esclusivamente il conto 
   assert.equal(ctx.writes.length,0);
 });
 
+test('collaudo demo riservato al volume minimo, senza invii durante il preventivo',async t=>{
+  const {request,grant,writes}=await fixture(t);
+  await grant('demo-authorize','trade-code');
+  assert.equal((await request('portfolio?account='+account)).status,200);
+  assert.equal((await request('demo-collaudo-preview',{symbol:'XAU/USD',side:'BUY'})).status,409);
+  await request('demo-arm',{mode:'manual',confirm:true});
+  const plan=await request('demo-collaudo-preview',{symbol:'XAU/USD',side:'BUY'});
+  assert.equal(plan.status,200,JSON.stringify(plan.data));
+  assert.equal(plan.data.volumeUnits,1);
+  assert.equal(plan.data.purpose,'collaudo-demo');
+  assert.ok(plan.data.stop<plan.data.reference && plan.data.target>plan.data.reference);
+  assert.equal((await request('demo-order',{id:plan.data.id})).status,409);
+  assert.equal(writes.length,0);
+  const fill=await request('demo-order',{id:plan.data.id,confirmCollaudo:true,volume:10000});
+  assert.equal(fill.data.status,'accepted');
+  assert.equal(fill.data.purpose,'collaudo-demo');
+  assert.equal(writes[0].payload.volume,100);
+  assert.match(writes[0].payload.clientOrderId,/^collaudo-/);
+  const closed=await request('demo-order',{id:'close-collaudo-fixture',action:'close',positionId:fill.data.positionId});
+  assert.equal(closed.data.status,'accepted');
+  assert.equal((await request('portfolio?account='+account)).data.positions.length,0);
+});
+
 test('il protocollo rifiuta un comando per un conto estraneo prima di aprire il WebSocket',async()=>{
   class UnexpectedSocket { constructor(){ assert.fail('WebSocket non previsto'); } }
   const wire=demoProtocol({ WebSocket:UnexpectedSocket, executionAccount:account });

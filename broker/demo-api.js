@@ -20,7 +20,7 @@ async function body(req) {
 const publicRecord = (id,item) => ({
   id,status:item.status,action:item.command?.action,sentAt:item.sentAt,brokerId:item.brokerId,positionId:item.positionId,
   filledVolume:item.filledVolume,volume:item.command?.volume,stop:item.stop,target:item.target,
-  entry:item.entry,openedAt:item.openedAt,brokerExecution:item.brokerExecution
+  entry:item.entry,openedAt:item.openedAt,brokerExecution:item.brokerExecution,purpose:item.command?.purpose
 });
 export async function executionAction({ action, req, res, json, session, vault, settings, clock=Date.now }) {
   const account=settings.executionAccount;
@@ -60,10 +60,29 @@ export async function executionAction({ action, req, res, json, session, vault, 
       if(!(await armed(record))) refuse('Avvio demo scaduto o interrotto');
     }});
     const oms=createDemoOms({ journal,transport,verifiedAccount:()=>identity,enabled:true,clock });
+    if(action==='demo-collaudo-preview' && req.method==='POST'){
+      const arm=await armed(record);
+      if(arm?.mode!=='manual') refuse('Avvia Demo con conferma per preparare il collaudo');
+      const intent=transport.collaudoIntent(identity,input.symbol,input.side);
+      const preview=await oms.previewCollaudo(intent);
+      record.collaudo={session:session.id,armUntil:arm.until,intent};
+      await save();
+      return json(res,200,preview);
+    }
     if(action==='demo-order' && req.method==='POST'){
-      if ((input.action==='open' || input.mode==='automatic') && (await armed(record))?.mode!==input.mode) refuse('Avvia la modalità demo corrispondente prima di inviare');
       if(typeof input.id!=='string') refuse('Identificativo comando obbligatorio',400);
-      const item=await oms.execute(input);
+      const arm=await armed(record);
+      let intent=input;
+      if(input.id.startsWith('collaudo-')){
+        const plan=record.collaudo;
+        if(input.confirmCollaudo!==true || !plan || plan.session!==session.id || plan.intent.id!==input.id ||
+            plan.armUntil!==arm?.until || (!record.orders[input.id] && plan.intent.expiresAt<=clock())){
+          refuse('Serve la conferma esplicita di un collaudo ancora valido');
+        }
+        intent={...plan.intent,confirmCollaudo:true};
+      }
+      if ((intent.action==='open' || intent.mode==='automatic') && arm?.mode!==intent.mode) refuse('Avvia la modalità demo corrispondente prima di inviare');
+      const item=await oms.execute(intent);
       return json(res,item.status==='unconfirmed' ? 202 : 200,publicRecord(input.id,item));
     }
     if(action==='demo-reconcile' && req.method==='POST'){

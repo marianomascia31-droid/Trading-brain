@@ -170,6 +170,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     catch { json(res, 400, { error: 'Richiesta non valida' }); return; }
     if (url.origin !== requestOrigin) { json(res, 400, { error: 'Richiesta non valida' }); return; }
     let phase = 'gateway';
+    let feedOperation;
     try {
       if (url.pathname === '/healthz' && ['GET', 'HEAD'].includes(req.method)) {
         json(res, 200, { ok: true }, { 'Cache-Control': 'no-store' });
@@ -181,6 +182,13 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       }
       if (url.pathname === '/api/intelligence/macro' && req.method === 'GET') {
         json(res, 200, await readMacro(), { 'Cache-Control': 'no-store' });
+        return;
+      }
+      if (url.pathname === '/demo-collaudo' && req.method === 'GET') {
+        const page = await readFile(new URL('./collaudo.html',import.meta.url));
+        res.writeHead(200,{ 'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
+          'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'" });
+        res.end(page);
         return;
       }
       if (!url.pathname.startsWith(PREFIX)) {
@@ -317,7 +325,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       authenticated.expires = Date.now() + THIRTY_MINUTES;
       const demo = authenticated.demo;
-      if (['demo-control','demo-arm','demo-stop','demo-order','demo-reconcile'].includes(action)) {
+      if (['demo-control','demo-arm','demo-stop','demo-order','demo-reconcile','demo-collaudo-preview'].includes(action)) {
         try { await executionAction({action,req,res,json,session:authenticated,vault,settings}); }
         catch (failure) {
           const status=[400,401,403,404,409,422,429,503,504].includes(failure.status)?failure.status:409;
@@ -362,11 +370,18 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
             !(before > 0 && before <= now + 2000) || (from !== undefined && !(from >= 0 && from < before))) {
           json(res, 400, { error: 'Parametri storici demo non validi' }); return;
         }
-        json(res, 200, action === 'bars' ? await demo.history(symbol, frame, before, from, limit, account) :
-          await demo.conversionHistory(currency, before, from, limit, account));
+        feedOperation = action === 'bars' ? { operation:action, frame } : { operation:action };
+        const history = action === 'bars' ? await demo.history(symbol, frame, before, from, limit, account) :
+          await demo.conversionHistory(currency, before, from, limit, account);
+        if (action === 'bars' && frame === 'M5' && limit <= 300) {
+          diagnostic({ phase:'data', ...feedOperation, outcome:'success',
+            count:history.bars.length, lastBarAt:history.bars.at(-1)?.t });
+        }
+        json(res, 200, history);
       } else if (action === 'portfolio' && req.method === 'GET') {
         const account = integer(url.searchParams.get('account'));
         if (!(account > 0)) { json(res, 400, { error: 'Conto demo non valido' }); return; }
+        feedOperation = { operation:'portfolio' };
         json(res, 200, await demo.portfolio(account));
       } else if (action === 'spec' && req.method === 'GET' && Object.hasOwn(SYMBOLS, url.searchParams.get('symbol'))) {
         json(res, 200, await demo.specification(url.searchParams.get('symbol')));
@@ -397,7 +412,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       const providerCode = code === 'BROKER_UPSTREAM_REJECTED' ? failure.providerCode : undefined;
       const upstreamPhase = ['websocket', 'authorization', 'metadata', 'oauth'].includes(failure.phase) ? failure.phase : phase;
       const failurePhase = code === 'BROKER_STORE' ? 'vault' : code === 'BROKER_OAUTH' ? 'oauth' : upstreamPhase;
-      if (status >= 500) diagnostic({ phase: failurePhase, outcome: 'failure', status, code });
+      if (status >= 500) diagnostic({ phase: failurePhase, ...feedOperation, outcome: 'failure', status, code, providerCode });
       json(res, status, { code, error, ...([503, 504].includes(status) ? { phase: failurePhase } : {}), ...(providerCode ? { providerCode } : {}) },
         status === 429 ? { 'Retry-After': String(backoff) } : {});
     }

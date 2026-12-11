@@ -372,7 +372,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         const [pnl, history] = await Promise.all([optional('pnl'), optional('deals', {
           fromTimestamp: Math.max(0, at - 7 * 24 * 60 * minute), toTimestamp: at, maxRows: 100
         })]);
-        if (tradingAccount === account && history?.deal?.some(row => row.closePositionDetail && Number(row.executionTimestamp) >= at-120000)) {
+        if (tradingAccount === requestedAccount && history?.deal?.some(row => row.closePositionDetail && Number(row.executionTimestamp) >= at-120000)) {
           const orderHistory=await optional('orders',{fromTimestamp:Math.max(0,at-86400000),toTimestamp:at});
           if(orderHistory) history.closeOrders=orderHistory.order;
         }
