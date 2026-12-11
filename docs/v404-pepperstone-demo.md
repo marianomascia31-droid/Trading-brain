@@ -29,6 +29,10 @@ La build candidata è predisposta per il gateway esistente. Comandi, piano, URL 
 
 Usa **Ferma** e controlla posizioni e ordini direttamente in cTrader. In Render imposta `CTRADER_EXECUTION_ENABLED=false` per disabilitare il trasporto senza cambiare segreti, callback o vault. Per ripristinare il codice precedente, ridistribuisci il commit annotato. Se il token è già stato aggiornato a `SCOPE_TRADE`, la versione precedente in sola lettura richiede la riconnessione OAuth con scope account. Un rollback applicativo non liquida né annulla automaticamente ordini broker.
 
+### Collaudo indipendente dalle strategie
+
+La pagina `/demo-collaudo` legge il conto demo autorizzato nel browser corrente. Richiede il consenso manuale e prepara un preventivo del volume minimo con quotazioni, budget, margine e protezioni. Il preventivo scade dopo un minuto. La preparazione non contatta il canale ordini e non crea una posizione. L’eventuale invio richiede un’autorizzazione separata e il comando del preventivo esatto, con una nuova validazione in tempo reale. L’identificativo `collaudo-` distingue la prova nel registro del gateway e nel riferimento del broker. Dopo l’apertura confrontare ID posizione, volume, SL e TP in cTrader. Dopo la chiusura confrontare prezzi, P&L lordo, swap, commissioni di apertura e chiusura ed eventuale costo di conversione nello storico Pepperstone, usando lo stesso ID posizione.
+
 ## Notifiche Android
 
 Il test usa un canale dedicato ad alta importanza e il bridge restituisce il risultato di consegna. Dalla schermata Notifiche puoi aprire direttamente la pagina delle autorizzazioni Android. Audio, banner e visualizzazione dipendono anche dalle impostazioni di sistema e da Non disturbare. Gli avvisi broker usano esecuzioni riconciliate. Stop e target vengono distinti quando il broker restituisce un ordine di chiusura attribuibile con certezza a uno dei due livelli, altrimenti viene indicata una chiusura broker generica.

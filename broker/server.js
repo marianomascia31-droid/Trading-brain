@@ -184,9 +184,10 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         json(res, 200, await readMacro(), { 'Cache-Control': 'no-store' });
         return;
       }
-      if (url.pathname === '/demo-collaudo' && req.method === 'GET') {
-        const page = await readFile(new URL('./collaudo.html',import.meta.url));
-        res.writeHead(200,{ 'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
+      if (['/demo-collaudo','/demo-collaudo.js'].includes(url.pathname) && req.method === 'GET') {
+        const script = url.pathname.endsWith('.js');
+        const page = await readFile(new URL(script ? './collaudo.js' : './collaudo.html',import.meta.url));
+        res.writeHead(200,{ 'Content-Type':script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8','Cache-Control':'no-store',
           'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'" });
         res.end(page);
         return;
