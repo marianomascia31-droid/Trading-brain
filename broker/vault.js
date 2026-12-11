@@ -51,7 +51,35 @@ export function createSessionVault({ url, token, key, namespace }, fetcher = glo
     } catch { /* Do not expose credentials, command text or upstream errors. */ }
     throw unavailable();
   }
+  async function executionAccount(account, action) {
+    if (!Number.isSafeInteger(account) || account <= 0) throw unavailable();
+    const id = 'execution:' + account;
+    const recordKey = storageKey(id), lockKey = recordKey + ':lock', lock = newSessionId();
+    if (await send(['SET', lockKey, lock, 'NX', 'PX', 90000]) !== 'OK') throw unavailable();
+    try {
+      let before = await send(['GET', recordKey]);
+      const record = open(id, before) ?? { orders: {}, arm: null };
+      const assertLease = async () => {
+        if (!(await send(['EVAL', "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PTTL', KEYS[1]) end return 0", 1,
+          lockKey, lock]) >= 20000)) throw unavailable();
+      };
+      const save = async () => {
+        const after = seal(id, record);
+        const command = ['EVAL', commit.replace("redis.call('GET', KEYS[1]) ~= ARGV[2]",
+          "(redis.call('GET', KEYS[1]) or '') ~= ARGV[2]"), 2, recordKey, lockKey, lock, before ?? '', after, SESSION_SECONDS];
+        try { if (await send(command) === 1) { before = after; return; } } catch {}
+        if (await send(['GET', recordKey]) !== after) throw unavailable();
+        before = after;
+      };
+      return await action(record, save, assertLease);
+    } finally { await send(['EVAL', release, 1, lockKey, lock]).catch(() => {}); }
+  }
   return {
+    executionAccount,
+    executionFence: account => send(['GET', storageKey('execution:' + account) + ':stop']),
+    async stopExecution(account) {
+      if (await send(['SET', storageKey('execution:' + account) + ':stop', newSessionId(), 'EX', SESSION_SECONDS]) !== 'OK') throw unavailable();
+    },
     browserCookie(id) { return id + '.' + signature(id); },
     browserId(cookie) {
       const [id, mac, extra] = String(cookie ?? '').split('.');

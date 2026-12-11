@@ -3,6 +3,7 @@ export const paperHalted=root=>root.executionControl?.halted===true;
 export function updateExecution(root,{mode,halted},at) {
   if(!['signals','paper'].includes(mode)||typeof halted!=='boolean'||!Number.isFinite(at))throw RangeError('Controllo esecuzione non valido');
   root.executionControl={mode,halted,at};
+  if(mode==='paper' && root.demoAssistant)root.demoAssistant=null;
 }
 export function paperEmergency(root,action,at) {
   if(!Number.isFinite(at)||!['stop','cancel','close'].includes(action))throw RangeError('Azione di emergenza non valida');

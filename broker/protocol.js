@@ -4,8 +4,12 @@ export const DEMO_ENDPOINT = 'wss://demo.ctraderapi.com:5036';
 export const REQUESTS = Object.freeze({
   application: [2100, 2101], account: [2102, 2103], assets: [2112, 2113], symbols: [2114, 2115],
   symbol: [2116, 2117], trader: [2121, 2122], reconcile: [2124, 2125], deals: [2133, 2134], spots: [2127, 2128], bars: [2137, 2138],
-  margin: [2139, 2140], accounts: [2149, 2150], leverage: [2177, 2178], pnl: [2187, 2188]
+  margin: [2139, 2140], accounts: [2149, 2150], orders: [2175,2176], leverage: [2177, 2178], pnl: [2187, 2188]
 });
+const TRADE_REQUESTS = Object.freeze({ ProtoOANewOrderReq: 2106, ProtoOACancelOrderReq: 2108,
+  ProtoOAAmendPositionSLTPReq: 2110, ProtoOAClosePositionReq: 2111 });
+const TERMINAL_EVENTS = new Set([3,4,5,6,7,8,'ORDER_FILLED','ORDER_REPLACED','ORDER_CANCELLED',
+  'ORDER_EXPIRED','ORDER_REJECTED','ORDER_CANCEL_REJECTED']);
 export const PERIODS = Object.freeze({ M1: 1, M5: 5, M15: 7, H1: 9, H4: 10, D1: 12 });
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 function limiter(limit) {
@@ -64,6 +68,16 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
         if ([2164, 2148, 2147].includes(message.payloadType)) { current.close(); return; }
         const job = pending.get(message.clientMsgId);
         if (!job) return;
+        if (job.trade) {
+          if (String(message.payload?.ctidTraderAccountId) !== String(job.account)) return;
+          if (message.payloadType === 2126 && !TERMINAL_EVENTS.has(message.payload?.executionType)) return;
+          if (message.payloadType === 2132) {
+            pending.delete(message.clientMsgId);
+            clearTimeout(job.timer);
+            job.resolve({ rejected:true });
+            return;
+          }
+        }
         pending.delete(message.clientMsgId);
         clearTimeout(job.timer);
         if (message.payloadType === job.expected) job.resolve(message.payload ?? {});
@@ -93,8 +107,9 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
     historyQueue = turn.catch(() => {});
     return turn;
   }
-  async function ask(operation, payload) {
-    const definition = Object.hasOwn(REQUESTS, operation) && REQUESTS[operation];
+  async function request(operation, payload, trade, guard) {
+    const definition = trade ? Object.hasOwn(TRADE_REQUESTS, operation) && [TRADE_REQUESTS[operation],2126] :
+      Object.hasOwn(REQUESTS, operation) && REQUESTS[operation];
     if (!definition) throw new Error('Messaggio Open API non consentito');
     await connect();
     const current = socket;
@@ -109,6 +124,10 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
       await rate();
       if (cooldown > Date.now()) throw Object.assign(new Error('Open API demo in pausa'), { status: 429, retryAt: cooldown });
       if (current !== socket || socket?.readyState !== 1) throw new Error('Connessione demo interrotta');
+      if (trade) {
+        await guard();
+        if (current !== socket || socket?.readyState !== 1) throw new Error('Connessione demo interrotta');
+      }
       const [payloadType, expected] = definition;
       const clientMsgId = randomUUID();
       return await new Promise((resolve, reject) => {
@@ -116,7 +135,7 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
           pending.delete(clientMsgId);
           reject(Object.assign(new Error('Timeout risposta demo'), { status: 504, code: 'BROKER_TIMEOUT' }));
         }, 12_000);
-        pending.set(clientMsgId, { resolve, reject, expected, timer });
+        pending.set(clientMsgId, { resolve, reject, expected, timer, trade, account:payload.ctidTraderAccountId });
         try {
           current.send(JSON.stringify({ payloadType, clientMsgId, payload }));
           if (history) historicalSent = [...recentHistory(Date.now()), Date.now()];
@@ -129,7 +148,8 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, onSpot, onSymbo
       });
     } finally { if (history) waitingHistory--; else waitingOther--; }
   }
-  return { connect, ask, historyBudget() {
+  return { connect, ask: (operation,payload) => request(operation,payload,false),
+    submitDemo: (operation,payload,guard) => request(operation,payload,true,guard), historyBudget() {
     return { usedMinute: recentHistory(Date.now()).length, spacingMs: historySpacingMs,
       pending: waitingHistory, retryAt: cooldown || null };
   }, close() {

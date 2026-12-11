@@ -7,7 +7,8 @@ import { exchangeToken, createDemoSession } from './session.js';
 import { integer, SYMBOLS } from './model.js';
 import { PERIODS } from './protocol.js';
 import { macroFeed } from './macro.js';
-import { demoAvailability } from './demo-oms.js';
+import { executionAction } from './demo-api.js';
+import { demoAuthorization, demoAvailability } from './demo-oms.js';
 import { createSessionVault, reauthorization, SESSION_SECONDS } from './vault.js';
 
 const PREFIX = '/api/broker/';
@@ -61,8 +62,14 @@ export function readSettings(env = process.env) {
     const namespace = createHash('sha256').update(origin.origin + '|' + env.CTRADER_CLIENT_ID).digest('hex').slice(0, 32);
     persistence = { url: endpoint.origin, token, key, namespace };
   }
+  const executionFlag = env.CTRADER_EXECUTION_ENABLED?.trim() ?? 'false';
+  const executionAccount = integer(env.CTRADER_EXECUTION_ACCOUNT?.trim());
+  if (!['false','true'].includes(executionFlag) ||
+      executionFlag==='true' && !(persistence && origin.protocol==='https:' && allowed.has(executionAccount))) {
+    throw new BrokerConfigurationError('Trasporto demo richiede HTTPS, vault e CTRADER_EXECUTION_ACCOUNT nella allowlist');
+  }
   return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback', enabled: true,
-    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, ...(persistence ? { persistence } : {}) };
+    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, executionEnabled:executionFlag==='true', executionAccount, ...(persistence ? { persistence } : {}) };
 }
 
 export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot,
@@ -90,7 +97,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     // Keep an uncommitted rotation in RAM so retrying the storage write never consumes another token.
     let rotation;
     const session = sessionFactory(settings, record.tokens, {
-      fetcher, selected: record.selected, diagnostic,
+      fetcher, selected: record.selected, tradingAccount:record.tradingAccount, diagnostic,
       refresh: async previous => {
         let revoked = false;
         const current = await vault.update(id, async saved => {
@@ -111,7 +118,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       },
       rememberAccount: selected => vault.update(id, saved => ({ ...saved, selected }))
     });
-    return { id, expires: Date.now() + THIRTY_MINUTES, verifiedAt: Date.now(), cookieAt: 0, demo: session };
+    return { id, tradingAccount:record.tradingAccount, expires: Date.now() + THIRTY_MINUTES, verifiedAt: Date.now(), cookieAt: 0, demo: session };
   }
   async function authenticatedSession(req) {
     const value = cookieValue(req, sessionCookie);
@@ -143,7 +150,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
   }
   function cleanup() {
     const now = Date.now();
-    for (const [key, expires] of pending) if (expires < now) pending.delete(key);
+    for (const [key, entry] of pending) if (entry.expires < now) pending.delete(key);
     if (active && active.expires < now) { active.demo.close(); active = null; }
     for (const [id, session] of restored) {
       if (session.expires >= now) continue;
@@ -205,11 +212,26 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         const connected = existing && !(vault && (await existing.demo.status()).needsAuthorization);
         if (connected || pending.size >= 24) { json(res, 409, { error: 'Disconnetti la sessione demo attiva prima di collegarne una nuova' }); return; }
         const state = nonce();
-        pending.set(state, Date.now() + 300_000);
+        pending.set(state, { expires:Date.now() + 300_000 });
         const authorize = new URL('https://id.ctrader.com/my/settings/openapi/grantingaccess/');
         authorize.search = new URLSearchParams({ client_id: settings.clientId, redirect_uri: settings.redirect,
           scope: 'accounts', product: 'web', state }).toString();
         json(res, 200, { authorize: authorize.href }, { 'Set-Cookie': cookie(oauthCookie, state, 300) });
+        return;
+      }
+      if (action === 'demo-authorize' && req.method === 'POST') {
+        const session=await authenticatedSession(req);
+        if (!settings.executionEnabled || !vault || !session || session.tradingAccount || pending.size>=24) {
+          json(res,403,{error:'Upgrade OAuth demo non disponibile'}); return;
+        }
+        const status=await session.demo.status();
+        if (!status.connected || status.selected!==settings.executionAccount ||
+          !/^pepperstone(?:\b|_)/i.test(status.accounts?.find(row=>row.id===status.selected)?.broker ?? '')) {
+          json(res,403,{error:'Seleziona il conto Pepperstone demo associato alla configurazione del gateway'}); return;
+        }
+        const state=nonce();
+        pending.set(state,{expires:Date.now()+300000,tradingAccount:status.selected,id:session.id});
+        json(res,200,{ authorize:demoAuthorization(settings,state) },{'Set-Cookie':cookie(oauthCookie,state,300)});
         return;
       }
       if (action === 'callback' && req.method === 'GET') {
@@ -218,10 +240,30 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         if ((!vault && active) || !pending.has(state) || !same(state, cookieValue(req, oauthCookie)) || !code || code.length > 2048) {
           redirect(res, '/?broker=denied', [clear]); return;
         }
+        const upgrade=pending.get(state);
         pending.delete(state);
         try {
           const credentials = await exchangeToken(settings, { grant_type: 'authorization_code', code, redirect_uri: settings.redirect }, fetcher);
           if (!vault && active) { redirect(res, '/?broker=denied', [clear]); return; }
+          if (upgrade.tradingAccount) {
+            const previous=await authenticatedSession(req);
+            if (!settings.executionEnabled || !vault || previous?.id!==upgrade.id || previous.tradingAccount ||
+                upgrade.tradingAccount!==settings.executionAccount) throw reauthorization();
+            const verification=sessionFactory(settings,credentials,{fetcher,tradingAccount:upgrade.tradingAccount});
+            try {
+              const eligible=await verification.verify();
+              if(eligible.length!==1 || eligible[0].id!==upgrade.tradingAccount || eligible[0].isLive!==false ||
+                eligible[0].scope!=='trading') throw reauthorization();
+            } finally { verification.close(); }
+            const record=await vault.update(upgrade.id,saved=>{
+              if(saved.tradingAccount || saved.selected!==upgrade.tradingAccount || saved.needsAuthorization) throw reauthorization();
+              return { ...saved,tokens:credentials,tradingAccount:upgrade.tradingAccount };
+            });
+            previous.demo.close();
+            restored.set(upgrade.id,durableSession(upgrade.id,record));
+            redirect(res,'/?broker=connected',[clear]);
+            return;
+          }
           const id = nonce();
           if (vault) {
             const verification = sessionFactory(settings, credentials, { fetcher });
@@ -251,6 +293,14 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       authenticated.expires = Date.now() + THIRTY_MINUTES;
       const demo = authenticated.demo;
+      if (['demo-control','demo-arm','demo-stop','demo-order','demo-reconcile'].includes(action)) {
+        try { await executionAction({action,req,res,json,session:authenticated,vault,settings}); }
+        catch (failure) {
+          const status=[400,401,403,404,409,422,429,503,504].includes(failure.status)?failure.status:409;
+          json(res,status,{error:failure.message,code:failure.code ?? 'DEMO_UNAVAILABLE'});
+        }
+        return;
+      }
       if (action === 'status' && req.method === 'GET') {
         const deferred = req.headers.prefer === 'respond-async';
         const status = await demo.status({ deferred });
@@ -262,6 +312,8 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
           cookies = { 'Set-Cookie': cookie(sessionCookie, vault.browserCookie(authenticated.id), SESSION_SECONDS) };
         }
         json(res, 200, { configured: true, authorized: !status.needsAuthorization, ...status,
+          ...(authenticated.tradingAccount && status.selected===authenticated.tradingAccount && status.connected ?
+            { tradingAuthorized:true, executionEnabled:Boolean(settings.executionEnabled) } : {}),
           ...(vault ? { persistent: true } : {}) }, cookies);
       } else if (action === 'disconnect' && req.method === 'POST') {
         if (vault) {

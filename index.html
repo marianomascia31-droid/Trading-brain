@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
-<title>Trading Brain V4.0.3</title>
+<title>Trading Brain V4.0.4</title>
 <style>
 :root{--bg:#eef0f3;--sf:#fff;--tx:#141a22;--mu:#6a7380;--bd:#d9dee5;--gr:#e8ebef;--up:#12a150;--dn:#d92d3a;--cl:#1d6fe0;--ac:#141a22;--ac2:#fff;
 box-sizing:border-box}
@@ -342,6 +342,27 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <main id="app-page">
 <section id="view-home" class="app-screen" aria-labelledby="home-title">
   <div class="page-heading"><h1 id="home-title">Dashboard</h1><span class="context-chip">Conto paper</span></div>
+  <section class="prof-card" id="demo-dashboard"><h2>Pepperstone Demo</h2><p id="demo-facts"></p>
+    <p id="demo-plan"></p><p id="demo-assistant" role="status"></p>
+    <div class="terminal-fields">
+      <label>Modalità <select id="demo-mode"><option value="signals">Solo segnali</option><option value="manual">Demo con conferma</option><option value="automatic">Demo automatico</option></select></label>
+      <label>Rischio % <input type="number" id="demo-risk" min="0.05" max="0.50" step="0.05" value="0.25"></label>
+      <button id="demo-start" type="button">Avvia</button><button id="demo-stop" type="button">Ferma</button>
+    </div>
+    <button id="demo-oauth" type="button" hidden>Autorizza trading demo</button>
+    <button id="demo-refresh" type="button">Riconcilia conto</button>
+    <button type="button" data-route="connection">Connessione</button>
+    <p id="demo-notice" role="status"></p>
+    <div id="demo-actions"></div>
+    <details><summary>Strategia e mercati</summary><div class="terminal-fields">
+      <label>Catalogo <select id="demo-strategy"></select></label>
+      <label>Mercato <select id="demo-market"></select></label>
+      <label>Timeframe <select id="demo-frame"><option value="auto">Automatico</option><option>M5</option><option>M15</option><option>H1</option><option>H4</option><option>D1</option></select></label>
+      <button id="demo-add-market" type="button">Aggiungi</button>
+      <button type="button" data-route="terminal">Gestisci assegnazioni</button>
+    </div></details>
+  </section>
+  <details class="prof-card"><summary>Paper, watchlist e strumenti</summary>
   <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p><p id="home-broker-metrics"></p></div><button type="button" data-route="connection"><span>Apri</span></button></article>
   <article class="equity-card" id="home-paper-metrics" hidden>
     <div class="equity-metrics"><div><span class="field-label">Equity paper</span><strong id="home-equity">—</strong></div><div><span class="field-label">P&amp;L paper oggi</span><b id="home-pnl">—</b></div></div>
@@ -355,6 +376,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <section class="dashboard-section home-list"><h2>Posizioni aperte</h2><div id="home-positions">Nessuna posizione aperta.</div></section>
   <section class="dashboard-section home-list"><h2>Opportunità operative</h2><div id="home-setups">Nessun setup confermato disponibile.</div></section>
   <section class="dashboard-section home-list"><h2>Eventi in arrivo</h2><div id="home-events">Calendario in aggiornamento.</div><button type="button" data-route="macro"><span>Apri calendario</span></button></section>
+  </details>
 </section>
 <div id="live-workspace" hidden>
 <header>
@@ -867,7 +889,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <section id="strategy-recommendations" class="prof-card"><h2>Strategia consigliata</h2><div id="strategy-candidates"></div></section>
 <details id="strategy-manual" class="prof-card" open><summary>Selezione manuale</summary><div id="catalog-strategies" class="catalog-list"></div></details></section><section id="view-profiles" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Profili operativi</h1></div><div class="prof-card"><h2>Timeframe operativo</h2><p id="profile-timeframes"></p><details><summary>Guida ai profili</summary>
 <p>Scalping · M5 per il trigger e M15/H1 per il contesto, secondo la strategia. Intraday · M15 o M5 con conferme H1/H4. Operatività di sessione · M5/M15 per struttura e aperture, M1 per l’osservazione. Analisi swing · H4/D1 per il contesto e la struttura.</p>
-<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="test-notification">Invia notifica di prova</button></div><p id="test-notification-status" role="status"></p><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
+<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="test-notification">Invia notifica di prova</button><button type="button" id="android-notification-settings" hidden>Impostazioni Android</button></div><p id="test-notification-status" role="status"></p><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
     <summary>Impostazioni avvisi</summary>
     <form id="alerts-form">
       <div id="alert-types"></div>
@@ -880,6 +902,19 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 </section><section id="view-settings" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Impostazioni</h1></div><div class="detail-card"><h2>Applicazione</h2><p id="system-version"></p>  <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
   <span id="app-update-status" role="status"></span>
 <p id="system-update-copy"></p><label>Tema <select id="theme-choice"><option value="dark">Scuro</option><option value="light">Chiaro</option><option value="system">Sistema</option></select></label></div><section class="prof-card"><h2>Accessi rapidi</h2><div id="shortcut-settings"></div><p id="shortcut-feedback" role="status"></p></section></section>
+<dialog id="demo-confirm" class="mobile-sheet" aria-labelledby="demo-confirm-title">
+  <div class="sheet-heading"><h2 id="demo-confirm-title">Conferma demo</h2><button type="button" data-close-sheet aria-label="Chiudi">×</button></div>
+  <p id="demo-confirm-detail"></p><div class="prof-controls">
+  <button type="button" id="demo-confirm-yes">Conferma</button><button type="button" data-close-sheet>Annulla</button></div>
+</dialog>
+<dialog id="demo-protect" class="mobile-sheet" aria-labelledby="demo-protect-title">
+  <div class="sheet-heading"><h2 id="demo-protect-title">Protezioni demo</h2><button type="button" data-close-sheet aria-label="Chiudi">×</button></div>
+  <form id="demo-protect-form" class="terminal-fields">
+  <label>Stop loss <input name="stop" type="number" min="0" step="any"></label>
+  <label>Take profit <input name="target" type="number" min="0" step="any"></label>
+  <label>Unità da chiudere <input name="volume" type="number" min="0" step=".01"></label>
+  <button>Continua</button></form>
+</dialog>
 <dialog id="instrument-sheet" class="mobile-sheet" aria-labelledby="instrument-title">
   <div class="sheet-heading"><h2 id="instrument-title">Strumenti</h2><button data-close-sheet type="button" aria-label="Chiudi selettore">×</button></div>
   <label for="instrument-search">Cerca per simbolo o nome</label><input id="instrument-search" type="search" autocomplete="off">

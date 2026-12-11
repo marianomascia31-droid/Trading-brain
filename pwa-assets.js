@@ -1,4 +1,4 @@
-const BUILD_VERSION = '4.0.3';
+const BUILD_VERSION = '4.0.4';
 const ASSETS = [
   './src/terminal/strategy.js',
   './src/terminal/execution.js',
@@ -18,6 +18,7 @@ const ASSETS = [
   './src/app.js',
   './src/broker/calendar.js',
   './src/broker/client.js',
+  './src/broker/demo-panel.js',
   './src/broker/panel.js',
   './src/capital/daily.js',
   './src/capital/diagnostics.js',

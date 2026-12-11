@@ -7,7 +7,7 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
   let last, busy = false, details, accountListKey;
   function show() {
     $('broker-state').textContent = !last?.configured ? 'Backend cTrader non configurato' : last.needsAuthorization ? 'Ricollega il conto cTrader' : last.connected ?
-      (last.selected ? 'Conto demo connesso · sola lettura' : 'Seleziona un conto demo') :
+      (last.selected ? 'Conto demo connesso · ' + (last.tradingAuthorized ? 'trading autorizzato' : 'sola lettura') : 'Seleziona un conto demo') :
       (last.retryAt || last.authorized ? 'Riconnessione automatica in corso' : 'Connessione demo assente');
     $('broker-account-info').textContent = last?.account ?
       'Saldo ' + format(last.account.balance) + ' · Equity stimata ' + format(last.account.equity) + ' ' + (last.account.currency ?? '') : '';

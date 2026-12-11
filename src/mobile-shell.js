@@ -24,6 +24,7 @@ export function brokerConnectionMessage(status, savedAccount) {
   if (status.needsAuthorization) return 'Sessione scaduta · ricollega il conto cTrader';
   if (!status.connected && status.error) return status.error;
   if (status.connected && status.selected) {
+    if (status.tradingAuthorized) return 'Conto Pepperstone demo · permesso trading verificato';
     return status.selected === savedAccount ? 'Conto demo salvato ripristinato · sola lettura' :
       'Sessione demo attiva · sola lettura';
   }

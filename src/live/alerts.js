@@ -2,6 +2,7 @@ import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { dayKey } from '../capital/daily.js';
 
 export const ALERT_TYPES = {
+  brokerOpen:'Apertura Pepperstone confermata', brokerClose:'Chiusura Pepperstone riconciliata', brokerStop:'STOP LOSS Pepperstone confermato', brokerTarget:'TAKE PROFIT Pepperstone confermato', brokerConnection:'Connessione Pepperstone',
   test: 'Notifica di prova', available: 'Ingresso valutabile', expired: 'Segnale scaduto', outside: 'Prezzo fuori dall’intervallo',
   buy: 'APRI BUY', sell: 'APRI SELL', close: 'CHIUDI', stop: 'STOP LOSS',
   entry:'Ingresso paper', connection:'Connessione ripristinata', halt:'Arresto ingressi',
@@ -10,7 +11,7 @@ export const ALERT_TYPES = {
 };
 
 export function alertSettings(options = {}) {
-  const types = [...new Set(options.types ?? ['buy', 'sell', 'entry', 'close', 'stop', 'target', 'invalidated', 'goal', 'loss', 'feed'])];
+  const types = [...new Set(options.types ?? ['buy', 'sell', 'entry', 'close', 'stop', 'target', 'invalidated', 'brokerOpen', 'brokerClose', 'brokerStop', 'brokerTarget', 'brokerConnection', 'goal', 'loss', 'feed'])];
   if (types.some(type => !Object.hasOwn(ALERT_TYPES, type) || type === 'test')) throw new RangeError('Tipo di avviso non valido');
   return { types, local: Boolean(options.local) };
 }
@@ -120,7 +121,8 @@ export function alertText(event, date = value => new Date(value).toLocaleString(
 
 export function alertRoute(type) {
   if (type === 'macro') return 'macro';
-  if (['connection', 'feed'].includes(type)) return 'connection';
+  if (['brokerOpen','brokerClose','brokerStop','brokerTarget'].includes(type)) return 'monitor';
+  if (['connection', 'brokerConnection', 'feed'].includes(type)) return 'connection';
   if (['halt', 'loss', 'goal'].includes(type)) return 'capital';
   return type === 'test' ? 'notifications' : 'signals';
 }

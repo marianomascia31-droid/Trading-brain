@@ -96,6 +96,12 @@ export function symbolDetails(row, light, assets) {
     quoteCurrency: assets.get(positive(light.quoteAssetId)) ?? null,
     commission: typeof row?.commissionType === 'number' || typeof row?.commissionType === 'string' ?
       { type: row?.commissionType, rawRate: integer(row?.preciseTradingCommissionRate), minRaw: integer(row?.preciseMinCommission) } : null,
+    tradeSpec: row ? { symbolId: positive(row.symbolId), minVolume: positive(row.minVolume),
+      stepVolume: positive(row.stepVolume), maxVolume: positive(row.maxVolume), lotVolume: lot,
+      stopDistance: integer(row.slDistance), targetDistance: integer(row.tpDistance), distanceType: row.distanceSetIn ?? 1,
+      enabled: [undefined, 0, '0', 'ENABLED'].includes(row.tradingMode), short: row.enableShortSelling === true,
+      minCurrency: row.minCommissionAsset ?? 'USD', minType: row.minCommissionType,
+      pnlConversionFeeRate: integer(row.pnlConversionFeeRate) } : null,
     leverageId: positive(row?.leverageId), ...symbolCalendar(row) };
 }
 
@@ -198,10 +204,16 @@ export function portfolioRows({ snapshot, catalog, pnl, history, at, currency })
     const gross = money(details.grossProfit, digits), swap = money(details.swap, digits), commission = money(details.commission, digits);
     const fee = details.pnlConversionFee == null ? 0 : money(details.pnlConversionFee, digits);
     const executionSide = side(row.tradeSide), volume = positive(details.closedVolume ?? row.filledVolume);
+    const order = history.closeOrders?.find(item => integer(item.orderId) === integer(row.orderId) &&
+      integer(item.positionId) === integer(row.positionId) && item.closingOrder === true &&
+      [4,'4','STOP_LOSS_TAKE_PROFIT'].includes(item.orderType));
+    const hasPrice = value => numeric(value) !== null;
+    const cause = order && hasPrice(order.stopLoss) !== hasPrice(order.takeProfit) ?
+      hasPrice(order.stopLoss) ? 'stop' : 'target' : null;
     return { id: integer(row.dealId), brokerPositionId:positive(row.positionId), symbol: symbol(integer(row.symbolId)),
       side: executionSide === 'BUY' ? 'SELL' : executionSide === 'SELL' ? 'BUY' : null,
       units: volume ? volume / 100 : null, price: numeric(details.entryPrice), exit: numeric(row.executionPrice),
-      closedAt: positive(row.executionTimestamp), gross, swap, commission, conversionFee: fee };
+      closedAt: positive(row.executionTimestamp), gross, swap, commission, conversionFee: fee, ...(cause ? { cause } : {}) };
   }).sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0)) : null;
   const usedMargin = positions.every(row => row.margin != null) ? positions.reduce((sum, row) => sum + row.margin, 0) : null;
   return { at, currency, positions, orders, exits, usedMargin, historyTruncated: history?.hasMore === true };

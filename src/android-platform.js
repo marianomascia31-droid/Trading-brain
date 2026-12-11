@@ -23,7 +23,7 @@ if(androidShell && globalThis.addEventListener) globalThis.addEventListener('mes
     else if(message.type==='actionAck')actions.get(message.id)?.(message.ok, message.reason);
     else if(message.type==='exportAck')waiting?.(message.value);
     else if(message.type==='section'){
-      const known = ['macro', 'signals', 'connection', 'capital', 'notifications'];
+      const known = ['macro', 'signals', 'connection', 'capital', 'notifications', 'monitor'];
       const route = known.includes(message.value) ? message.value : message.value === 'market' ? 'macro' : 'signals';
       if (typeof message.positionId === 'string') globalThis.dispatchEvent(new CustomEvent('trading-brain-notice',
         { detail: message.positionId }));
@@ -43,7 +43,7 @@ export const nativeAlerts={
     });
   },
   async send(event){
-    const channel=event.type==='macro'?'market':
+    const channel=event.type==='test'?'test':event.type==='macro'?'market':
       ['feed','loss','goal','connection','halt'].includes(event.type)?'system':'signals';
     return new Promise((resolve,reject)=>{
       const done=(ok, reason)=>{

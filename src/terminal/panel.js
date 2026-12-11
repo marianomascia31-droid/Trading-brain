@@ -108,6 +108,7 @@ export function createTerminalPanel({ page, market, allowPaper, apply, begin, re
       }
       if (paper && paperHalted(current)) throw new Error('Kill Switch attivo. Ripristina gli ingressi nella schermata Paper.');
       current.terminal.active = true;
+      current.demoAssistant=null;
       current.terminal.activatedAt = now;
       (current.monitoring ??= {}).paused = false;
       configure(current, { enabled:true }, now);
@@ -118,6 +119,7 @@ export function createTerminalPanel({ page, market, allowPaper, apply, begin, re
   $('terminal-stop').onclick = () => action(async () => {
     await apply(current => {
       (current.terminal ??= {}).active = false;
+      current.demoAssistant=null;
       configure(current, { enabled:false }, Date.now());
     });
     refreshQuote();

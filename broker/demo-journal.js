@@ -66,3 +66,28 @@ export function createUpstashDemoJournal({url,token,namespace},fetcher=fetch) {
     halt:id=>mutate(id,'halt')
   };
 }
+// Adapt the encrypted account record and its fenced writer to the OMS.
+export function accountJournal(record, write, assertLease) {
+  return {
+    exclusive: (_id, run) => run(),
+    get: (_id, key) => Object.hasOwn(record.orders, key) ? record.orders[key] : undefined,
+    halted: () => !record.arm,
+    unresolved: () => Object.values(record.orders).some(item => item.status === 'unconfirmed' || item.status === 'unprotected'),
+    unresolvedPosition: (_id,positionId,orderId) => Object.values(record.orders).some(item => item.status === 'unconfirmed' &&
+      (positionId != null && item.command?.positionId===positionId || orderId != null && item.command?.orderId===orderId)),
+    async reserve(_id, key, item) {
+      if (Object.hasOwn(record.orders, key)) throw new Error('Comando già registrato');
+      if (Object.keys(record.orders).length >= 2500) throw new Error('Archivio ordini demo al limite');
+      record.orders[key] = item;
+      await write();
+    },
+    async complete(_id, key, item) { record.orders[key] = item; await write(); },
+    async halt() { record.arm = null; await write(); },
+    assertLease,
+    async observe(equity, balance) {
+      const peak = Math.max(record.peak ?? balance, equity);
+      if (record.peak !== peak) { record.peak = peak; await write(); }
+      return (peak - equity) / peak * 100;
+    }
+  };
+}

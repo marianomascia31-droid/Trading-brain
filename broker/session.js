@@ -26,17 +26,25 @@ export async function exchangeToken(settings, params, fetcher = globalThis.fetch
   return { access: result.accessToken, refresh: result.refreshToken, expiry: Date.now() + Number(result.expiresIn) * 1000 };
 }
 
-export function demoAccounts(result, allowed) {
-  if (![0, '0', 'SCOPE_VIEW'].includes(result.permissionScope)) throw Object.assign(new Error('Autorizzazione cTrader in sola lettura non confermata'), { code: 'BROKER_REAUTH', status: 401 });
+export function demoAccounts(result, allowed, tradingAccount = null) {
+  const view = [0, '0', 'SCOPE_VIEW'].includes(result.permissionScope);
+  const trade = [1, '1', 'SCOPE_TRADE'].includes(result.permissionScope);
+  if (!(tradingAccount ? trade : view)) throw Object.assign(new Error(tradingAccount ?
+    'Permesso di trading demo non confermato' : 'Autorizzazione cTrader in sola lettura non confermata'), { code: 'BROKER_REAUTH', status: 401 });
+  if (tradingAccount && result.ctidTraderAccount?.some(row => integer(row.ctidTraderAccountId) !== tradingAccount)) {
+    throw Object.assign(new Error('Seleziona soltanto il conto Pepperstone demo nella schermata OAuth'), { code:'BROKER_REAUTH', status:401 });
+  }
   return (result.ctidTraderAccount ?? []).filter(row => {
     const id = integer(row.ctidTraderAccountId);
-    return id > 0 && (!Object.hasOwn(row, 'isLive') || row.isLive === false) && allowed.has(id);
+    return id > 0 && allowed.has(id) && (tradingAccount ?
+      id === tradingAccount && row.isLive === false && /^pepperstone(?:\b|_)/i.test(row.brokerTitleShort ?? '') :
+      !Object.hasOwn(row, 'isLive') || row.isLive === false);
   }).map(row => ({ id: integer(row.ctidTraderAccountId), login: integer(row.traderLogin),
-    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80) }));
+    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80), ...(tradingAccount ? { isLive:false, scope:'trading' } : {}) }));
 }
 
 export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now,
-  selected = null, refresh = current => exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: current.refresh }, fetcher),
+  selected = null, tradingAccount = null, refresh = current => exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: current.refresh }, fetcher),
   rememberAccount = async () => {}, diagnostic = () => {}
 } = {}) {
   let tokens = credentials, chosen = settings.allowed.has(selected) ? selected : null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
@@ -146,7 +154,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         await wire.connect();
         setPhase('authorization');
         await wire.ask('application', { clientId: settings.clientId, clientSecret: settings.clientSecret });
-        accounts = demoAccounts(await wire.ask('accounts', { accessToken: tokens.access }), settings.allowed);
+        accounts = demoAccounts(await wire.ask('accounts', { accessToken: tokens.access }), settings.allowed, tradingAccount);
         if (!accounts.length) throw reauthorization();
         if (chosen !== null && !accounts.some(account => account.id === chosen)) {
           await rememberAccount(null);
@@ -345,6 +353,10 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         const [pnl, history] = await Promise.all([optional('pnl'), optional('deals', {
           fromTimestamp: Math.max(0, at - 7 * 24 * 60 * minute), toTimestamp: at, maxRows: 100
         })]);
+        if (tradingAccount === account && history?.deal?.some(row => row.closePositionDetail && Number(row.executionTimestamp) >= at-120000)) {
+          const orderHistory=await optional('orders',{fromTimestamp:Math.max(0,at-86400000),toTimestamp:at});
+          if(orderHistory) history.closeOrders=orderHistory.order;
+        }
         requireAccount();
         const value = portfolioRows({ snapshot, catalog, pnl, history, at, currency });
         portfolioCache = { account: requestedAccount, value };
@@ -352,6 +364,43 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       }).finally(() => { if (portfolioJob === job) portfolioJob = null; });
       portfolioJob = job;
       return job.promise;
+    },
+    async executionIdentity() {
+      if (!tradingAccount || settings.executionAccount !== tradingAccount) return null;
+      await ready();
+      const verified = accounts.find(row => row.id === chosen);
+      return chosen === tradingAccount && verified?.isLive === false && active ?
+        { id:chosen, isLive:false, scope:'trading', consent:true } : null;
+    },
+    async executionRead(id, kind, options = {}) {
+      if (id !== tradingAccount || id !== settings.executionAccount ||
+          !['trader','reconcile','pnl','deals','orders','margin'].includes(kind)) throw reauthorization();
+      return recoverRead(async () => {
+        if (closed || chosen !== id || !active) throw reauthorization();
+        const value = await wire.ask(kind, { ...options, ctidTraderAccountId:id });
+        if (closed || chosen !== id || integer(value.ctidTraderAccountId) !== id ||
+            kind === 'trader' && integer(value.trader?.ctidTraderAccountId) !== id) {
+          throw Object.assign(new Error('Conto demo discordante'), { status: 502 });
+        }
+        return value;
+      });
+    },
+    executionMarket(id) {
+      if (!active || closed || chosen !== id || id !== tradingAccount || !wire.connected) throw reauthorization();
+      return { symbols, quotes, assets, at:now(), fx:Object.fromEntries(Object.entries(fxPairs).flatMap(([currency, pair]) => {
+        const quote=fxQuotes[currency];
+        if (!quote?.at) return [];
+        const mid=(quote.bid+quote.ask)/2;
+        return [[currency,{ rate:pair.inverse ? 1/mid : mid, at:quote.at }]];
+      })) };
+    },
+    async executionSubmit(id, request, preSend) {
+      if (closed || !active || !wire.connected || chosen !== id || id !== tradingAccount ||
+          id !== settings.executionAccount || request.payload.ctidTraderAccountId !== id) throw reauthorization();
+      return wire.submitDemo(request.message, request.payload, async () => {
+        await preSend();
+        if (closed || !active || !wire.connected || chosen !== id || forceRefresh || now() >= tokens.expiry) throw reauthorization();
+      });
     },
     async specification(name) {
       return recoverRead(async () => {
@@ -372,6 +421,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
           ...Object.fromEntries(results.filter(item => item.status === 'fulfilled').map(item => item.value)) };
       });
     },
+    invalidatePortfolio() { portfolioCache = null; },
     close() { closed = true; active = false; clearTimeout(timer); wire.close(); }
   };
 }

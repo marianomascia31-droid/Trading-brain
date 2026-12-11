@@ -16,15 +16,20 @@ export function demoAuthorization(callback,urlState) {
   return url.href;
 }
 
-function commandFrom(intent,account) {
+function commandFrom(intent,account, serverSizing) {
   if(!intent||!keyPattern.test(intent.id)||!operations.has(intent.action))throw Error('Operazione demo non valida');
-  const {id,action,positionId,orderId,side,symbol,volume,stop,target}=intent;
-  if(action==='open'&&(!['BUY','SELL'].includes(side)||!positive(stop)||!positive(target)||!positive(volume)))throw Error('Ingresso demo senza protezioni');
+  const {id,action,positionId,orderId,side,symbol,volume,stop,target,issuedAt,expiresAt,riskPercent,reference,mode}=intent;
+  if(action==='open'&&(!['BUY','SELL'].includes(side)||!positive(stop)||!positive(target)||(!serverSizing&&!positive(volume))))throw Error('Ingresso demo senza protezioni');
   if(['amend','partial-close','close'].includes(action)&&!Number.isSafeInteger(positionId))throw Error('Posizione demo non valida');
   if(action==='cancel'&&!Number.isSafeInteger(orderId))throw Error('Ordine demo non valido');
   if(action==='partial-close'&&!positive(volume))throw Error('Volume parziale non valido');
   if(action==='amend'&&(!positive(stop)||!positive(target)))throw Error('Protezione demo non valida');
-  return {id,action,account:account.id,positionId,orderId,side,symbol,volume,stop,target};
+  if (serverSizing && action === 'open' && (typeof symbol !== 'string' || symbol.length > 30 ||
+      !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= issuedAt ||
+      expiresAt-issuedAt > 300000 || !positive(riskPercent) || riskPercent > conservativeDemoLimits.riskPercent ||
+      !positive(reference) || !['manual','automatic'].includes(mode))) throw Error('Rischio o validità del segnale demo non validi');
+  return {id,action,account:account.id,positionId,orderId,side,symbol,volume:serverSizing && action==='open'?undefined:volume,stop,target,
+    ...(serverSizing && action==='open' ? {issuedAt,expiresAt,riskPercent,reference,mode} : mode==='automatic' ? {mode} : {})};
 }
 const onGrid=(volume, minimum, step)=>positive(step)&&volume>=minimum&&Math.abs((volume-minimum)/step-Math.round((volume-minimum)/step))<1e-7;
 
@@ -96,7 +101,7 @@ export function createDemoOms({journal,transport,verifiedAccount,enabled=false,c
   }
   return {
     async execute(intent) {
-      const session=await account(), id=session.id, command=commandFrom(intent,session), digest=fingerprint(command);
+      const session=await account(), id=session.id, command=commandFrom(intent,session,Boolean(transport.prepare)), digest=fingerprint(command);
       return journal.exclusive(id,async()=>{
         const prior=await journal.get(id,command.id);
         if(prior) {
@@ -104,15 +109,17 @@ export function createDemoOms({journal,transport,verifiedAccount,enabled=false,c
           return prior;
         }
         if(command.action==='open'&&(await journal.halted(id)||await journal.unresolved(id)))throw Error('Ingressi demo sospesi o da riconciliare');
-        const snapshot=await transport.snapshot(session,command);
-        preflight(command,session,snapshot,limits,clock());
-        const pending={digest,status:'unconfirmed',sentAt:clock()};
+        if (await journal.unresolvedPosition?.(id,command.positionId,command.orderId)) throw Error('Posizione o ordine da riconciliare');
+        const ready=transport.prepare ? await transport.prepare(session,command) : { command,snapshot:await transport.snapshot(session,command) };
+        preflight(ready.command,session,ready.snapshot,limits,clock());
+        const pending={digest,status:'unconfirmed',sentAt:clock(),
+          ...(transport.manifest ? transport.manifest(ready.command,ready.snapshot) : {})};
         await journal.reserve(id,command.id,pending);
         let result;
-        try {result=await transport.submit(session,command);}
+        try {result=await transport.submit(session,ready.command,pending);}
         catch {return pending;}
-        if(!['accepted','partial','rejected'].includes(result?.status))return pending;
-        const recorded={...pending,status:result.status,brokerId:result.brokerId??null,filledVolume:result.filledVolume??null};
+        if(!['accepted','partial','rejected','unprotected'].includes(result?.status))return pending;
+        const recorded={...pending,...result,brokerId:result.brokerId??null,filledVolume:result.filledVolume??null};
         await journal.complete(id,command.id,recorded);
         return recorded;
       });
@@ -122,10 +129,10 @@ export function createDemoOms({journal,transport,verifiedAccount,enabled=false,c
       if(!keyPattern.test(commandId))throw Error('Identificativo demo non valido');
       return journal.exclusive(id,async()=>{
         const saved=await journal.get(id,commandId);
-        if(saved?.status!=='unconfirmed')return saved;
-        const match=await transport.lookup(session,commandId);
-        if(!['accepted','partial','rejected'].includes(match?.status))return saved;
-        const resolved={...saved,status:match.status,brokerId:match.brokerId??null,filledVolume:match.filledVolume??null};
+        if(!['unconfirmed','unprotected'].includes(saved?.status))return saved;
+        const match=await transport.lookup(session,transport.manifest?saved:commandId);
+        if(!['accepted','partial','rejected','unprotected'].includes(match?.status))return saved;
+        const resolved={...saved,...match,brokerId:match.brokerId??null,filledVolume:match.filledVolume??null};
         await journal.complete(id,commandId,resolved);
         return resolved;
       });
@@ -160,6 +167,6 @@ export function demoOpenApiRequest(command,snapshot) {
     throw Error('Specifica ordine, slippage o protezioni demo non confermati');
   }
   return {message:'ProtoOANewOrderReq',payload:{...account,symbolId:spec.symbolId,orderType:'MARKET_RANGE',
-    tradeSide:command.side,volume:command.volume,clientOrderId:fingerprint(command).slice(0,50),baseSlippagePrice:base,
+    tradeSide:command.side,volume:command.volume,timeInForce:'IMMEDIATE_OR_CANCEL',clientOrderId:fingerprint(command).slice(0,50),baseSlippagePrice:base,
     slippageInPoints:spec.slippageInPoints,relativeStopLoss,relativeTakeProfit}};
 }

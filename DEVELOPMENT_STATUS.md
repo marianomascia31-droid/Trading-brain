@@ -22,3 +22,7 @@ Da `0c343a8` su `feature/v4-development`. Checkpoint `c98b61e`. Drawer destro, a
 ## V4.0.3 RC · Terminale virtuale
 
 Baseline `919b9ce`, checkpoint `6ef106e` sul ramo `feature/v4-development`. Builder JSON con versioni, assegnazioni indipendenti dal grafico, contesto confermato, esecuzione paper con Bid/Ask cTrader osservati, Trade Monitor, giornale, bridge notifiche con apertura scheda. [Schema, esecuzioni e prerequisiti](docs/v403-virtual-terminal.md)
+
+## V4.0.4 RC · Pepperstone Demo Execution
+
+Candidato da `a80e4b5`. Upgrade OAuth limitato al conto demo, trasporto ufficiale MARKET_RANGE, SL/TP, chiusure e riduzioni, giornale cifrato e riconciliazione, controllo rischio e Kill Switch. Trasporto spento per impostazione predefinita. Il collaudo Pepperstone e il rilascio richiedono autorizzazioni distinte. [Configurazione e rollback](docs/v404-pepperstone-demo.md)

@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.3");
+        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.4");
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
@@ -134,11 +134,11 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean validCategory(String value) {
-        return "market".equals(value) || "signals".equals(value) || "system".equals(value);
+        return "market".equals(value) || "signals".equals(value) || "system".equals(value) || "test".equals(value);
     }
     private static boolean validRoute(String value) {
         return validCategory(value) || "macro".equals(value) || "connection".equals(value) ||
-            "capital".equals(value) || "notifications".equals(value);
+            "capital".equals(value) || "notifications".equals(value) || "monitor".equals(value);
     }
     private static Map<String,String> responseHeaders() {
         Map<String,String> headers = new HashMap<>();
@@ -177,6 +177,7 @@ public final class MainActivity extends Activity {
     private void setNotificationChannels() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("signals", "Segnali e posizioni", NotificationManager.IMPORTANCE_DEFAULT));
+        manager.createNotificationChannel(new NotificationChannel("test", "Notifica di prova", NotificationManager.IMPORTANCE_HIGH));
         manager.createNotificationChannel(new NotificationChannel("market", "Calendario e mercato", NotificationManager.IMPORTANCE_DEFAULT));
         manager.createNotificationChannel(new NotificationChannel("system", "Rischio e connessione", NotificationManager.IMPORTANCE_HIGH));
     }
@@ -200,6 +201,7 @@ public final class MainActivity extends Activity {
             .putExtra("section", validRoute(destination) ? destination : category);
         String position = data.optString("positionId", "");
         if (!position.isEmpty() && position.length() <= 240) show.putExtra("position", position);
+        if (Build.VERSION.SDK_INT >= 29) show.setIdentifier(safe);
         PendingIntent route = PendingIntent.getActivity(this, id.hashCode(), show, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String title = bounded(data.getString("title"),100), body = bounded(data.getString("body"),600);
         Notification notification = new Notification.Builder(this, category).setSmallIcon(R.drawable.ic_notification)
@@ -250,6 +252,18 @@ public final class MainActivity extends Activity {
                     if (Build.VERSION.SDK_INT >= 33 && !notifyAllowed())
                         requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
                     else sendStatus("permissionResult", notifyAllowed() ? "granted" : "denied");
+                    break;
+                case "notificationSettings":
+                    boolean opened = false;
+                    if (resumed && hasWindowFocus()) {
+                        try {
+                            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                            opened = true;
+                        } catch (RuntimeException ignored) { }
+                    }
+                    send(new JSONObject().put("type","actionAck").put("id",data.optString("id"))
+                        .put("ok",opened).put("reason","Apri le impostazioni notifiche di Trading Brain in Android."));
                     break;
                 case "copyTrade":
                 case "openCtrader":

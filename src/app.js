@@ -1,4 +1,5 @@
-import { BUILT_IN, catalogueProfile, customCandidates, decideCustom, lookup, terminalTasks } from './terminal/strategy.js';
+import { createDemoPanel } from './broker/demo-panel.js';
+import { BUILT_IN, assignStrategy, availableInputs, catalogueProfile, customCandidates, decideCustom, lookup, ruleValue, terminalTasks } from './terminal/strategy.js';
 import { executionTime, observeCustomExit, processTerminalQuote, quoteIsFresh } from './terminal/execution.js';
 import { linkDemoSignal, sampleJournal } from './terminal/journal.js';
 import { createTerminalPanel } from './terminal/panel.js';
@@ -612,6 +613,7 @@ function render() {
   renderExecution();
   renderShellSummary();
   renderLivePanels();
+  if (liveTab === 'home') demoPanel.render();
   if (['terminal','journal','home'].includes(liveTab)) terminalPanel.render(state, liveTab);
   if ($('ledger').open) drawLedger();
   if ($('paper-capital').open) drawPaperCapital();
@@ -1271,6 +1273,15 @@ async function refreshSeries(instrument, interval, priority, process, requestedM
             spread: quote?.at <= signal.observedAt && signal.observedAt - quote.at <= 15_000 ? quote.spread : null,
             brokerName: brokerSpec?.brokerName
           };
+          if (current.demoAssistant && ['manual','automatic'].includes(current.demoAssistant.mode) && terminalPair &&
+              modeOf(current)==='signals' && marketSource==='ctrader' && sourceReady() &&
+              Number.isFinite(preview.stop) && Number.isFinite(preview.target)) {
+            signal.demo={ account:brokerAccount, riskPercent:Math.min(current.demoAssistant.risk, current.demoAssistant.risk * (model.riskFactor ?? 1)),
+              expiresAt:Math.min(model.expiresAt ?? Infinity,signal.observedAt+120000),
+              custom:model.custom, catalogue:model.catalogue, policy:model.catalogue?.originalRisk ?
+                { profile:model.profile,roles:model.roles,risk:{...position.risk,trailingATR:0},atr:position.atr,
+                  managementPreset:position.managementPreset } : null };
+          }
           if(modeOf(current)!=='signals')paper.onSignal?.(signal, position, bar);
           tradeAlert(current, signal, position, estimate);
         },
@@ -1285,6 +1296,36 @@ async function refreshSeries(instrument, interval, priority, process, requestedM
           queueStopOut(current, observedAt, reliable);
           dailyAlerts(current, observedAt);
           sampleJournal(current, observedAt, reliable);
+          const assistant=current.demoAssistant, last=bars.at(-1);
+          if (assistant?.mode==='automatic' && marketSource==='ctrader' && sourceReady() && platform.visible() &&
+            current.config.enabled && !current.monitoring?.paused && last.end > assistant.at &&
+            observedAt-last.end<=ENTRY_AGE && !batch.validation?.blocked &&
+            dataStatus(archive,interval,Math.max(observedAt,archive.asOf)).status==='ready') {
+            for(const position of Object.values(current.demoPositions ?? {})) {
+              if(position.account!==brokerAccount || position.symbol!==symbol || position.frame!==interval ||
+                  last.end<=position.openedAt) continue;
+              if(position.exit && observedAt-position.exit.at<=120000) continue;
+              if(position.exit) { position.exit=null; position.exitIntent=null; }
+              if(position.custom) {
+                const inputs=availableInputs(archive,position.custom.requirements,observedAt,interval,last.end);
+                if(Object.keys(position.custom.requirements).every(name=>inputs[name]) &&
+                    ruleValue(position.custom.definition.exit[position.side==='BUY'?'buy':'sell'],inputs)===true) {
+                  position.exit={positionId:position.id,at:observedAt};
+                }
+              } else if (position.catalogue && !position.catalogue.originalRisk) {
+                const choice=baseline.evaluate(current.series[series].history)?.[position.side==='BUY'?'sell':'buy'];
+                if(choice?.score>=position.catalogue.threshold) position.exit={positionId:position.id,at:observedAt};
+              } else if(position.policy?.risk) {
+                const { profile,roles }=position.policy;
+                updateRiskAtClose(position,last,observedAt,verifiedBrokerFrames({profile,roles}) ? snapshot({profile,roles}) : null,
+                  {timely:true,reliable:true});
+                if(Object.hasOwn(RESEARCH_MANAGEMENT,position.policy.managementPreset)) {
+                  observeResearchExit(position,last,observedAt,technicalAt(last),position.policy.managementPreset);
+                }
+                if(position.exitIntent) position.exit={positionId:position.id,at:observedAt,reason:position.exitIntent.reason};
+              }
+            }
+          }
         }
       });
       if (activePosition && (historical || !platform.visible())) {
@@ -1731,6 +1772,7 @@ function changeView(next) {
   if (previous !== mode || $('simulation').hidden === (mode !== 'live')) simulator.select(mode, { preserveBacktest: true });
   if (mode === 'live') livePanels.load(state, next === 'notifications' ? 'signals' : next);
   if (next === 'home' || next === 'macro') void refreshMacro();
+  if (next === 'home') void demoPanel.sync();
   if (next === 'connection') { $('broker-panel').open = true; void brokerPanel.refresh(); }
   if (next === 'analysis') $('intelligence').open = true;
   if (next === 'macro') $('macro-center').open = true;
@@ -1821,6 +1863,11 @@ $('monitor-start').onclick = async () => {
   void refresh();
 };
 $('monitor-stop').onclick = () => change(current => { (current.monitoring ??= {}).paused = true; });
+$('android-notification-settings').hidden=!androidShell;
+$('android-notification-settings').onclick=async()=>{
+  try{ await androidAction('notificationSettings'); }
+  catch(error){ $('test-notification-status').textContent=error.message; }
+};
 $('test-notification').onclick = async () => {
   const button = $('test-notification');
   button.disabled = true;
@@ -1898,6 +1945,104 @@ const terminalPanel = createTerminalPanel({
   reliable: (trade, now) => reliableMark(state, trade, now), catalogue: assistantCatalogue,
   openChart: (symbol, interval) => { select(symbol, interval); shell.navigate('chart'); }, date
 });
+const demoMarket=$('demo-market'), demoStrategy=$('demo-strategy');
+for(const option of $('decision-mode').options) demoStrategy.add(new Option(option.textContent,option.value));
+demoStrategy.onchange=()=>{
+  $('decision-mode').value=demoStrategy.value;
+  $('decision-mode').dispatchEvent(new Event('change'));
+};
+const demoBindings = root => root.terminal?.assignments ?? [];
+function demoCanUse(symbol) {
+  return marketSource==='ctrader' && sourceReady() && Boolean(marketInstrument(symbol));
+}
+async function configureDemo(mutation) {
+  if(!store) throw Error('Archivio locale non disponibile');
+  let error;
+  await change(current=>{ try{mutation(current);}catch(failure){error=failure;throw failure;} });
+  if(error || storageError) throw error ?? Error(storageError);
+}
+function defaultDemoAssignment(current,{ add=false }={}) {
+  if (!add && demoBindings(current).some(row=>demoCanUse(row.instrument))) return;
+  const symbol=demoMarket.value || id;
+  if (!demoCanUse(symbol)) throw Error('Seleziona un mercato realmente disponibile sul conto demo.');
+  const interval=$('demo-frame').value || 'M5';
+  assignStrategy(current,{ key:BUILT_IN,instrument:symbol,frame:interval==='auto'?'M5':interval },Date.now());
+}
+$('demo-add-market').onclick=async()=>{
+  try {
+    await configureDemo(current=>defaultDemoAssignment(current,{add:true}));
+    $('demo-notice').textContent='Mercato assegnato alla strategia di catalogo.';
+  } catch(error) { $('demo-notice').textContent=error.message; }
+};
+let marketOptions='';
+const demoPanel=createDemoPanel({
+  page:document, get(){
+    const available=instruments.filter(item=>demoCanUse(item.id));
+    const key=available.map(item=>item.id).join('|');
+    if(key!==marketOptions) {
+      const current=demoMarket.value || id;
+      demoMarket.replaceChildren(...available.map(item=>new Option(item.id,item.id)));
+      if(available.some(item=>item.id===current)) demoMarket.value=current;
+      marketOptions=key;
+    }
+    demoStrategy.value=state.decisionMode ?? 'baseline';
+    const bindings=demoBindings(state).filter(row=>demoCanUse(row.instrument));
+    const plan=bindings.map(row=>{
+      const compiled=row.key===BUILT_IN?assistantCatalogue(state,row):lookup(state,row.key);
+      return row.instrument+' '+(compiled?.definition.frame ?? '')+' · '+(compiled?.name ?? compiled?.definition.name ?? 'Osservazione');
+    }).join(' / ');
+    return {account:brokerAccount,ready:marketSource==='ctrader' && sourceReady(), summary:brokerStatus.account,
+      visible:platform.visible() && platform.online() && !inBacktest(), plan,
+      assistant:state.config.enabled && !state.monitoring?.paused && modeOf(state)==='signals' ? state.demoAssistant : null,
+      signals:state.signals,exits:Object.values(state.demoPositions??{}).map(row=>row.exit).filter(Boolean)};
+  },
+  async choose(mode,risk) {
+    if(marketSource!=='ctrader' || !sourceReady()) throw Error('Collega cTrader demo.');
+    const generation=credentialVersion, at=Date.now();
+    await configureDemo(current=>{
+      if(generation!==credentialVersion) throw Error('Fonte o conto cambiati.');
+      defaultDemoAssignment(current);
+      if(!demoBindings(current).some(row=>demoCanUse(row.instrument) &&
+          (row.key===BUILT_IN ? assistantCatalogue(current,row) : lookup(current,row.key)))) {
+        throw Error('Seleziona almeno una strategia operativa per i mercati assegnati.');
+      }
+      if(mode==='prepare') return;
+      current.terminal.active=true;
+      current.terminal.activatedAt=at;
+      (current.monitoring ??= {}).paused=false;
+      updateExecution(current,{mode:'signals',halted:paperHalted(current)},at);
+      configure(current,{enabled:true},at);
+      current.demoAssistant={mode,risk,at};
+    });
+    if(mode!=='prepare') void refresh();
+  },
+  async stop() { await configureDemo(current=>{
+    current.demoAssistant=null;
+    if(current.terminal) current.terminal.active=false;
+    configure(current,{enabled:false},Date.now());
+  }); },
+  async record(event,trade) {
+    const generation=credentialVersion;
+    await configureDemo(current=>{
+      if(generation!==credentialVersion) return;
+      if(trade && trade.account===brokerAccount) {
+        const {result,signal,account}=trade;
+        (current.demoPositions ??= {})[result.positionId] ??= { id:result.positionId, account,
+          openedAt:result.openedAt ?? result.sentAt, symbol:signal.instrument, side:signal.type, frame:signal.frame,
+          custom:signal.demo.custom,catalogue:signal.demo.catalogue,policy:signal.demo.policy,
+          direction:signal.type==='BUY'?1:-1, risk:signal.demo.policy?.risk, atr:signal.demo.policy?.atr,
+          stop:result.stop,target:result.target,entry:{price:result.entry,at:result.openedAt ?? result.sentAt} };
+      }
+      recordAlert(current,{...event,types:[event.type]});
+    });
+    emitLocalAlerts();
+  }
+});
+setInterval(()=>{
+  if(!store || marketSource!=='ctrader' || !sourceReady() || !platform.visible() || inBacktest()) return;
+  if(liveTab==='home' || liveTab==='monitor' || state.demoAssistant) void demoPanel.sync().then(()=>demoPanel.tick());
+},6000);
+
 let portfolioAccount, portfolioTask, portfolioAttempt = 0;
 async function refreshPortfolio() {
   const panel = $('broker-portfolio');
@@ -1928,7 +2073,7 @@ async function refreshPortfolio() {
     const money = value => Number.isFinite(value) && data.currency ? value.toLocaleString('it-IT') + ' ' + data.currency : '—';
     const duration = row => row.openedAt > 0 ? Math.max(0, Math.floor((data.at - row.openedAt) / MINUTE)) + ' min' : '—';
     const price = value => Number.isFinite(value) ? String(value) : '—';
-    const items = [node('h2', 'cTrader demo · sola lettura'),
+    const items = [node('h2', brokerStatus.tradingAuthorized ? 'Pepperstone demo · dati broker' : 'cTrader demo · sola lettura'),
       node('p', 'Letto ' + date(data.at) + ' · Margine usato ' + money(data.usedMargin) + ' · Margine residuo derivato ' + money(free))];
     for (const [label, rows] of [['Posizioni aperte', data.positions], ['Ordini pendenti', data.orders], ['Esecuzioni di chiusura · ultimi 7 giorni', data.exits]]) {
       items.push(node('h3', label + (label.startsWith('Esecuzioni') && data.historyTruncated ? ' · storico parziale' : '')));
