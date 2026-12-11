@@ -38,8 +38,9 @@ function fakeRedis() {
     return Response.json({result});
   }};
 }
-function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false }={}) {
+function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false, omittedFlag=false, wrongAccountAuth=false }={}) {
   const writes=[], addresses=[], orders=[], positions=new Map(), deals=[];
+  const tradingAccountAuths=[];
   let next=500, ambiguousOnce=ambiguous;
   const symbols=[ {symbolId:12,symbolName:'XAUUSD',enabled:true,quoteAssetId:2},
     {symbolId:13,symbolName:'EURUSD',enabled:true,baseAssetId:1,quoteAssetId:2} ];
@@ -61,11 +62,15 @@ function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false
       if(payloadType===2149) {
         const scope=payload.accessToken==='trade-fixture';
         send(2150,{permissionScope:scope?'SCOPE_TRADE':'SCOPE_VIEW',ctidTraderAccount:[
-          {ctidTraderAccountId:account,brokerTitleShort:'Pepperstone',isLive:scope&&live},
+          {ctidTraderAccountId:account,brokerTitleShort:'Pepperstone',...(scope&&omittedFlag ? {} : {isLive:scope&&live})},
           ...(scope&&broad?[{ctidTraderAccountId:72,brokerTitleShort:'Pepperstone',isLive:true}]:[])]});
         return;
       }
-      if(payloadType===2102)return send(2103);
+      if(payloadType===2102) {
+        const trading=payload.accessToken==='trade-fixture';
+        if(trading) tradingAccountAuths.push(payload.ctidTraderAccountId);
+        return send(2103,trading&&wrongAccountAuth ? {ctidTraderAccountId:72} : {});
+      }
       if(payloadType===2114)return send(2115,{symbol:symbols});
       if(payloadType===2112)return send(2113,{asset:[{assetId:1,name:'EUR'},{assetId:2,name:'USD'}]});
       if(payloadType===2116)return send(2117,{symbol:rows});
@@ -110,12 +115,14 @@ function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false
       return send(2126,{executionType:3,position,deal:{positionId:position.positionId,filledVolume:payload.volume}});
     }
   }
-  return {Socket, writes, addresses, positions};
+  return {Socket, writes, addresses, positions, tradingAccountAuths};
 }
 async function fixture(t,flags={}) {
   const redis=fakeRedis(), wire=exchangeFixture(flags);
   const vault=createSessionVault(service.persistence,redis.fetch);
+  const diagnostics=[];
   const server=createBrokerServer(service,{
+    diagnostic:event=>diagnostics.push(event),
     vault,
     fetcher:async url=>{
       const trade=url.searchParams.get('code')==='trade-code';
@@ -148,7 +155,7 @@ async function fixture(t,flags={}) {
     return request('callback?code='+code+'&state='+url.searchParams.get('state'));
   }
   assert.equal((await grant('connect','view-code')).location,'/?broker=connected');
-  return { ...wire, request, grant, vault, redis };
+  return { ...wire, request, grant, vault, redis, diagnostics };
 }
 function entry(id,mode='manual',side='BUY') {
   const at=Date.now();
@@ -200,8 +207,27 @@ test('conti live, OAuth con più conti o quote obsolete fermano le scritture',as
     } else assert.equal(callback.location,'/?broker=denied');
     assert.equal(writes.length,0);
   });
-  assert.equal(demoAccounts({permissionScope:'SCOPE_TRADE',ctidTraderAccount:[
-    {ctidTraderAccountId:71,brokerTitleShort:'Pepperstone'}]},new Set([71]),71).length,0);
+  const [unverified] = demoAccounts({permissionScope:'SCOPE_TRADE',ctidTraderAccount:[
+    {ctidTraderAccountId:71,brokerTitleShort:'Pepperstone'}]},new Set([71]),71);
+  assert.equal(unverified.isLive,undefined);
+});
+
+test('OAuth trading: il flag demo omesso richiede la prova sul WebSocket demo prima di aggiornare il vault',async t=>{
+  for (const wrongAccountAuth of [false,true]) await t.test(wrongAccountAuth ? 'risposta conto diverso' : 'conto demo confermato',async child=>{
+    const ctx=await fixture(child,{omittedFlag:true,wrongAccountAuth});
+    const result=await ctx.grant('demo-authorize','trade-code');
+    assert.equal(result.location,wrongAccountAuth ? '/?broker=denied' : '/?broker=connected');
+    assert.ok(ctx.tradingAccountAuths.length);
+    assert.ok(ctx.tradingAccountAuths.every(id=>id===account));
+    assert.ok(ctx.addresses.every(url=>url===DEMO_ENDPOINT));
+    const control=(await ctx.request('demo-control')).data;
+    assert.equal(Boolean(control.permitted),!wrongAccountAuth);
+    if(!wrongAccountAuth) assert.equal(control.mode,null);
+    assert.equal(ctx.writes.length,0);
+    assert.ok(ctx.diagnostics.some(event=>event.step===(wrongAccountAuth ? 'demo-account-verification' : 'vault-write') &&
+      event.outcome===(wrongAccountAuth ? 'failure' : 'success')));
+    assert.doesNotMatch(JSON.stringify(ctx.diagnostics),/trade-fixture|refresh-fixture|trade-code/);
+  });
 });
 
 test('risposta persa dopo il SELL: journal ambiguo, nessun reinvio, riconciliazione da storico',async t=>{

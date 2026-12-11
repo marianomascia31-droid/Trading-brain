@@ -231,41 +231,60 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         }
         const state=nonce();
         pending.set(state,{expires:Date.now()+300000,tradingAccount:status.selected,id:session.id});
+        diagnostic({ phase:'oauth', step:'grant-request', scope:'trading', outcome:'success' });
         json(res,200,{ authorize:demoAuthorization(settings,state) },{'Set-Cookie':cookie(oauthCookie,state,300)});
         return;
       }
       if (action === 'callback' && req.method === 'GET') {
         const state = url.searchParams.get('state'), code = url.searchParams.get('code');
         const clear = cookie(oauthCookie, '', 0);
-        if ((!vault && active) || !pending.has(state) || !same(state, cookieValue(req, oauthCookie)) || !code || code.length > 2048) {
+        const upgrade = pending.get(state);
+        const callbackIssue = !upgrade ? 'state-missing-or-expired'
+          : !same(state, cookieValue(req, oauthCookie)) ? 'oauth-cookie-mismatch'
+          : url.searchParams.has('error') ? 'provider-denied'
+          : !code || code.length > 2048 ? 'invalid-code'
+          : !vault && active ? 'session-already-active' : null;
+        if (callbackIssue) {
+          diagnostic({ phase:'oauth', step:'callback', outcome:'failure', reason:callbackIssue });
           redirect(res, '/?broker=denied', [clear]); return;
         }
-        const upgrade=pending.get(state);
         pending.delete(state);
+        const scope = upgrade.tradingAccount ? 'trading' : 'accounts';
+        let step = 'session-binding';
         try {
-          const credentials = await exchangeToken(settings, { grant_type: 'authorization_code', code, redirect_uri: settings.redirect }, fetcher);
-          if (!vault && active) { redirect(res, '/?broker=denied', [clear]); return; }
+          let previous;
           if (upgrade.tradingAccount) {
-            const previous=await authenticatedSession(req);
+            previous=await authenticatedSession(req);
             if (!settings.executionEnabled || !vault || previous?.id!==upgrade.id || previous.tradingAccount ||
                 upgrade.tradingAccount!==settings.executionAccount) throw reauthorization();
-            const verification=sessionFactory(settings,credentials,{fetcher,tradingAccount:upgrade.tradingAccount});
+          }
+          step = 'token-exchange';
+          const credentials = await exchangeToken(settings, { grant_type: 'authorization_code', code, redirect_uri: settings.redirect }, fetcher);
+          diagnostic({ phase:'oauth', step, scope, outcome:'success' });
+          if (!vault && active) { redirect(res, '/?broker=denied', [clear]); return; }
+          if (upgrade.tradingAccount) {
+            step = 'demo-account-verification';
+            const verification=sessionFactory(settings,credentials,{fetcher,tradingAccount:upgrade.tradingAccount,diagnostic});
             try {
               const eligible=await verification.verify();
               if(eligible.length!==1 || eligible[0].id!==upgrade.tradingAccount || eligible[0].isLive!==false ||
                 eligible[0].scope!=='trading') throw reauthorization();
             } finally { verification.close(); }
+            diagnostic({ phase:'oauth', step, scope, outcome:'success' });
+            step = 'vault-write';
             const record=await vault.update(upgrade.id,saved=>{
               if(saved.tradingAccount || saved.selected!==upgrade.tradingAccount || saved.needsAuthorization) throw reauthorization();
               return { ...saved,tokens:credentials,tradingAccount:upgrade.tradingAccount };
             });
             previous.demo.close();
             restored.set(upgrade.id,durableSession(upgrade.id,record));
+            diagnostic({ phase:'oauth', step, scope, outcome:'success' });
             redirect(res,'/?broker=connected',[clear]);
             return;
           }
           const id = nonce();
           if (vault) {
+            step = 'demo-account-verification';
             const verification = sessionFactory(settings, credentials, { fetcher });
             let selected;
             try {
@@ -273,12 +292,17 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
               selected = eligible.length === 1 ? eligible[0].id : null;
             } finally { verification.close(); }
             const record = { tokens: credentials, selected };
+            step = 'vault-write';
             await vault.create(id, record);
             restored.set(id, durableSession(id, record));
           } else active = { id, expires: Date.now() + THIRTY_MINUTES, demo: sessionFactory(settings, credentials, { fetcher }) };
           redirect(res, '/?broker=connected', [clear, cookie(sessionCookie, vault ? vault.browserCookie(id) : id,
             vault ? SESSION_SECONDS : 43_200)]);
-        } catch { redirect(res, '/?broker=denied', [clear]); }
+        } catch (failure) {
+          const code = ['BROKER_REAUTH','BROKER_OAUTH','BROKER_STORE','BROKER_ACCESS'].includes(failure.code) ? failure.code : 'BROKER_UNAVAILABLE';
+          diagnostic({ phase:'oauth', step, scope, outcome:'failure', code });
+          redirect(res, '/?broker=denied', [clear]);
+        }
         return;
       }
       phase = 'vault';

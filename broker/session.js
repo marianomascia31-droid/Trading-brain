@@ -37,17 +37,19 @@ export function demoAccounts(result, allowed, tradingAccount = null) {
   return (result.ctidTraderAccount ?? []).filter(row => {
     const id = integer(row.ctidTraderAccountId);
     return id > 0 && allowed.has(id) && (tradingAccount ?
-      id === tradingAccount && row.isLive === false && /^pepperstone(?:\b|_)/i.test(row.brokerTitleShort ?? '') :
+      id === tradingAccount && (!Object.hasOwn(row, 'isLive') || row.isLive === false) &&
+        /^pepperstone(?:\b|_)/i.test(row.brokerTitleShort ?? '') :
       !Object.hasOwn(row, 'isLive') || row.isLive === false);
   }).map(row => ({ id: integer(row.ctidTraderAccountId), login: integer(row.traderLogin),
-    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80), ...(tradingAccount ? { isLive:false, scope:'trading' } : {}) }));
+    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80), ...(tradingAccount ? { scope:'trading' } : {}) }));
 }
 
 export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now,
   selected = null, tradingAccount = null, refresh = current => exchangeToken(settings, { grant_type: 'refresh_token', refresh_token: current.refresh }, fetcher),
   rememberAccount = async () => {}, diagnostic = () => {}
 } = {}) {
-  let tokens = credentials, chosen = settings.allowed.has(selected) ? selected : null, accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
+  let tokens = credentials, chosen = tradingAccount ?? (settings.allowed.has(selected) ? selected : null);
+  let accounts = [], mapped = {}, symbols = {}, quotes = {}, assets = new Map();
   let active = false, inFlight, timer, age = 0, closed = false, error = null, lastAccount;
   let fxPairs = {}, fxQuotes = {}, names = new Map(), portfolioJob, portfolioCache;
   let metadataJob, metadataDue = 0, metadataGeneration = 0;
@@ -160,7 +162,13 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
           await rememberAccount(null);
           chosen = null;
         }
-        if (chosen !== null) await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
+        if (chosen !== null) {
+          const confirmation = await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
+          if (tradingAccount) {
+            if (integer(confirmation?.ctidTraderAccountId) !== tradingAccount) throw reauthorization();
+            accounts = accounts.map(account => ({ ...account, isLive:false }));
+          }
+        }
       }
       let renewed = false;
       if (forceRefresh || now() + minute >= tokens.expiry) { await renew(); renewed = true; }
