@@ -26,22 +26,31 @@ export async function exchangeToken(settings, params, fetcher = globalThis.fetch
   return { access: result.accessToken, refresh: result.refreshToken, expiry: Date.now() + Number(result.expiresIn) * 1000 };
 }
 
+const grantFailure = reason => Object.assign(reauthorization(), { grantReason: reason });
+
 export function demoAccounts(result, allowed, tradingAccount = null) {
   const view = [0, '0', 'SCOPE_VIEW'].includes(result.permissionScope);
   const trade = [1, '1', 'SCOPE_TRADE'].includes(result.permissionScope);
-  if (!(tradingAccount ? trade : view)) throw Object.assign(new Error(tradingAccount ?
-    'Permesso di trading demo non confermato' : 'Autorizzazione cTrader in sola lettura non confermata'), { code: 'BROKER_REAUTH', status: 401 });
-  if (tradingAccount && result.ctidTraderAccount?.some(row => integer(row.ctidTraderAccountId) !== tradingAccount)) {
-    throw Object.assign(new Error('Seleziona soltanto il conto Pepperstone demo nella schermata OAuth'), { code:'BROKER_REAUTH', status:401 });
+  if (tradingAccount) {
+    if (!trade) throw grantFailure(view ? 'scope-view' : 'scope-missing-or-unknown');
+    const rows = result.ctidTraderAccount;
+    if (!Array.isArray(rows) || !rows.length) throw grantFailure('account-list-empty');
+    if (rows.some(row => integer(row?.ctidTraderAccountId) !== tradingAccount)) throw grantFailure('account-list-outside-demo-pin');
+    if (rows.length !== 1) throw grantFailure('account-list-duplicate');
+    const [row] = rows;
+    if (!allowed.has(tradingAccount)) throw grantFailure('account-outside-allowlist');
+    if (row.isLive === true) throw grantFailure('account-live');
+    if (Object.hasOwn(row, 'isLive') && row.isLive !== false) throw grantFailure('account-live-flag-invalid');
+    if (!/^pepperstone(?:\b|_)/i.test(row.brokerTitleShort ?? '')) throw grantFailure('broker-name-mismatch');
+    return [{ id: tradingAccount, login: integer(row.traderLogin),
+      broker: String(row.brokerTitleShort).slice(0, 80), scope:'trading' }];
   }
+  if (!view) throw Object.assign(new Error('Autorizzazione cTrader in sola lettura non confermata'), { code: 'BROKER_REAUTH', status: 401 });
   return (result.ctidTraderAccount ?? []).filter(row => {
     const id = integer(row.ctidTraderAccountId);
-    return id > 0 && allowed.has(id) && (tradingAccount ?
-      id === tradingAccount && (!Object.hasOwn(row, 'isLive') || row.isLive === false) &&
-        /^pepperstone(?:\b|_)/i.test(row.brokerTitleShort ?? '') :
-      !Object.hasOwn(row, 'isLive') || row.isLive === false);
+    return id > 0 && allowed.has(id) && (!Object.hasOwn(row, 'isLive') || row.isLive === false);
   }).map(row => ({ id: integer(row.ctidTraderAccountId), login: integer(row.traderLogin),
-    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80), ...(tradingAccount ? { scope:'trading' } : {}) }));
+    broker: String(row.brokerTitleShort ?? 'cTrader').slice(0, 80) }));
 }
 
 export function createDemoSession(settings, credentials, { protocol = demoProtocol, fetcher, now = Date.now,
@@ -165,7 +174,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
         if (chosen !== null) {
           const confirmation = await wire.ask('account', { ...accountPayload(), accessToken: tokens.access });
           if (tradingAccount) {
-            if (integer(confirmation?.ctidTraderAccountId) !== tradingAccount) throw reauthorization();
+            if (integer(confirmation?.ctidTraderAccountId) !== tradingAccount) throw grantFailure('demo-auth-account-mismatch');
             accounts = accounts.map(account => ({ ...account, isLive:false }));
           }
         }

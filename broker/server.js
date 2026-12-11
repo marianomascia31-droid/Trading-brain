@@ -300,7 +300,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
             vault ? SESSION_SECONDS : 43_200)]);
         } catch (failure) {
           const code = ['BROKER_REAUTH','BROKER_OAUTH','BROKER_STORE','BROKER_ACCESS'].includes(failure.code) ? failure.code : 'BROKER_UNAVAILABLE';
-          diagnostic({ phase:'oauth', step, scope, outcome:'failure', code });
+          diagnostic({ phase:'oauth', step, scope, outcome:'failure', code, reason:failure.grantReason });
           redirect(res, '/?broker=denied', [clear]);
         }
         return;

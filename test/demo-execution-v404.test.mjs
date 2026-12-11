@@ -225,9 +225,26 @@ test('OAuth trading: il flag demo omesso richiede la prova sul WebSocket demo pr
     if(!wrongAccountAuth) assert.equal(control.mode,null);
     assert.equal(ctx.writes.length,0);
     assert.ok(ctx.diagnostics.some(event=>event.step===(wrongAccountAuth ? 'demo-account-verification' : 'vault-write') &&
-      event.outcome===(wrongAccountAuth ? 'failure' : 'success')));
+      event.outcome===(wrongAccountAuth ? 'failure' : 'success') &&
+      event.reason===(wrongAccountAuth ? 'demo-auth-account-mismatch' : undefined)));
     assert.doesNotMatch(JSON.stringify(ctx.diagnostics),/trade-fixture|refresh-fixture|trade-code/);
   });
+});
+
+test('OAuth identifica la condizione che ha rifiutato il grant senza esporre i dati del conto',()=>{
+  const demo = {ctidTraderAccountId:71, brokerTitleShort:'Pepperstone', isLive:false};
+  for (const [permissionScope, rows, reason] of [
+    ['SCOPE_VIEW',[demo],'scope-view'],
+    [undefined,[demo],'scope-missing-or-unknown'],
+    ['SCOPE_TRADE',[],'account-list-empty'],
+    ['SCOPE_TRADE',[demo,{...demo,ctidTraderAccountId:72}],'account-list-outside-demo-pin'],
+    ['SCOPE_TRADE',[{...demo,isLive:true}],'account-live'],
+    ['SCOPE_TRADE',[{...demo,isLive:'false'}],'account-live-flag-invalid'],
+    ['SCOPE_TRADE',[{...demo,brokerTitleShort:'Other'}],'broker-name-mismatch']
+  ]) {
+    assert.throws(()=>demoAccounts({permissionScope,ctidTraderAccount:rows},new Set([71]),71),
+      {code:'BROKER_REAUTH',grantReason:reason});
+  }
 });
 
 test('risposta persa dopo il SELL: journal ambiguo, nessun reinvio, riconciliazione da storico',async t=>{
