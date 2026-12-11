@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.4");
+        settings.setUserAgentString(settings.getUserAgentString() + " TradingBrainAndroid/4.0.5");
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {

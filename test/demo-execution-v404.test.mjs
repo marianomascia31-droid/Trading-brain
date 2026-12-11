@@ -40,7 +40,7 @@ function fakeRedis() {
 }
 function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false, omittedFlag=false, wrongAccountAuth=false }={}) {
   const writes=[], addresses=[], orders=[], positions=new Map(), deals=[];
-  const tradingAccountAuths=[];
+  const tradingAccountAuths=[], positionDeals=[];
   let next=500, ambiguousOnce=ambiguous;
   const symbols=[ {symbolId:12,symbolName:'XAUUSD',enabled:true,quoteAssetId:2},
     {symbolId:13,symbolName:'EURUSD',enabled:true,baseAssetId:1,quoteAssetId:2} ];
@@ -87,6 +87,7 @@ function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false
       if(payloadType===2187)return send(2188,{positionUnrealizedPnL:[...positions.keys()].map(positionId=>({positionId,netUnrealizedPnL:0})),moneyDigits:2});
       if(payloadType===2133)return send(2134,{deal:deals,hasMore:false});
       if(payloadType===2175)return send(2176,{order:orders,hasMore:false});
+      if(payloadType===2179)return send(2180,{deal:positionDeals.filter(row=>row.positionId===payload.positionId),hasMore:false});
       if(payloadType===2139)return send(2140,{margin:payload.volume.map(volume=>({volume,buyMargin:1000,sellMargin:1000})),moneyDigits:2});
       assert.ok([2106,2110,2111].includes(payloadType),'messaggio noto '+payloadType);
       assert.equal(payload.ctidTraderAccountId,account);
@@ -100,6 +101,7 @@ function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false
         positions.set(id,position);
         const order={positionId:id,orderId,clientOrderId:payload.clientOrderId,orderStatus:2,executedVolume:payload.volume};
         orders.push(order);
+        positionDeals.push({dealId:orderId,positionId:id,filledVolume:payload.volume,dealStatus:'FILLED',commission:30,moneyDigits:2});
         if(ambiguousOnce) { ambiguousOnce=false; queueMicrotask(()=>this.close()); return; }
         send(2126,{executionType:2,order});
         return send(2126,{executionType:3,order,position});
@@ -112,6 +114,8 @@ function exchangeFixture({ live=false, broad=false, stale=false, ambiguous=false
       }
       if(payload.volume===position.tradeData.volume) positions.delete(position.positionId);
       else position.tradeData.volume-=payload.volume;
+      positionDeals.push({dealId:++next,positionId:position.positionId,filledVolume:payload.volume,dealStatus:'FILLED',
+        closePositionDetail:{grossProfit:120,swap:-10,commission:20,pnlConversionFee:5,moneyDigits:2,closedVolume:payload.volume}});
       return send(2126,{executionType:3,position,deal:{positionId:position.positionId,filledVolume:payload.volume}});
     }
   }
@@ -229,8 +233,7 @@ test('collaudo demo riservato al volume minimo, senza invii durante il preventiv
   await grant('demo-authorize','trade-code');
   assert.equal((await request('portfolio?account='+account)).status,200);
   assert.equal((await request('demo-collaudo-preview',{symbol:'XAU/USD',side:'BUY'})).status,409);
-  await request('demo-arm',{mode:'manual',confirm:true});
-  const plan=await request('demo-collaudo-preview',{symbol:'XAU/USD',side:'BUY'});
+  const plan=await request('demo-collaudo-preview',{symbol:'XAU/USD',side:'BUY',confirmManual:true});
   assert.equal(plan.status,200,JSON.stringify(plan.data));
   assert.equal(plan.data.volumeUnits,1);
   assert.equal(plan.data.purpose,'collaudo-demo');
@@ -242,9 +245,18 @@ test('collaudo demo riservato al volume minimo, senza invii durante il preventiv
   assert.equal(fill.data.purpose,'collaudo-demo');
   assert.equal(writes[0].payload.volume,100);
   assert.match(writes[0].payload.clientOrderId,/^collaudo-/);
-  const closed=await request('demo-order',{id:'close-collaudo-fixture',action:'close',positionId:fill.data.positionId});
+  const opened=await request('demo-collaudo-result',{id:plan.data.id});
+  assert.equal(opened.data.state,'open');
+  assert.equal(opened.data.positionId,fill.data.positionId);
+  assert.equal((await request('demo-collaudo-close',{id:plan.data.id})).status,409);
+  assert.equal(writes.length,1);
+  const closed=await request('demo-collaudo-close',{id:plan.data.id,confirmClose:true});
   assert.equal(closed.data.status,'accepted');
   assert.equal((await request('portfolio?account='+account)).data.positions.length,0);
+  const reconciled=await request('demo-collaudo-result',{id:plan.data.id});
+  assert.equal(reconciled.data.state,'closed');
+  assert.equal(reconciled.data.commission,0.5);
+  assert.ok(Math.abs(reconciled.data.net-0.55)<1e-8);
 });
 
 test('il protocollo rifiuta un comando per un conto estraneo prima di aprire il WebSocket',async()=>{

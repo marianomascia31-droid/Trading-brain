@@ -326,7 +326,8 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       authenticated.expires = Date.now() + THIRTY_MINUTES;
       const demo = authenticated.demo;
-      if (['demo-control','demo-arm','demo-stop','demo-order','demo-reconcile','demo-collaudo-preview'].includes(action)) {
+      if (['demo-control','demo-arm','demo-stop','demo-order','demo-reconcile',
+        'demo-collaudo-preview','demo-collaudo-result','demo-collaudo-close'].includes(action)) {
         try { await executionAction({action,req,res,json,session:authenticated,vault,settings}); }
         catch (failure) {
           const status=[400,401,403,404,409,422,429,503,504].includes(failure.status)?failure.status:409;

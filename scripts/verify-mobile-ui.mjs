@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createBrokerServer, readSettings } from '../broker/server.js';
 
 const terminalOnly = process.env.TERMINAL_ONLY === '1';
+const collaudoOnly = process.env.COLLAUDO_ONLY === '1';
 const realNow = Date.now.bind(Date);
 let testOffset = 0, terminalBid = 2300.5;
 if (terminalOnly) Date.now = () => realNow() + testOffset;
@@ -159,6 +160,46 @@ try {
   await evaluate("document.getElementById('broker-source').value='ctrader';document.getElementById('broker-source').dispatchEvent(new Event('change'))");
   await until("document.getElementById('app-connection').textContent.includes('cTrader')");
 
+  if (collaudoOnly) {
+    await walk('home');
+    await until("document.getElementById('demo-facts').textContent.includes('Equity')");
+    await evaluate(`(() => {
+      const fetchBroker = window.fetch;
+      const id = 'collaudo-fixture-405';
+      window.writes = 0;
+      window.fetch = async (path,options) => {
+        const action = String(path).split('/api/broker/demo-')[1];
+        if (!action) return fetchBroker(path,options);
+        const data = options?.body ? JSON.parse(options.body) : {};
+        if (action==='control') return Response.json({configured:true,permitted:true,account:101,orders:[]});
+        if (action==='collaudo-preview') return Response.json({id,symbol:data.symbol,side:data.side,
+          volumeUnits:1,reference:2300,stop:2299,target:2301,margin:15,cash:2,expiresAt:Date.now()+60000});
+        if (action==='order' && data.confirmCollaudo===true && data.id===id) { window.writes++; return Response.json({status:'accepted'}); }
+        if (action==='collaudo-close' && data.confirmClose===true && data.id===id) { window.writes++; return Response.json({status:'accepted'}); }
+        if (action==='collaudo-result') return Response.json(window.writes===2 ?
+          {state:'closed',positionId:555,net:.55,gross:1.2,swap:-.1,commission:.5,conversionFee:.05,opening:{status:'accepted'}} :
+          {state:'open',positionId:555,volumeUnits:1,entry:2300,stop:2299,target:2301,opening:{status:'accepted'}});
+        throw Error('Richiesta inattesa: '+action);
+      };
+    })()`);
+    await evaluate("document.getElementById('demo-collaudo').click()");
+    await until("document.getElementById('demo-collaudo-status').textContent.includes('verificato')");
+    await evaluate("const form=document.getElementById('demo-collaudo-form'); form.elements.side.value='BUY'; form.requestSubmit()");
+    await until("document.getElementById('demo-collaudo-status').textContent.includes('margine')");
+    await evaluate("document.querySelector('#demo-collaudo-actions button').click()");
+    assert.equal(await evaluate('window.writes'),0);
+    await evaluate("document.getElementById('demo-confirm-yes').click()");
+    await until("document.getElementById('demo-collaudo-status').textContent.includes('Posizione broker 555')");
+    await evaluate("[...document.querySelectorAll('#demo-collaudo-actions button')].find(x=>x.textContent==='Chiudi collaudo').click()");
+    assert.equal(await evaluate('window.writes'),1);
+    await evaluate("document.getElementById('demo-confirm-yes').click()");
+    await until("document.getElementById('demo-collaudo-status').textContent.includes('P&L netto')");
+    assert.equal(await evaluate('window.writes'),2);
+    assert.deepEqual(exceptions, []);
+    console.log('Collaudo UI Chromium: preventivo, doppia conferma, posizione e P&L.');
+  }
+
+  if (!collaudoOnly) {
   if (!terminalOnly && !process.env.PRESETS_ONLY) {
     await walk('home');
     await until("document.getElementById('demo-facts').textContent.includes('Equity')");
@@ -411,6 +452,7 @@ try {
   }
   assert.deepEqual(exceptions, []);
   console.log(process.env.LAYOUT_ONLY ? 'Collaudo visuale completato.' : 'Sei preset e relativi ZIP completati.');
+  }
   }
 
 } finally {

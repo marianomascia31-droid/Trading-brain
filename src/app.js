@@ -1992,6 +1992,7 @@ const demoPanel=createDemoPanel({
       return row.instrument+' '+(compiled?.definition.frame ?? '')+' · '+(compiled?.name ?? compiled?.definition.name ?? 'Osservazione');
     }).join(' / ');
     return {account:brokerAccount,ready:marketSource==='ctrader' && sourceReady(), summary:brokerStatus.account,
+      demoSymbols:available.map(item=>item.id),
       visible:platform.visible() && platform.online() && !inBacktest(), plan,
       assistant:state.config.enabled && !state.monitoring?.paused && modeOf(state)==='signals' ? state.demoAssistant : null,
       signals:state.signals,exits:Object.values(state.demoPositions??{}).map(row=>row.exit).filter(Boolean)};

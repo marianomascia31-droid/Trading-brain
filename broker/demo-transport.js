@@ -112,6 +112,40 @@ export function confirmedBrokerOrder(command, request, position, order) {
 
 export function createDemoTransport(demo, journal, { clock = Date.now, ensureArm = async () => {} } = {}) {
   const read = (account, key, args) => demo.executionRead(account.id,key,args);
+  async function collaudoResult(account, saved) {
+    const positionId = saved.positionId;
+    const snapshot = await read(account,'reconcile');
+    const position = (snapshot.position ?? []).find(row=>integer(row.positionId)===positionId && openPosition(row));
+    if(position) return {state:'open',positionId,entry:position.price,stop:position.stopLoss,target:position.takeProfit,
+      volumeUnits:integer(position.tradeData?.volume)/100};
+    const result = await read(account,'positionDeals',{positionId,fromTimestamp:Math.max(0,saved.sentAt-1000),toTimestamp:clock()});
+    const pending = {state:'awaiting-history',positionId};
+    if (result.hasMore!==false || !Array.isArray(result.deal)) return pending;
+    const trades=new Map();
+    for (const deal of result.deal) {
+      if (integer(deal.positionId)!==positionId) return pending;
+      if (![2,3,'2','3','FILLED','PARTIALLY_FILLED'].includes(deal.dealStatus)) continue;
+      const id=integer(deal.dealId);
+      if (!(id>0)) return pending;
+      trades.set(id,deal);
+    }
+    let opened=0, closed=0, gross=0, swap=0, commission=0, conversionFee=0;
+    for(const deal of trades.values()){
+      const close=deal.closePositionDetail;
+      const volume=integer(close?.closedVolume??deal.filledVolume);
+      const fee=close ? money(close.commission,close.moneyDigits) : money(deal.commission,deal.moneyDigits);
+      if (!(volume>0) || fee===null) return pending;
+      commission+=Math.abs(fee);
+      if(!close) { opened+=volume; continue; }
+      const profit=money(close.grossProfit,close.moneyDigits), overnight=money(close.swap,close.moneyDigits);
+      const conversion=close.pnlConversionFee==null ? 0 : money(close.pnlConversionFee,close.moneyDigits);
+      if ([profit,overnight,conversion].some(value=>value===null)) return pending;
+      closed+=volume; gross+=profit; swap+=overnight; conversionFee+=Math.abs(conversion);
+    }
+    if (!(opened>0 && opened===closed && opened===saved.filledVolume)) return pending;
+    return {state:'closed',positionId,volumeUnits:closed/100,currency:'EUR',gross,swap,commission,conversionFee,
+      net:gross+swap-commission-conversionFee};
+  }
   async function prepare(account, command) {
     const id = account.id, started = clock();
     const [positions, information] = await Promise.all([read(account,'reconcile'),read(account,'trader')]);
@@ -231,7 +265,7 @@ export function createDemoTransport(demo, journal, { clock = Date.now, ensureArm
     return { status:'accepted',brokerId:integer(event?.order?.orderId),positionId:command.positionId ?? null,
       verifiedState:true, brokerExecution:Boolean(related && positive(integer(event.deal?.filledVolume))),filledVolume:related?integer(event.deal?.filledVolume):null };
   }
-  return { prepare, lookup,
+  return { prepare, lookup, collaudoResult,
     collaudoIntent(account,key,side) {
       required(['BUY','SELL'].includes(side),'Direzione del collaudo assente');
       const at=clock();

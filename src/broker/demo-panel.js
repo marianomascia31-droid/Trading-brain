@@ -11,6 +11,7 @@ export function createDemoPanel({ page, get, choose, stop, record, clock=Date.no
   const make = (tag,text) => Object.assign(page.createElement(tag),{textContent:text});
   const button = (text,run) => Object.assign(make('button',text),{type:'button',onclick:run});
   let state={}, portfolio, account, observedAt=0, busy=false, loading=false, selection=null, sessionFault=false, activation=0;
+  let collaudoAccount=null, collaudoPlan=null, collaudoId=null;
   const attempts = new Set(), unresolved = new Map(), notified = new Set();
   const notice = text => { $('demo-notice').textContent=text; };
   async function call(path, body) {
@@ -36,6 +37,116 @@ export function createDemoPanel({ page, get, choose, stop, record, clock=Date.no
     $('demo-confirm-yes').onclick=()=>{ form.close(); void run(onApprove); };
     form.showModal();
   }
+  const collaudoDialog=$('demo-collaudo-dialog'), collaudoForm=$('demo-collaudo-form');
+  const collaudoStatus=text=>{ $('demo-collaudo-status').textContent=text; };
+  const collaudoActions=()=> $('demo-collaudo-actions');
+  const euros=value=>Number.isFinite(value) ? new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}).format(value) : '—';
+  async function collaudoRun(action) {
+    if(busy) return;
+    await run(async()=>{
+      try { await action(); } catch(error) { collaudoStatus(error.message); }
+    });
+  }
+  function verifyCollaudoAccount() {
+    const current=get();
+    if(!current.ready || current.account!==collaudoAccount) throw Error('Conto Pepperstone Demo cambiato. Riapri il collaudo.');
+    return current;
+  }
+  async function loadCollaudo() {
+    verifyCollaudoAccount();
+    let result;
+    try { result=await call('collaudo-result',{id:collaudoId}); }
+    catch(error) {
+      if(error.status!==404) throw error;
+      verifyCollaudoAccount();
+      collaudoId=null;
+      collaudoForm.hidden=false;
+      collaudoActions().replaceChildren();
+      collaudoStatus('Nessun ordine registrato per questo preventivo. Puoi prepararne uno nuovo.');
+      return;
+    }
+    verifyCollaudoAccount();
+    const items=[button('Aggiorna dal broker',()=>collaudoRun(loadCollaudo))];
+    if(result.state==='open'){
+      const position=result.positionId;
+      const protection=result.opening.status==='unprotected' ? ' · Verifica subito le protezioni in cTrader' : '';
+      collaudoStatus('Posizione broker '+position+' · '+result.volumeUnits+' unità · ingresso '+price(result.entry)+
+        ' · SL '+price(result.stop)+' · TP '+price(result.target)+protection);
+      if(result.closing?.status!=='unconfirmed') items.push(button('Chiudi collaudo',()=>dialog(
+        'Conferma chiusura Pepperstone Demo','Chiudi la posizione broker '+position+'?',
+        ()=>collaudoAction(()=>call('collaudo-close',{id:collaudoId,confirmClose:true})))));
+    } else if(result.state==='closed'){
+      collaudoForm.hidden=false;
+      collaudoStatus('Posizione '+result.positionId+' chiusa · P&L netto '+euros(result.net)+' · lordo '+euros(result.gross)+
+        ' · swap '+euros(result.swap)+' · commissioni '+euros(result.commission)+' · conversione '+euros(result.conversionFee));
+    } else if(result.state==='awaiting-history'){
+      collaudoStatus('Posizione assente tra le aperte. In attesa delle esecuzioni complete per il P&L.');
+    } else {
+      if(result.state==='rejected') collaudoForm.hidden=false;
+      collaudoStatus(labels[result.state] ?? 'Stato ordine in attesa di riconciliazione.');
+    }
+    const ambiguous=result.closing?.status==='unconfirmed' ? result.closing.id :
+      result.opening.status==='unconfirmed' ? result.opening.id : null;
+    if(ambiguous) items.push(button('Riconcilia ordine',()=>collaudoRun(
+      ()=>collaudoAction(()=>call('reconcile',{id:ambiguous})))));
+    collaudoActions().replaceChildren(...items);
+  }
+  async function collaudoAction(action) {
+    verifyCollaudoAccount();
+    collaudoActions().replaceChildren(button('Aggiorna dal broker',()=>collaudoRun(loadCollaudo)));
+    try { await action(); } catch(error) {
+      collaudoStatus(error.message+' · Verifica il registro prima di un nuovo preventivo.');
+      return;
+    }
+    await loadCollaudo();
+  }
+  $('demo-collaudo').onclick=()=>{
+    if(busy || collaudoDialog.open) return;
+    collaudoDialog.showModal();
+    void collaudoRun(async()=>{
+      const current=get();
+      if(collaudoAccount!==current.account) { collaudoPlan=null; collaudoId=null; }
+      collaudoAccount=current.account;
+      collaudoForm.hidden=true;
+      collaudoActions().replaceChildren();
+      verifyCollaudoAccount();
+      const control=await call('control');
+      verifyCollaudoAccount();
+      if(!control.permitted){
+        collaudoStatus('La sessione Pepperstone è in sola lettura.');
+        if(control.consentRequired) collaudoActions().append(button('Autorizza trading demo',()=>$('demo-oauth').click()));
+        return;
+      }
+      collaudoId=(control.orders??[]).find(row=>row.purpose==='collaudo-demo')?.id ?? collaudoId;
+      collaudoForm.elements.symbol.replaceChildren(...current.demoSymbols.map(symbol=>new Option(symbol,symbol)));
+      if(collaudoId) await loadCollaudo();
+      else {
+        collaudoForm.hidden=false;
+        collaudoStatus('Conto Pepperstone Demo verificato. Scegli strumento e direzione.');
+      }
+    });
+  };
+  collaudoForm.onsubmit=event=>{
+    event.preventDefault();
+    void collaudoRun(async()=>{
+      verifyCollaudoAccount();
+      collaudoActions().replaceChildren();
+      const plan=await call('collaudo-preview',{symbol:collaudoForm.elements.symbol.value,
+        side:collaudoForm.elements.side.value,confirmManual:true});
+      verifyCollaudoAccount();
+      collaudoPlan=plan;
+      const detail=plan.symbol+' '+plan.side+' · '+plan.volumeUnits+' unità · ingresso indicativo '+price(plan.reference)+
+        ' · SL '+price(plan.stop)+' · TP '+price(plan.target)+' · margine '+euros(plan.margin)+' · rischio '+euros(plan.cash);
+      collaudoStatus(detail+' · Scade alle '+new Date(plan.expiresAt).toLocaleTimeString('it-IT'));
+      collaudoActions().append(button('Conferma apertura…',()=>dialog('Apri collaudo Pepperstone Demo',detail,async()=>{
+        if(collaudoPlan!==plan || clock()>=plan.expiresAt) throw Error('Preventivo scaduto. Preparane uno nuovo.');
+        collaudoId=plan.id;
+        collaudoForm.hidden=true;
+        collaudoPlan=null;
+        await collaudoAction(()=>call('order',{id:plan.id,confirmCollaudo:true}));
+      })));
+    });
+  };
   async function run(action) {
     if (busy) return;
     busy=true;

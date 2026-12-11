@@ -351,6 +351,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
     </div>
     <button id="demo-oauth" type="button" hidden>Autorizza trading demo</button>
     <button id="demo-refresh" type="button">Riconcilia conto</button>
+    <button id="demo-collaudo" type="button">Collaudo demo</button>
     <button type="button" data-route="connection">Connessione</button>
     <p id="demo-notice" role="status"></p>
     <div id="demo-actions"></div>
@@ -362,6 +363,16 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
       <button type="button" data-route="terminal">Gestisci assegnazioni</button>
     </div></details>
   </section>
+  <dialog id="demo-collaudo-dialog" class="mobile-sheet" aria-labelledby="demo-collaudo-title">
+    <div class="sheet-heading"><h2 id="demo-collaudo-title">Collaudo Pepperstone Demo</h2><form method="dialog"><button aria-label="Chiudi collaudo">×</button></form></div>
+    <p id="demo-collaudo-status" role="status"></p>
+    <form id="demo-collaudo-form" class="terminal-fields">
+      <label>Strumento <select name="symbol" required></select></label>
+      <label>Direzione <select name="side" required><option value="">Scegli</option><option>BUY</option><option>SELL</option></select></label>
+      <button type="submit">Prepara preventivo</button>
+    </form>
+    <div id="demo-collaudo-actions"></div>
+  </dialog>
   <details class="prof-card"><summary>Paper, watchlist e strumenti</summary>
   <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p><p id="home-broker-metrics"></p></div><button type="button" data-route="connection"><span>Apri</span></button></article>
   <article class="equity-card" id="home-paper-metrics" hidden>

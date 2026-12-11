@@ -1,6 +1,7 @@
 import { accountJournal } from './demo-journal.js';
 import { createDemoOms, demoAvailability } from './demo-oms.js';
 import { createDemoTransport } from './demo-transport.js';
+import { createHash } from 'node:crypto';
 
 const refuse = (message,status=409) => { throw Object.assign(new Error(message), { status }); };
 async function body(req) {
@@ -48,6 +49,21 @@ export async function executionAction({ action, req, res, json, session, vault, 
       mode:arm?.mode ?? null, until:arm?.until ?? null,
       orders:Object.entries(record.orders).slice(-40).reverse().map(([id,item])=>publicRecord(id,item)) });
   }
+  const collaudoOpening = record => {
+    const saved=Object.hasOwn(record.orders,input.id) ? record.orders[input.id] : null;
+    if(saved?.command?.purpose!=='collaudo-demo' || saved.command.account!==account) refuse('Collaudo demo non trovato',404);
+    return saved;
+  };
+  if(action==='demo-collaudo-result' && req.method==='POST'){
+    const record=await vault.readExecutionAccount(account);
+    const opening=collaudoOpening(record);
+    const closeId='close-check-'+createHash('sha256').update(input.id).digest('hex');
+    const exit=record.orders[closeId];
+    const result=opening.positionId && ['accepted','partial','unprotected'].includes(opening.status) ?
+      await createDemoTransport(session.demo,null,{clock}).collaudoResult(identity,opening) : {state:opening.status};
+    return json(res,200,{ ...result, opening:publicRecord(input.id,opening),
+      ...(exit ? {closing:publicRecord(closeId,exit)} : {}) });
+  }
   return vault.executionAccount(account,async(record,save,assertLease)=>{
     if(action==='demo-arm' && req.method==='POST'){
       if(input.confirm!==true || !['manual','automatic'].includes(input.mode)) refuse('Conferma esplicita per la modalità demo richiesta',400);
@@ -62,12 +78,30 @@ export async function executionAction({ action, req, res, json, session, vault, 
     const oms=createDemoOms({ journal,transport,verifiedAccount:()=>identity,enabled:true,clock });
     if(action==='demo-collaudo-preview' && req.method==='POST'){
       const arm=await armed(record);
-      if(arm?.mode!=='manual') refuse('Avvia Demo con conferma per preparare il collaudo');
+      if(arm?.mode!=='manual') {
+        if(input.confirmManual!==true || arm?.mode==='automatic' ||
+            (record.arm?.mode==='automatic' && record.arm.until>clock() &&
+              record.arm.fence===await vault.executionFence(account))) {
+          refuse('Ferma la modalità automatica o conferma la preparazione manuale del collaudo');
+        }
+        record.arm={mode:'manual',session:session.id,until:clock()+900000,fence:await vault.executionFence(account)};
+        await save();
+      }
+      const manualArm=await armed(record);
+      if(manualArm?.mode!=='manual') refuse('Avvio manuale interrotto');
       const intent=transport.collaudoIntent(identity,input.symbol,input.side);
       const preview=await oms.previewCollaudo(intent);
-      record.collaudo={session:session.id,armUntil:arm.until,intent};
+      record.collaudo={session:session.id,armUntil:manualArm.until,intent};
       await save();
       return json(res,200,preview);
+    }
+    if(action==='demo-collaudo-close' && req.method==='POST'){
+      const opening=collaudoOpening(record);
+      if(input.confirmClose!==true || !Number.isSafeInteger(opening.positionId) ||
+          !['accepted','partial','unprotected'].includes(opening.status)) refuse('Conferma esplicita per la chiusura del collaudo richiesta');
+      const id='close-check-'+createHash('sha256').update(input.id).digest('hex');
+      const result=await oms.execute({id,action:'close',positionId:opening.positionId});
+      return json(res,result.status==='unconfirmed' ? 202 : 200,publicRecord(id,result));
     }
     if(action==='demo-order' && req.method==='POST'){
       if(typeof input.id!=='string') refuse('Identificativo comando obbligatorio',400);

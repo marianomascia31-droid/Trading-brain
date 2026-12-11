@@ -393,7 +393,7 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     },
     async executionRead(id, kind, options = {}) {
       if (id !== tradingAccount || id !== settings.executionAccount ||
-          !['trader','reconcile','pnl','deals','orders','margin'].includes(kind)) throw reauthorization();
+          !['trader','reconcile','pnl','deals','orders','margin','positionDeals'].includes(kind)) throw reauthorization();
       return recoverRead(async () => {
         if (closed || chosen !== id || !active) throw reauthorization();
         const value = await wire.ask(kind, { ...options, ctidTraderAccountId:id });
