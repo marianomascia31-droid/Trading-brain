@@ -137,9 +137,13 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
         ['Strumento', spec?.name ?? mark.instrument], ['Tipo di ingresso', info.entryType ?? 'Riferimento del segnale'],
         ['Intervallo di ingresso', range ? range.map(price).join(' – ') : '—'],
         ['Quotazione eseguibile osservata', price(brokerPrice)], ['Spread al segnale', price(info.spread)],
-        ['Commissione stimata per lotto/lato', money(info.commission)], ['Rischio effettivo stimato sul capitale paper', Number.isFinite(info.riskPercent) ? info.riskPercent.toFixed(2) + '%' : '—'],
+        ['Commissione stimata per lotto/lato', money(info.commission)], [info.brokerSized?'Rischio stimato demo':'Rischio stimato paper', Number.isFinite(info.riskPercent) ? info.riskPercent.toFixed(2) + '%' : '—'],
         ...((info.targets ?? []).length > 1 ? info.targets.map((value, i) => ['TP' + (i + 1), price(value)]) : []),
         ['Regime', mark.regime ?? '—'], ['Validità massima', date(expiry)], ['ID', mark.id]];
+      card.append(make('p','Ingresso di riferimento '+price(mark.reference)+' · '+(info.lots??'—')+' lotti'),
+        make('p','SL '+price(stop)+' · TP '+price(take)+' · R/R '+(info.ratio?.toFixed(2)??'—')),
+        make('p','Scadenza '+date(expiry)+' · '+(strategyReason(mark.reason)||'Motivazione non registrata')));
+      if (info.issue) card.append(make('small',info.issue));
       const details = make('details', '');
       details.dataset.signal = mark.id;
       details.open = mark === requested || [...target.querySelectorAll('details[open]')].some(item => item.dataset.signal === mark.id);

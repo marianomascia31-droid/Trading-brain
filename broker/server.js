@@ -7,8 +7,7 @@ import { exchangeToken, createDemoSession } from './session.js';
 import { integer, SYMBOLS } from './model.js';
 import { PERIODS } from './protocol.js';
 import { macroFeed } from './macro.js';
-import { executionAction } from './demo-api.js';
-import { demoAuthorization, demoAvailability } from './demo-oms.js';
+import { demoAuthorization } from './demo-oms.js';
 import { createSessionVault, reauthorization, SESSION_SECONDS } from './vault.js';
 
 const PREFIX = '/api/broker/';
@@ -69,7 +68,7 @@ export function readSettings(env = process.env) {
     throw new BrokerConfigurationError('Trasporto demo richiede HTTPS, vault e CTRADER_EXECUTION_ACCOUNT nella allowlist');
   }
   return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback', enabled: true,
-    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, executionEnabled:executionFlag==='true', executionAccount, ...(persistence ? { persistence } : {}) };
+    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, executionEnabled:false, executionAccount, ...(persistence ? { persistence } : {}) };
 }
 
 export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot,
@@ -177,19 +176,16 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         return;
       }
       if (url.pathname === '/api/demo/status' && req.method === 'GET') {
-        json(res,200,demoAvailability,{'Cache-Control':'no-store'});
+        json(res,200,{readOnly:true,executionEnabled:false},{'Cache-Control':'no-store'});
         return;
       }
       if (url.pathname === '/api/intelligence/macro' && req.method === 'GET') {
         json(res, 200, await readMacro(), { 'Cache-Control': 'no-store' });
         return;
       }
-      if (['/demo-collaudo','/demo-collaudo.js'].includes(url.pathname) && req.method === 'GET') {
-        const script = url.pathname.endsWith('.js');
-        const page = await readFile(new URL(script ? './collaudo.js' : './collaudo.html',import.meta.url));
-        res.writeHead(200,{ 'Content-Type':script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8','Cache-Control':'no-store',
-          'Content-Security-Policy':"default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'" });
-        res.end(page);
+      // Includes legacy clients and pre-existing trading grants.
+      if (url.pathname.startsWith(PREFIX+'demo-') || url.pathname.startsWith('/demo-collaudo')) {
+        json(res,403,{error:'Trading Brain in sola lettura. Usa cTrader per gestire gli ordini.'});
         return;
       }
       if (!url.pathname.startsWith(PREFIX)) {
@@ -326,15 +322,6 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       authenticated.expires = Date.now() + THIRTY_MINUTES;
       const demo = authenticated.demo;
-      if (['demo-control','demo-arm','demo-stop','demo-order','demo-reconcile',
-        'demo-collaudo-preview','demo-collaudo-result','demo-collaudo-close'].includes(action)) {
-        try { await executionAction({action,req,res,json,session:authenticated,vault,settings}); }
-        catch (failure) {
-          const status=[400,401,403,404,409,422,429,503,504].includes(failure.status)?failure.status:409;
-          json(res,status,{error:failure.message,code:failure.code ?? 'DEMO_UNAVAILABLE'});
-        }
-        return;
-      }
       if (action === 'status' && req.method === 'GET') {
         const deferred = req.headers.prefer === 'respond-async';
         const status = await demo.status({ deferred });
@@ -347,7 +334,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
         }
         json(res, 200, { configured: true, authorized: !status.needsAuthorization, ...status,
           ...(authenticated.tradingAccount && status.selected===authenticated.tradingAccount && status.connected ?
-            { tradingAuthorized:true, executionEnabled:Boolean(settings.executionEnabled) } : {}),
+            { tradingAuthorized:false, executionEnabled:false, readOnly:true } : {}),
           ...(vault ? { persistent: true } : {}) }, cookies);
       } else if (action === 'disconnect' && req.method === 'POST') {
         if (vault) {

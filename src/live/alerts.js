@@ -2,16 +2,16 @@ import { strategyLabel, strategyReason } from '../strategies/names.js';
 import { dayKey } from '../capital/daily.js';
 
 export const ALERT_TYPES = {
-  brokerOpen:'Apertura Pepperstone confermata', brokerClose:'Chiusura Pepperstone riconciliata', brokerStop:'STOP LOSS Pepperstone confermato', brokerTarget:'TAKE PROFIT Pepperstone confermato', brokerConnection:'Connessione Pepperstone',
+  brokerChange:'Posizione demo aggiornata', brokerOpen:'Apertura Pepperstone confermata', brokerClose:'Chiusura Pepperstone riconciliata', brokerStop:'STOP LOSS Pepperstone confermato', brokerTarget:'TAKE PROFIT Pepperstone confermato', brokerConnection:'Connessione Pepperstone',
   test: 'Notifica di prova', available: 'Ingresso valutabile', expired: 'Segnale scaduto', outside: 'Prezzo fuori dall’intervallo',
-  buy: 'APRI BUY', sell: 'APRI SELL', close: 'CHIUDI', stop: 'STOP LOSS',
+  buy: 'Segnale BUY', sell: 'Segnale SELL', close: 'CHIUDI', stop: 'STOP LOSS',
   entry:'Ingresso paper', connection:'Connessione ripristinata', halt:'Arresto ingressi',
   target: 'TAKE PROFIT', macro: 'Evento macro imminente', forming: 'Setup in formazione', invalidated: 'SEGNALE INVALIDATO',
   goal: 'Obiettivo giornaliero raggiunto', loss: 'Limite di perdita raggiunto', feed: 'Feed obsoleto o non disponibile'
 };
 
 export function alertSettings(options = {}) {
-  const types = [...new Set(options.types ?? ['buy', 'sell', 'entry', 'close', 'stop', 'target', 'invalidated', 'brokerOpen', 'brokerClose', 'brokerStop', 'brokerTarget', 'brokerConnection', 'goal', 'loss', 'feed'])];
+  const types = [...new Set(options.types ?? ['buy', 'sell', 'entry', 'close', 'stop', 'target', 'invalidated', 'brokerOpen', 'brokerClose','brokerChange', 'brokerStop', 'brokerTarget', 'brokerConnection', 'goal', 'loss', 'feed'])];
   if (types.some(type => !Object.hasOwn(ALERT_TYPES, type) || type === 'test')) throw new RangeError('Tipo di avviso non valido');
   return { types, local: Boolean(options.local) };
 }
@@ -44,8 +44,8 @@ export function tradeAlert(root, signal, position, estimate) {
     frame: signal.frame, direction: closing ? position.direction > 0 ? 'BUY' : 'SELL' : signal.type, strategy: position.setup?.name ?? 'Baseline V2', reference,
     stop: position.stop ?? plan?.stop ?? (reference == null || !position.atr ? null : reference - 1.5 * position.direction * position.atr),
     target: position.target ?? plan?.target ?? (reference == null || !position.atr ? null : reference + 3 * position.direction * position.atr),
-    score: entry?.score ?? null, risk: position.capitalPlan?.initialRisk ?? estimate?.initialRisk ?? null,
-    riskUnit: 'EUR', riskReason: estimate?.reason ?? null, theoretical: !position.entry,
+    score: entry?.score ?? null, risk:signal.manual?.brokerSized ? signal.manual.risk : position.capitalPlan?.initialRisk ?? estimate?.initialRisk ?? null,
+    riskUnit: 'EUR', riskReason: signal.manual?.brokerSized ? signal.manual.issue : estimate?.reason ?? null, theoretical: !position.entry,
     exit: signal.execution ?? null, reason: signal.reason });
 }
 
@@ -121,7 +121,7 @@ export function alertText(event, date = value => new Date(value).toLocaleString(
 
 export function alertRoute(type) {
   if (type === 'macro') return 'macro';
-  if (['brokerOpen','brokerClose','brokerStop','brokerTarget'].includes(type)) return 'monitor';
+  if (['brokerOpen','brokerClose','brokerChange','brokerStop','brokerTarget'].includes(type)) return 'monitor';
   if (['connection', 'brokerConnection', 'feed'].includes(type)) return 'connection';
   if (['halt', 'loss', 'goal'].includes(type)) return 'capital';
   return type === 'test' ? 'notifications' : 'signals';

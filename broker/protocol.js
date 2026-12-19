@@ -109,8 +109,9 @@ export function demoProtocol({ WebSocket = globalThis.WebSocket, executionAccoun
     return turn;
   }
   async function request(operation, payload, trade, guard) {
-    if ((trade && !Number.isSafeInteger(executionAccount)) ||
-        (executionAccount !== null && (trade || Object.hasOwn(payload ?? {}, 'ctidTraderAccountId')) &&
+    if (trade) throw Object.assign(new Error('Trasporto in sola lettura'), { status: 403 });
+    if (
+        (executionAccount !== null && Object.hasOwn(payload ?? {}, 'ctidTraderAccountId') &&
           payload?.ctidTraderAccountId !== executionAccount)) {
       throw Object.assign(new Error('Conto estraneo al trasporto Pepperstone demo'), { status: 403 });
     }

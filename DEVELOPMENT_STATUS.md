@@ -26,3 +26,7 @@ Baseline `919b9ce`, checkpoint `6ef106e` sul ramo `feature/v4-development`. Buil
 ## V4.0.4 RC · Pepperstone Demo Execution
 
 Candidato da `a80e4b5`. Upgrade OAuth limitato al conto demo, trasporto ufficiale MARKET_RANGE, SL/TP, chiusure e riduzioni, giornale cifrato e riconciliazione, controllo rischio e Kill Switch. Trasporto spento per impostazione predefinita. Il collaudo Pepperstone e il rilascio richiedono autorizzazioni distinte. [Configurazione e rollback](docs/v404-pepperstone-demo.md)
+
+## 4.0.6 RC · Assistente manuale
+
+Sorgenti verificati con gli asset di 4.0.4 (9eb38fe) e 4.0.5 (b659a99). Il client usa il portafoglio demo periodicamente in primo piano e riceve segnali su dati confermati. Accesso ordini negato anche per vecchie app e token con scope trading. Il grant esistente non viene revocato. Nuove connessioni con scope accounts. Il rischio indicativo parte da 0,5% del minore tra saldo ed equity EUR, prima di commissioni e slippage. Verificare sempre margine e condizioni su cTrader. Nessuna garanzia di avvisi con processo sospeso o di rilevare cambiamenti intermedi tra due letture. Firma debug, versionCode 40006. Verifiche mirate in test/manual-v406.test.mjs. Da collaudare sul dispositivo con il feed demo durante la sessione.

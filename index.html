@@ -335,44 +335,13 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <button type="button" id="app-back" aria-label="Torna indietro" hidden>←</button>
   <div id="app-brand"><span class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4m0 16h16M8 15l4-5 4 2 4-6"/></svg></span>Trading Brain</div>
   <div class="header-actions"><button type="button" id="app-connection" data-route="connection"><i aria-hidden="true"></i><span>Connessione</span></button>
-  <button type="button" class="icon-button" data-route="notifications" aria-label="Notifiche"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5z M10 20h4"/></svg></button>
+  <button type="button" hidden class="icon-button" data-route="notifications" aria-label="Notifiche"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5z M10 20h4"/></svg></button>
   <button type="button" class="icon-button" id="app-menu" aria-label="Apri menu principale" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button></div>
 </div>
 <dialog id="main-drawer" class="mobile-sheet" aria-labelledby="drawer-title"><div class="sheet-heading"><h2 id="drawer-title">Menu</h2><button type="button" data-close-sheet aria-label="Chiudi menu">×</button></div><div id="drawer-groups"></div></dialog>
 <main id="app-page">
-<section id="view-home" class="app-screen" aria-labelledby="home-title">
+<section id="view-home" hidden class="app-screen" aria-labelledby="home-title">
   <div class="page-heading"><h1 id="home-title">Dashboard</h1><span class="context-chip">Conto paper</span></div>
-  <section class="prof-card" id="demo-dashboard"><h2>Pepperstone Demo</h2><p id="demo-facts"></p>
-    <p id="demo-plan"></p><p id="demo-assistant" role="status"></p>
-    <div class="terminal-fields">
-      <label>Modalità <select id="demo-mode"><option value="signals">Solo segnali</option><option value="manual">Demo con conferma</option><option value="automatic">Demo automatico</option></select></label>
-      <label>Rischio % <input type="number" id="demo-risk" min="0.05" max="0.50" step="0.05" value="0.25"></label>
-      <button id="demo-start" type="button">Avvia</button><button id="demo-stop" type="button">Ferma</button>
-    </div>
-    <button id="demo-oauth" type="button" hidden>Autorizza trading demo</button>
-    <button id="demo-refresh" type="button">Riconcilia conto</button>
-    <button id="demo-collaudo" type="button">Collaudo demo</button>
-    <button type="button" data-route="connection">Connessione</button>
-    <p id="demo-notice" role="status"></p>
-    <div id="demo-actions"></div>
-    <details><summary>Strategia e mercati</summary><div class="terminal-fields">
-      <label>Catalogo <select id="demo-strategy"></select></label>
-      <label>Mercato <select id="demo-market"></select></label>
-      <label>Timeframe <select id="demo-frame"><option value="auto">Automatico</option><option>M5</option><option>M15</option><option>H1</option><option>H4</option><option>D1</option></select></label>
-      <button id="demo-add-market" type="button">Aggiungi</button>
-      <button type="button" data-route="terminal">Gestisci assegnazioni</button>
-    </div></details>
-  </section>
-  <dialog id="demo-collaudo-dialog" class="mobile-sheet" aria-labelledby="demo-collaudo-title">
-    <div class="sheet-heading"><h2 id="demo-collaudo-title">Collaudo Pepperstone Demo</h2><form method="dialog"><button aria-label="Chiudi collaudo">×</button></form></div>
-    <p id="demo-collaudo-status" role="status"></p>
-    <form id="demo-collaudo-form" class="terminal-fields">
-      <label>Strumento <select name="symbol" required></select></label>
-      <label>Direzione <select name="side" required><option value="">Scegli</option><option>BUY</option><option>SELL</option></select></label>
-      <button type="submit">Prepara preventivo</button>
-    </form>
-    <div id="demo-collaudo-actions"></div>
-  </dialog>
   <details class="prof-card"><summary>Paper, watchlist e strumenti</summary>
   <article class="connection-card"><div><h2 id="home-broker">Connessione broker</h2><p id="home-provider">Verifica della sessione…</p><p id="home-broker-metrics"></p></div><button type="button" data-route="connection"><span>Apri</span></button></article>
   <article class="equity-card" id="home-paper-metrics" hidden>
@@ -398,7 +367,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 </header>
 <div class="bar" id="tfs"></div>
 <div id="broker-chart-quote" hidden></div>
-<div id="chart-statusbar" aria-label="Feed e strategia"><button id="chart-feed" type="button" data-route="diagnostics">Feed in attesa</button><button type="button" data-sheet="strategy-sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>Strategia</span></button></div>
+<div id="chart-statusbar" aria-label="Feed e strategia"><button id="signal-toggle" type="button">Avvia</button><button id="chart-feed" type="button" data-route="connection">Feed in attesa</button><button type="button" data-sheet="strategy-sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>Strategia</span></button></div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="workspace-surface">
 <div class="bar" data-chart-nav aria-label="Navigazione grafico">
@@ -529,10 +498,10 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <div id="scanner-cards"></div>
 </section>
 <section id="view-signals" class="live-view" aria-labelledby="signals-title" hidden>
-  <div class="page-heading"><h1 id="signals-title">Segnali</h1></div>
+  <div class="page-heading"><h1 id="signals-title">Segnali</h1></div><p id="signal-state"></p><details><summary>Rischio per segnale</summary><label>Percentuale demo <input id="manual-risk" type="number" step="any" min="0.01" max="100" inputmode="decimal"></label><p>Calcolo su saldo o equity inferiore. Verifica costi, volume e margine in cTrader.</p></details>
   <p id="signal-copy-status" role="status"></p><div id="professional-signals"></div>
   <h2>Opportunity Radar</h2><div id="signal-opportunities" class="home-list"></div>
-  <div class="prof-controls"><button type="button" data-route="monitor">Trade Monitor</button><button type="button" data-route="decisions">Dettaglio decisioni</button></div>
+  <div class="prof-controls"><button type="button" data-route="decisions">Dettaglio decisioni</button></div>
 </section>
 <section id="view-terminal" class="app-screen mobile-detail" hidden>
   <div class="page-heading"><h1>Strategy Builder</h1></div>
@@ -579,12 +548,12 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <section class="prof-card"><h2>Operazioni chiuse</h2><ol id="journal-trades"></ol>
   <div class="prof-controls"><button type="button" id="journal-prev">Precedenti</button><button type="button" id="journal-next">Successive</button></div></section>
 </section>
-<section id="view-monitor" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Trade</h1></div>
-  <div id="broker-portfolio" class="prof-card"></div>
-  <h2>Posizioni paper</h2><p id="trade-monitor-status" role="status"></p>
+<section id="view-monitor" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Posizioni</h1></div>
+  <p id="account-summary"></p><div id="broker-portfolio" class="prof-card"></div>
+  <details><summary>Archivio paper</summary><p id="trade-monitor-status" role="status"></p>
   <ol id="trade-monitor"></ol>
   <div class="inline-actions"><button type="button" data-proxy="ledger" id="monitor-ledger">Registro operazioni</button><button type="button" data-route="decisions"><span>Dettaglio decisioni</span></button></div>
-</section>
+</details></section>
 <section id="view-capital" class="live-view" aria-labelledby="capital-title" hidden>
   <h1 id="capital-title">Capitale paper</h1>
   <details id="execution-settings">
@@ -900,7 +869,7 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <section id="strategy-recommendations" class="prof-card"><h2>Strategia consigliata</h2><div id="strategy-candidates"></div></section>
 <details id="strategy-manual" class="prof-card" open><summary>Selezione manuale</summary><div id="catalog-strategies" class="catalog-list"></div></details></section><section id="view-profiles" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Profili operativi</h1></div><div class="prof-card"><h2>Timeframe operativo</h2><p id="profile-timeframes"></p><details><summary>Guida ai profili</summary>
 <p>Scalping · M5 per il trigger e M15/H1 per il contesto, secondo la strategia. Intraday · M15 o M5 con conferme H1/H4. Operatività di sessione · M5/M15 per struttura e aperture, M1 per l’osservazione. Analisi swing · H4/D1 per il contesto e la struttura.</p>
-<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="test-notification">Invia notifica di prova</button><button type="button" id="android-notification-settings" hidden>Impostazioni Android</button></div><p id="test-notification-status" role="status"></p><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
+<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="enable-alerts">Attiva avvisi</button><button type="button" id="test-notification">Prova notifica</button><button type="button" id="android-notification-settings" hidden>Impostazioni Android</button></div><p id="test-notification-status" role="status"></p><p>Avvisi locali con app aperta. Controlla sempre il prezzo in cTrader.</p><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
     <summary>Impostazioni avvisi</summary>
     <form id="alerts-form">
       <div id="alert-types"></div>
@@ -913,19 +882,8 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 </section><section id="view-settings" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Impostazioni</h1></div><div class="detail-card"><h2>Applicazione</h2><p id="system-version"></p>  <button id="app-update" type="button" aria-describedby="app-update-status" hidden>Aggiorna applicazione</button>
   <span id="app-update-status" role="status"></span>
 <p id="system-update-copy"></p><label>Tema <select id="theme-choice"><option value="dark">Scuro</option><option value="light">Chiaro</option><option value="system">Sistema</option></select></label></div><section class="prof-card"><h2>Accessi rapidi</h2><div id="shortcut-settings"></div><p id="shortcut-feedback" role="status"></p></section></section>
-<dialog id="demo-confirm" class="mobile-sheet" aria-labelledby="demo-confirm-title">
-  <div class="sheet-heading"><h2 id="demo-confirm-title">Conferma demo</h2><button type="button" data-close-sheet aria-label="Chiudi">×</button></div>
-  <p id="demo-confirm-detail"></p><div class="prof-controls">
-  <button type="button" id="demo-confirm-yes">Conferma</button><button type="button" data-close-sheet>Annulla</button></div>
-</dialog>
-<dialog id="demo-protect" class="mobile-sheet" aria-labelledby="demo-protect-title">
-  <div class="sheet-heading"><h2 id="demo-protect-title">Protezioni demo</h2><button type="button" data-close-sheet aria-label="Chiudi">×</button></div>
-  <form id="demo-protect-form" class="terminal-fields">
-  <label>Stop loss <input name="stop" type="number" min="0" step="any"></label>
-  <label>Take profit <input name="target" type="number" min="0" step="any"></label>
-  <label>Unità da chiudere <input name="volume" type="number" min="0" step=".01"></label>
-  <button>Continua</button></form>
-</dialog>
+
+
 <dialog id="instrument-sheet" class="mobile-sheet" aria-labelledby="instrument-title">
   <div class="sheet-heading"><h2 id="instrument-title">Strumenti</h2><button data-close-sheet type="button" aria-label="Chiudi selettore">×</button></div>
   <label for="instrument-search">Cerca per simbolo o nome</label><input id="instrument-search" type="search" autocomplete="off">

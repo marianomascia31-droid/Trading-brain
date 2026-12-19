@@ -1,14 +1,14 @@
-import { defaultShortcuts, drawerGroups, normalizeShortcuts, shortcuts } from './mobile-preferences.js';
+import { defaultShortcuts, drawerGroups, shortcuts } from './mobile-preferences.js';
 
 const PRIMARY = [...defaultShortcuts, 'more'];
 const OTHER = ['intelligence-menu', 'strategy-menu', 'operation-menu', 'system-menu',
   'connection', 'macro', 'research', 'catalog', 'profiles', 'execution', 'capital',
-  'notifications', 'diagnostics', 'settings', 'replay', 'backtest', 'terminal', 'scanner'];
+  'notifications', 'diagnostics', 'settings', 'replay', 'backtest', 'terminal', 'scanner', 'journal'];
 export const mobileRoutes = Object.freeze([...new Set([...PRIMARY, ...OTHER, 'analysis', 'decisions'])]);
 
 export function routeName(value) {
-  if (value === 'live') return 'chart';
-  return mobileRoutes.includes(value) ? value : 'home';
+  if (value === 'live' || value === 'home') return 'chart';
+  return mobileRoutes.includes(value) ? value : 'chart';
 }
 
 export function primaryRoute(value, previous) {
@@ -24,7 +24,7 @@ export function brokerConnectionMessage(status, savedAccount) {
   if (status.needsAuthorization) return 'Sessione scaduta · ricollega il conto cTrader';
   if (!status.connected && status.error) return status.error;
   if (status.connected && status.selected) {
-    if (status.tradingAuthorized) return 'Conto Pepperstone demo · permesso trading verificato';
+
     return status.selected === savedAccount ? 'Conto demo salvato ripristinato · sola lettura' :
       'Sessione demo attiva · sola lettura';
   }
@@ -39,12 +39,10 @@ export function createMobileShell({ document: page, browser, show }) {
   const full = $('chart-full');
   const drawer = $('main-drawer');
   const pref = $('shortcut-settings');
-  const settingsKey = 'trading-brain-mobile-shortcuts-v403';
+
   const create = (tag, text) => Object.assign(page.createElement(tag), { textContent: text });
   const button = text => Object.assign(create('button', text), { type: 'button' });
-  let tabs;
-  try { tabs = normalizeShortcuts(JSON.parse(browser.localStorage.getItem(settingsKey))); }
-  catch { tabs = [...defaultShortcuts]; }
+  const tabs = [...defaultShortcuts];
   for (const [label, rows] of drawerGroups) {
     const group = create('details', '');
     group.append(create('summary', label));
@@ -79,7 +77,7 @@ export function createMobileShell({ document: page, browser, show }) {
     }));
   }
   drawTabs();
-  let current = 'home', origin = 'home', depth = 0, expanded = false;
+  let current = 'chart', origin = 'chart', depth = 0, expanded = false;
 
   function expand(value) {
     expanded = value;
@@ -138,7 +136,7 @@ export function createMobileShell({ document: page, browser, show }) {
     return true;
   }
 
-  browser.history.replaceState({ tbRoute: 'home', tbDepth: 0, tbRoot: 'home' }, '');
+  browser.history.replaceState({ tbRoute: 'chart', tbDepth: 0, tbRoot: 'chart' }, '');
   browser.addEventListener('popstate', ({ state }) => {
     apply(routeName(state?.tbRoute), state?.tbDepth ?? 0, primaryRoute(state?.tbRoute, state?.tbRoot), true);
   });
@@ -178,22 +176,10 @@ export function createMobileShell({ document: page, browser, show }) {
     drawer.querySelector('[aria-current]')?.closest('details')?.setAttribute('open', '');
     drawer.showModal();
   };
-  pref.onchange = event => {
-    const checked = [...pref.querySelectorAll('input:checked')].map(input => input.value);
-    if (!checked.length || checked.length > 5) {
-      event.target.checked = tabs.includes(event.target.value);
-      $('shortcut-feedback').textContent = 'Scegli da uno a cinque accessi rapidi.';
-      return;
-    }
-    tabs = [...tabs.filter(route => checked.includes(route)), ...checked.filter(route => !tabs.includes(route))];
-    try { browser.localStorage.setItem(settingsKey, JSON.stringify(tabs)); } catch {}
-    $('shortcut-feedback').textContent = 'Accessi rapidi aggiornati.';
-    drawTabs();
-    apply(current, depth, origin);
-  };
+  pref.closest('details')?.setAttribute('hidden','');
   $('app-back').onclick = back;
   full.onclick = () => expand(!expanded);
   browser.tradingBrainBack = back;
   browser.addEventListener('trading-brain-route', event => navigate(event.detail));
-  return { navigate, start: () => apply('home', 0, 'home') };
+  return { navigate, start: () => apply('chart', 0, 'chart') };
 }
