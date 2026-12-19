@@ -36,7 +36,9 @@ test('ogni destinazione e pannello hanno un solo identificativo e sono raggiungi
 test('il grafico mantiene zoom, scorrimento temporale, annullamento e comandi di disegno', () => {
   const chart = html.slice(html.indexOf('<div id="live-workspace"'), html.indexOf('<dialog id="ledger"'));
   for (const id of ['cv', 'wrap', 'tfs', 'menu', 'chart-full']) assert.ok(chart.includes('id="' + id + '"'));
-  assert.deepEqual([...chart.matchAll(/data-chart="([^"]+)"/g)].map(match => match[1]),
+  assert.doesNotMatch(chart,/data-chart-nav/);
+  const controls=html.slice(html.indexOf('<dialog id="drawing-sheet"'),html.indexOf('<dialog id="strategy-sheet"'));
+  assert.deepEqual([...controls.matchAll(/data-chart="([^"]+)"/g)].map(match => match[1]),
     ['left', 'right', 'in', 'out', 'latest', 'undo']);
   for (const tool of ['line', 'dot', 'level', 'crosshair', 'clear']) assert.ok(html.includes('data-t="' + tool + '"'));
 });

@@ -77,3 +77,43 @@ export function deliverable(event, root, now) {
   return Boolean(mark && !mark.manual?.invalidatedAt && now>=mark.observedAt &&
     now<Math.min(mark.observedAt+ENTRY_AGE,mark.manual?.expiresAt??Infinity));
 }
+
+// Hide isolated refresh failures. Only announce recovery for an announced outage.
+export function connectionTransition(link, connected, at) {
+  if (connected) {
+    const announced=link.announced;
+    Object.assign(link,{seen:true,since:null,announced:false});
+    if (announced) return {id:'restore|'+at,at,types:['connection'],reason:'cTrader riconnesso'};
+  } else if (link.seen) {
+    link.since ??= at;
+    if (!link.announced && at-link.since>=60000 && at-(link.last??-Infinity)>=300000) {
+      link.last=at;
+      link.announced=true;
+      return {id:'offline|'+link.since,at,types:['feed'],reason:'Connessione cTrader assente da almeno un minuto'};
+    }
+  }
+}
+
+export function positionAdvice(root, account, positions, status, now) {
+  const advice=root.protectionNotices??={};
+  const active=new Set();
+  for (const row of positions) {
+    const pair=Object.entries(status.symbols??{}).find(([,s])=>s.brokerName===row.symbol);
+    if (!pair || !['BUY','SELL'].includes(row.side)) continue;
+    const [instrument,spec]=pair, quote=status.quotes?.[instrument];
+    const key=[account,row.id,row.stop,row.target].join('|');
+    active.add(key);
+    if (!status.connected || !recent(quote,now,15000) || !positive(quote.bid) || !(quote.ask>=quote.bid) ||
+        quote.bidAt>now || quote.askAt>now || sessionIssue(spec,now)) continue;
+    const buy=row.side==='BUY', price=buy ? quote.bid : quote.ask;
+    const hitStop=positive(row.stop) && (buy ? price<=row.stop : price>=row.stop);
+    const hitTarget=positive(row.target) && (buy ? price>=row.target : price<=row.target);
+    const kind=hitStop?'stop':hitTarget?'target':!positive(row.stop)?'protect':null;
+    if (!kind || advice[key]===kind) continue;
+    advice[key]=kind;
+    recordAlert(root,{id:key+'|'+kind,types:['brokerChange'],instrument,direction:row.side,at:now,
+      reason:(hitStop?'Stop raggiunto · verifica la chiusura manuale':hitTarget?'Target raggiunto · valuta la presa di profitto':
+        'Stop non rilevato · verifica la protezione')+' in cTrader. Nessuna esecuzione confermata.'});
+  }
+  for(const key of Object.keys(advice)) if(!active.has(key)) delete advice[key];
+}

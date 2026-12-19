@@ -248,7 +248,9 @@ export function createLivePanels(documentRoot, handlers) {
     inbox.replaceChildren(...(root.liveAlerts?.events ?? []).slice(0, 50).map(event => {
       const { title, body } = alertText(event);
       const row = make('li', '');
-      row.append(make('strong', title), make('p', body));
+      const technical=['feed','connection','brokerConnection','test'].includes(event.type);
+      if(technical) row.className='technical';
+      row.append(make('strong', (technical?'Sistema · ':'')+title), make('p', body));
       return row;
     }));
     if (!inbox.children.length) inbox.append(make('li', 'Nessun avviso registrato'));

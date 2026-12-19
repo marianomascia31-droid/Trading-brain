@@ -45,10 +45,10 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
     const source = $('broker-source');
     source.querySelector('[value=ctrader]').disabled = !last?.selected && source.value !== 'ctrader';
   }
-  let refreshJob;
+  let refreshJob, retryAfter=0, failures=0;
   function refresh() {
     if (refreshJob) return refreshJob;
-    if (busy) return Promise.resolve(last);
+    if (busy || Date.now()<retryAfter) return Promise.resolve(last);
     refreshJob = readStatus().finally(() => { refreshJob = null; });
     return refreshJob;
   }
@@ -56,14 +56,17 @@ export function createBrokerPanel(panel, { client, onStatus, onSource, onSelect,
     busy = true;
     try {
       last = await client.status();
-      onStatus(last);
+      failures=retryAfter=0;
     } catch (error) {
       if (error.status === 404) last = { configured: false };
       else if (error.code === 'BROKER_STORE') last = { ...last, configured: true, persistent: true, authorized: true, connected: false, quotes: {}, phase: error.phase, error: error.message };
       else if (error.code === 'BROKER_REAUTH') last = { ...last, authorized: false, needsAuthorization: true, connected: false, quotes: {}, phase: error.phase, error: error.message };
       else last = { ...last, connected: false, quotes: {}, phase: error.phase, error: error.message };
-      onStatus(last);
-    } finally { busy = false; show(); }
+      retryAfter=Math.max(error.retryAt||0, Date.now()+Math.min(30000,1500*2**Math.min(failures++,5)));
+    } finally { busy=false; }
+    // Rendering failures must never invalidate a successful OAuth status.
+    try { onStatus(last); show(); }
+    catch { $('broker-diagnostics').textContent='Errore di aggiornamento locale. Nuova lettura al prossimo ciclo.'; }
     return last;
   }
   async function action(run) {

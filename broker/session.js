@@ -89,6 +89,8 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
     },
     onTokenInvalidated() { forceRefresh = true; },
     onDisconnect() {
+      portfolioCache=null;
+      lastAccountRequest=null;
       if (active && !closed) {
         failedPhase = 'websocket';
         setPhase('backoff', 'disconnected');

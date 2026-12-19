@@ -75,6 +75,12 @@ export function createSessionVault({ url, token, key, namespace }, fetcher = glo
     } finally { await send(['EVAL', release, 1, lockKey, lock]).catch(() => {}); }
   }
   return {
+    async setMonitor(id, config) {
+      if (await send(['SET',storageKey(id),seal(id,config),'EX',SESSION_SECONDS])!=='OK') throw unavailable();
+    },
+    async claimNotice(account,id) {
+      return await send(['SET',storageKey('notice:'+account+':'+id),'1','NX','EX',86400*8])==='OK';
+    },
     executionAccount,
     async readExecutionAccount(account) {
       if (!Number.isSafeInteger(account) || account <= 0) throw unavailable();

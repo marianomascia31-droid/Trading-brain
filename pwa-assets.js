@@ -1,4 +1,4 @@
-const BUILD_VERSION = '4.0.6';
+const BUILD_VERSION = '4.0.7';
 const ASSETS = [
   './src/terminal/strategy.js',
   './src/terminal/execution.js',

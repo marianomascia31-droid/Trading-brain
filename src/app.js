@@ -1,4 +1,4 @@
-import { sessionIssue, sizeSignal, observePortfolio, deliverable } from './live/assistant.js';
+import { positionAdvice, connectionTransition, sessionIssue, sizeSignal, observePortfolio, deliverable } from './live/assistant.js';
 import { BUILT_IN, assignStrategy, availableInputs, catalogueProfile, customCandidates, decideCustom, lookup, ruleValue, terminalTasks } from './terminal/strategy.js';
 import { executionTime, observeCustomExit, processTerminalQuote, quoteIsFresh } from './terminal/execution.js';
 import { linkDemoSignal, sampleJournal } from './terminal/journal.js';
@@ -240,6 +240,7 @@ async function activateMarket(source, { restore = false } = {}) {
   }
 }
 
+const linkState={};
 const brokerPanel = createBrokerPanel($('broker-panel'), {
   client: brokerApi, selectedInstrument: () => id,
   onStatus(status) {
@@ -254,15 +255,13 @@ const brokerPanel = createBrokerPanel($('broker-panel'), {
     }
     if (store && marketSource==='ctrader' && !loadingSource) void refreshPortfolio();
     if (statusChanged && liveTab==='notifications') emitLocalAlerts();
+    if (statusChanged && !status.connected) { portfolioTask?.abort(); portfolioAttempt=0; }
     if (marketSource !== 'ctrader' || loadingSource) return;
     scheduleBrokerResume();
-    if (status.connected !== previous.connected && (previous.selected || status.selected)) {
-      const at=Date.now();
-      void change(current=>{
-        recordAlert(current,{id:'gateway|'+Boolean(status.connected)+'|'+at,
-          types:[status.connected?'connection':'feed'],at,reason:status.connected?'cTrader demo riconnesso':'cTrader demo disconnesso'});
-      });
-    }
+    const transition = connectionTransition(linkState,sourceReady(),Date.now());
+    if (transition) void change(root=>{recordAlert(root,transition);}).then(emitLocalAlerts);
+    if(statusChanged && !status.connected) $('remote-state').textContent='Connessione non verificata · stato remoto sconosciuto';
+    if(statusChanged && liveTab==='notifications' && $('remote-box').open) void remoteStatus();
     if (status.selected !== brokerAccount && status.selected && status.connected) {
       void activateMarket('ctrader').catch(error => { sourceError = error.message; render(); });
     } else if (sourceReady() && brokerCalendarChanged(status, previous)) {
@@ -317,8 +316,9 @@ setInterval(() => {
 setInterval(() => {
   void refreshChart();
   void refreshBrokerMinutes();
-  if (liveTab === 'signals' && platform.visible()) renderShellSummary();
-  if (liveTab==='chart' && platform.visible() && state.signals.at(-1)?.manual?.brokerSized && Date.now()-state.signals.at(-1).observedAt < ENTRY_AGE + 24000) render();
+  if (['signals','monitor'].includes(liveTab) && platform.visible()) renderShellSummary();
+  if (liveTab==='chart' && platform.visible() && marketSource==='ctrader' && state.signals.at(-1)?.manual?.brokerSized &&
+      Date.now()-state.signals.at(-1).observedAt < ENTRY_AGE + 24000) render();
 }, 12_000);
 const oauthReturn = new URL(location.href);
 const returnedFromBroker = oauthReturn.searchParams.has('broker');
@@ -568,8 +568,12 @@ function renderShellSummary() {
       ' · Struttura ' + (roles.structure ?? '—') + ' · Contesto ' + (roles.context ?? '—');
   }
   if (liveTab==='monitor') {
+    const at = state.readOnlyPortfolio?.account===brokerAccount ? state.readOnlyPortfolio.at : null;
+    const valid = selectedAccount && platform.online() && at && Date.now()>=at && Date.now()-at<=45000;
+    $('portfolio-time').textContent=at ? (valid?'Ultima lettura':'Dati da aggiornare')+' · '+date(at) : 'In attesa del portafoglio';
+    $('portfolio-time').classList.toggle('stale',!valid);
     const account=selectedAccount;
-    $('account-summary').textContent=account ? 'Demo · Saldo '+(account.balance??'—')+' '+(account.currency??'')+
+    $('account-summary').textContent=account ? (Date.now()-account.at<=45000?'Demo':'Dati conto da aggiornare')+' · Saldo '+(account.balance??'—')+' '+(account.currency??'')+
       ' · Equity '+(account.equity??'—')+' · '+date(account.at) : 'Conto demo non disponibile';
   }
   if (liveTab==='notifications') {
@@ -586,7 +590,7 @@ function renderShellSummary() {
   if (liveTab === 'capital') mobile.account('broker-capital', selectedAccount, Date.now());
   if (liveTab === 'signals') mobile.signals(state, liveQuotes(), Date.now(), signal => {
     const archive = state.multiTimeframe?.[signal.instrument];
-    if (broker && sessionIssue(brokerStatus.symbols?.[signal.instrument],Date.now())) return false;
+    if (broker && (sessionIssue(brokerStatus.symbols?.[signal.instrument],Date.now()) || !quoteIsFresh(liveQuotes()[signal.instrument],Date.now()))) return false;
     if (!sourceReady() || !platform.online() || !archive?.series?.[signal.frame]?.intelligence?.history.length) return false;
     const now = Math.max(Date.now(), archive.asOf);
     const feedState = dataStatus(archive, signal.frame, now);
@@ -618,14 +622,7 @@ function renderShellSummary() {
     $('home-events').replaceChildren(...(events.length ? events.map(event => node('p', italy.format(event.scheduledAt) + ' · ' + event.name)) :
       [node('p', macroRequest ? 'Calendario in aggiornamento.' : 'Nessun evento disponibile dalla fonte corrente.')]));
   }
-  if (liveTab === 'home' || liveTab === 'signals') {
-    const ideas = Object.entries(state.radar ?? {}).filter(([, value]) => Number.isFinite(value.observedAt) &&
-      Date.now() - value.observedAt <= ENTRY_AGE && ['forming', 'confirmed'].includes(value.state)).slice(0, 3);
-    const target = $(liveTab === 'home' ? 'home-setups' : 'signal-opportunities');
-    target.replaceChildren(...(ideas.length ? ideas.map(([symbol, value]) => node('p', symbol + ' · ' +
-      (value.state === 'forming' ? 'Setup in formazione' : 'Setup tecnico osservato') + ' · ' +
-      strategyLabel(value.setup?.strategyId, value.setup?.name))) : [node('p', 'Nessun setup recente disponibile.')]));
-  }
+
 }
 
 function render() {
@@ -803,10 +800,6 @@ function render() {
   const regime = position?.setup?.classifiedRegime ?? mark?.regime ?? usableDecision?.market?.regime ?? position?.setup?.regime;
   if (latestIntelligence?.mode===intelligenceSettings(state).mode && latestIntelligence?.blocked) compact.push(node('span',latestIntelligence.reason));
   if (regime) compact.push(node('span', 'Regime ' + regime));
-  if (position?.setup?.researchMode || position?.strategyId && liveMomentumFilter(position.strategyId) ||
-      !position && (state.decisionMode === ADAPTIVE_SELECTOR || liveMomentumFilter(state.decisionMode))) {
-    compact.push(node('span', 'Paper · validazione indipendente pendente'));
-  }
   if (position?.setup?.setupName) compact.push(node('span', position.setup.setupName));
   if (position) compact.push(node('span', position.capitalStatus === 'denied' ? 'Segnale tecnico' :
     position.entry ? 'Posizione virtuale' : 'Attesa esecuzione'));
@@ -1364,7 +1357,7 @@ async function refreshSeries(instrument, interval, priority, process, requestedM
         recordFeedFailure(monitor, interval, error, Date.now(), priority);
         if (instrument.brokerSource) monitor.series[interval].brokerCalendarAttempt = calendarStamp(instrument);
         if (error.kind !== 'budget' && minimumBars) monitor.series[interval].warmupAttemptAt = startedAt;
-        if (error.kind !== 'budget' && interval === observedFeedFrame(current, instrument.id)) feedAlert(current, instrument.id, interval, 'unavailable', error.message, Date.now());
+        if (error.kind !== 'budget' && !(marketSource==='ctrader' && ['network','timeout'].includes(error.kind)) && interval === observedFeedFrame(current, instrument.id)) feedAlert(current, instrument.id, interval, 'unavailable', error.message, Date.now());
       }
     });
     emitLocalAlerts();
@@ -1808,6 +1801,7 @@ function changeView(next) {
   if (next === 'chart' && store) void refreshChart();
   if (next === 'terminal') terminalPanel.load(state);
   if (next === 'monitor') void refreshPortfolio();
+  if (next==='notifications' && $('remote-box').open) void remoteStatus();
 
 }
 
@@ -1845,7 +1839,7 @@ const mobile = createOperationalMobile({ page: document, format, money: mobileMo
     .map(item => ({ ...item, brokerName: marketSource === 'ctrader' ? brokerStatus.symbols?.[item.id]?.brokerName : null })) }),
   currentSignal: mark => {
     const archive = state.multiTimeframe?.[mark.instrument], now = Date.now();
-    if (marketSource==='ctrader' && sessionIssue(brokerStatus.symbols?.[mark.instrument],now)) return 'unavailable';
+    if (marketSource==='ctrader' && (sessionIssue(brokerStatus.symbols?.[mark.instrument],now) || !quoteIsFresh(liveQuotes()[mark.instrument],now))) return 'unavailable';
     const current = sourceReady() && platform.online() && archive?.series?.[mark.frame]?.intelligence?.history.length ?
       dataStatus(archive, mark.frame, Math.max(now, archive.asOf)) : null;
     const position = state.positions[mark.instrument]?.id === mark.positionId ? state.positions[mark.instrument] :
@@ -2024,10 +2018,14 @@ async function refreshPortfolio() {
   try {
     const data = await brokerApi.portfolio(account, controller.signal);
     if (controller.signal.aborted || account !== brokerAccount || marketSource !== 'ctrader' || !sourceReady()) return;
-    await change(root=>observePortfolio(root,account,data,Date.now()));
-    if (controller.signal.aborted || account!==brokerAccount || marketSource!=='ctrader') return;
+    await change(root=>{
+      observePortfolio(root,account,data,Date.now());
+      if(data.at<=Date.now() && Date.now()-data.at<45000)
+        positionAdvice(root,account,data.positions,brokerStatus,Date.now());
+    });
+    if (controller.signal.aborted || account!==brokerAccount || marketSource!=='ctrader' || !sourceReady()) return;
     emitLocalAlerts();
-    const equity = brokerStatus.account?.equity;
+    const equity = Date.now()-brokerStatus.account?.at<=45000 ? brokerStatus.account?.equity : null;
     const free = Number.isFinite(equity) && Number.isFinite(data.usedMargin) &&
       brokerStatus.account?.currency === data.currency ? equity - data.usedMargin : null;
     const money = value => Number.isFinite(value) && data.currency ? value.toLocaleString('it-IT') + ' ' + data.currency : '—';
@@ -2089,6 +2087,7 @@ async function refreshPortfolio() {
     }
     panel.replaceChildren(...items);
   } catch (error) {
+    if (!controller.signal.aborted) portfolioAttempt=Date.now()-20000;
     if (!controller.signal.aborted) panel.textContent = error.status === 404 ?
       'Il gateway in uso non espone ancora il portafoglio demo. È necessaria la versione server compatibile con Trading Brain 4.0.2.' : error.message;
   } finally { if (portfolioTask === controller) portfolioTask = null; }
@@ -2114,6 +2113,29 @@ function recordManualStates(root, now) {
     });
   }
 }
+let remoteSequence=0;
+async function remoteStatus(action) {
+  const turn=++remoteSequence, button=$('remote-switch'), message=$('remote-state');
+  button.hidden=true;
+  if (marketSource!=='ctrader' || !sourceReady()) {
+    message.textContent='Collega cTrader demo per verificare il servizio.';return;
+  }
+  try {
+    const options=action==='start'?{action,symbol:id,frame,risk:state.manualRisk??0.5,threshold:state.config.threshold}:
+      action==='stop'?{action}:null;
+    const value=await brokerApi.monitor(options);
+    if (turn!==remoteSequence) return;
+    if (!value.available) {message.textContent='Telegram non configurato sul gateway per questo conto.';return;}
+    message.textContent=value.active ? value.symbol+' '+value.frame+' · '+value.state+' · ultimo ciclo '+date(value.last)+
+      ' · soglia '+value.threshold+' · rischio '+value.risk+'%' : 'Fermo · Core Momentum Original · '+id+' '+frame+
+      ' · soglia '+state.config.threshold+' · rischio '+(state.manualRisk??0.5)+'%';
+    if (!value.active && minuteView) {message.textContent='M1 è solo grafico. Seleziona un timeframe operativo.';return;}
+    button.hidden=false;
+    button.textContent=value.active?'Ferma Telegram':'Attiva Telegram per questo mercato';
+    button.onclick=()=>void remoteStatus(value.active?'stop':'start');
+  } catch { if(turn===remoteSequence) message.textContent='Stato remoto non verificabile. Riapri la sezione.'; }
+}
+$('remote-box').ontoggle=()=>{if($('remote-box').open)void remoteStatus();};
 const shell = createMobileShell({ document, browser: globalThis, show: changeView });
 globalThis.addEventListener('trading-brain-notice', event => {
   noticePosition = event.detail;
@@ -2255,7 +2277,7 @@ function resumeMonitoring() {
 }
 platform.lifecycle({ pause: suspendMonitoring, resume: resumeMonitoring, offline() {
   suspendMonitoring();
-  if (sourceReady()) void change(current => {
+  if (sourceReady() && marketSource!=='ctrader') void change(current => {
     const now = Date.now();
     for (const symbol of new Set([id, ...(current.scanner?.watch ?? []), ...Object.keys(current.positions)])) {
       feedAlert(current, symbol, current.positions[symbol]?.frame ?? (isExperimental(current) ? triggerFor(current) : frame),

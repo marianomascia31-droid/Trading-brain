@@ -370,11 +370,6 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <div id="chart-statusbar" aria-label="Feed e strategia"><button id="signal-toggle" type="button">Avvia</button><button id="chart-feed" type="button" data-route="connection">Feed in attesa</button><button type="button" data-sheet="strategy-sheet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4 9 5-9 5-9-5zm9 10-9 5-9-5"/></svg><span>Strategia</span></button></div>
 <div id="feed" role="status">Apertura archivio locale…</div>
 <div id="workspace-surface">
-<div class="bar" data-chart-nav aria-label="Navigazione grafico">
-  <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
-  <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
-  <button data-chart="latest">Ultima</button><button data-chart="undo">Annulla disegno</button>
-</div>
 <output data-chart-cursor aria-label="Candela osservata"></output>
 <div id="wrap"><canvas id="cv" tabindex="0" aria-label="Grafico delle candele e dei segnali. Frecce per scorrere, più e meno per lo zoom."></canvas><div id="chart-empty" hidden><strong id="chart-empty-label"></strong><button type="button" data-route="connection">Controlla la connessione</button></div></div>
 </div>
@@ -498,10 +493,10 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <div id="scanner-cards"></div>
 </section>
 <section id="view-signals" class="live-view" aria-labelledby="signals-title" hidden>
-  <div class="page-heading"><h1 id="signals-title">Segnali</h1></div><p id="signal-state"></p><details><summary>Rischio per segnale</summary><label>Percentuale demo <input id="manual-risk" type="number" step="any" min="0.01" max="100" inputmode="decimal"></label><p>Calcolo su saldo o equity inferiore. Verifica costi, volume e margine in cTrader.</p></details>
-  <p id="signal-copy-status" role="status"></p><div id="professional-signals"></div>
-  <h2>Opportunity Radar</h2><div id="signal-opportunities" class="home-list"></div>
-  <div class="prof-controls"><button type="button" data-route="decisions">Dettaglio decisioni</button></div>
+  <div class="page-heading"><h1 id="signals-title">Segnali</h1></div><p id="signal-state"></p><div class="risk-line"><label>Rischio <input id="manual-risk" type="number" step="any" min="0.01" max="100" inputmode="decimal"> %</label><span>su saldo o equity inferiore</span></div>
+<p id="signal-copy-status" role="status"></p><div id="professional-signals"></div>
+<details><summary>Informazioni avanzate</summary><p>Volumi teorici al segnale. Verifica costi, volume e margine in cTrader.</p>
+<button type="button" data-route="decisions">Dettaglio decisioni</button></details>
 </section>
 <section id="view-terminal" class="app-screen mobile-detail" hidden>
   <div class="page-heading"><h1>Strategy Builder</h1></div>
@@ -549,8 +544,8 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <div class="prof-controls"><button type="button" id="journal-prev">Precedenti</button><button type="button" id="journal-next">Successive</button></div></section>
 </section>
 <section id="view-monitor" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Posizioni</h1></div>
-  <p id="account-summary"></p><div id="broker-portfolio" class="prof-card"></div>
-  <details><summary>Archivio paper</summary><p id="trade-monitor-status" role="status"></p>
+  <p id="portfolio-time" role="status"></p><p id="account-summary"></p><div id="broker-portfolio" class="prof-card"></div>
+  <details hidden><summary>Archivio paper</summary><p id="trade-monitor-status" role="status"></p>
   <ol id="trade-monitor"></ol>
   <div class="inline-actions"><button type="button" data-proxy="ledger" id="monitor-ledger">Registro operazioni</button><button type="button" data-route="decisions"><span>Dettaglio decisioni</span></button></div>
 </details></section>
@@ -869,7 +864,10 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
 <section id="strategy-recommendations" class="prof-card"><h2>Strategia consigliata</h2><div id="strategy-candidates"></div></section>
 <details id="strategy-manual" class="prof-card" open><summary>Selezione manuale</summary><div id="catalog-strategies" class="catalog-list"></div></details></section><section id="view-profiles" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Profili operativi</h1></div><div class="prof-card"><h2>Timeframe operativo</h2><p id="profile-timeframes"></p><details><summary>Guida ai profili</summary>
 <p>Scalping · M5 per il trigger e M15/H1 per il contesto, secondo la strategia. Intraday · M15 o M5 con conferme H1/H4. Operatività di sessione · M5/M15 per struttura e aperture, M1 per l’osservazione. Analisi swing · H4/D1 per il contesto e la struttura.</p>
-<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="enable-alerts">Attiva avvisi</button><button type="button" id="test-notification">Prova notifica</button><button type="button" id="android-notification-settings" hidden>Impostazioni Android</button></div><p id="test-notification-status" role="status"></p><p>Avvisi locali con app aperta. Controlla sempre il prezzo in cTrader.</p><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
+<p>Le impostazioni effettive dipendono dalla strategia. Il timeframe delle posizioni aperte viene mantenuto.</p></details></div><button id="profile-button">Configura profilo</button></section><section id="view-execution" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Paper trading e demo</h1></div><div id="execution-slot"></div></section><section id="view-notifications" class="app-screen mobile-detail" hidden><div class="page-heading"><h1>Notifiche</h1></div><div class="prof-controls"><button type="button" id="enable-alerts">Attiva avvisi</button><button type="button" id="test-notification">Prova notifica</button><button type="button" id="android-notification-settings" hidden>Impostazioni Android</button></div><p id="test-notification-status" role="status"></p><p>Avvisi locali con app aperta.</p><details id="remote-box"><summary>Avvisi Telegram a schermo spento</summary>
+<p id="remote-state">Collega cTrader per verificare la disponibilità.</p>
+<button type="button" hidden id="remote-switch"></button>
+<p>Monitor indipendente del grafico salvato all’attivazione, solo Core Momentum Original e conto demo. Render Free può sospendersi. Telegram riceve i livelli e gli aggiornamenti di posizione.</p></details><h2>Centro notifiche</h2><ol id="alerts-inbox"></ol><details>
     <summary>Impostazioni avvisi</summary>
     <form id="alerts-form">
       <div id="alert-types"></div>
@@ -895,7 +893,12 @@ input::file-selector-button{color:inherit;background:var(--gr);border:1px solid 
   <section class="prof-card" id="guide-broker"><h3>Conto demo in sola lettura</h3><button data-route="connection" type="button">Collega o verifica cTrader</button></section>
   <section class="prof-card"><h3>Capitale per il paper trading</h3><p>Facoltativo per consultare i segnali.</p><button data-route="capital" data-target="capital-edit" type="button">Capitale, rischio e limiti</button></section>
   <section class="prof-card"><h3>Mercati e avvisi</h3><div class="prof-controls"><button data-route="scanner" type="button">Watchlist</button><button id="guide-watchlist" type="button">Aggiungi i mercati principali</button><p id="guide-watchlist-status" role="status"></p><button data-route="notifications" type="button">Notifiche Android</button></div></section>
-</dialog><dialog id="drawing-sheet" class="mobile-sheet" aria-labelledby="drawing-sheet-title"><div class="sheet-heading"><h2 id="drawing-sheet-title">Strumenti di disegno</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div class="bar" id="tools">
+</dialog><dialog id="drawing-sheet" class="mobile-sheet" aria-labelledby="drawing-sheet-title"><div class="sheet-heading"><h2 id="drawing-sheet-title">Strumenti di disegno</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div class="bar" data-chart-nav aria-label="Navigazione grafico">
+  <button data-chart="left" aria-label="Candele precedenti">←</button><button data-chart="right" aria-label="Candele successive">→</button>
+  <button data-chart="in" aria-label="Ingrandisci">+</button><button data-chart="out" aria-label="Riduci">−</button>
+  <button data-chart="latest">Ultima</button><button data-chart="undo">Annulla disegno</button>
+</div>
+<div class="bar" id="tools">
   <button data-t="on" id="onb">OFF</button><button data-t="thr">Soglia 80</button><button data-t="line">Linea</button><button data-t="dot">Punto</button><button data-t="level">Livello</button><button data-t="crosshair">Mirino</button><button data-t="clear">Cancella</button><button data-t="key">Chiave</button><button data-t="ledger">Registro</button>
 </div>
 </dialog><dialog id="strategy-sheet" class="mobile-sheet" aria-labelledby="strategy-sheet-title"><div class="sheet-heading"><h2 id="strategy-sheet-title">Motore decisionale</h2><button type="button" data-close-sheet aria-label="Chiudi pannello">×</button></div><div id="decision-bar">

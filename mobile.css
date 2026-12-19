@@ -71,3 +71,18 @@ html.android-shell #app-header,html.android-shell #app-mode{padding-top:0;paddin
 #view-notifications .prof-controls button{border:1px solid var(--bd);border-radius:10px;padding:8px 12px;min-height:44px}
 #view-notifications #enable-alerts{background:#325ccc;color:white}
 #view-notifications #enable-alerts[aria-pressed=true]{background:var(--sf);color:inherit}
+#drawing-sheet [data-chart-nav]{grid-template-columns:repeat(3,minmax(0,1fr));padding:0 0 10px}
+#drawing-sheet [data-chart-nav] button{min-height:44px}
+#chart-statusbar button{font-size:.82rem;line-height:1.24;white-space:normal;overflow-wrap:anywhere;min-height:42px}
+#chart-statusbar{grid-template-columns:auto minmax(0,1fr) minmax(0,1.22fr)}
+#signal-toggle{min-width:52px;padding:4px 8px}
+#trade-ticket #badge{flex-wrap:wrap;white-space:normal}
+#trade-ticket #ticket-reason{white-space:normal;overflow-wrap:anywhere}
+#view-signals .risk-line{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:.88rem}
+.risk-line span,#portfolio-time{color:var(--mu)}
+.risk-line #manual-risk{width:5.2em;min-height:42px}
+#portfolio-time.stale{color:#f1bc72}
+#remote-box{margin-block:10px;padding:10px;border:1px solid var(--bd);border-radius:10px}
+#remote-switch{min-height:44px}
+#alerts-inbox li{border-inline-start:3px solid #6498f6;padding-inline-start:10px}
+#alerts-inbox li.technical{border-color:var(--bd);color:var(--mu)}

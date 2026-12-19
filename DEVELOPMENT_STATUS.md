@@ -30,3 +30,9 @@ Candidato da `a80e4b5`. Upgrade OAuth limitato al conto demo, trasporto ufficial
 ## 4.0.6 RC · Assistente manuale
 
 Sorgenti verificati con gli asset di 4.0.4 (9eb38fe) e 4.0.5 (b659a99). Il client usa il portafoglio demo periodicamente in primo piano e riceve segnali su dati confermati. Accesso ordini negato anche per vecchie app e token con scope trading. Il grant esistente non viene revocato. Nuove connessioni con scope accounts. Il rischio indicativo parte da 0,5% del minore tra saldo ed equity EUR, prima di commissioni e slippage. Verificare sempre margine e condizioni su cTrader. Nessuna garanzia di avvisi con processo sospeso o di rilevare cambiamenti intermedi tra due letture. Firma debug, versionCode 40006. Verifiche mirate in test/manual-v406.test.mjs. Da collaudare sul dispositivo con il feed demo durante la sessione.
+
+## 4.0.7 RC · Avvisi e monitoraggio in lettura
+
+Base bfe215e. Rimosse le sei azioni dal grafico principale, mantenute nel menu Disegni. Segnali e setup in un solo elenco. Lettura conto e portafoglio datate, archivio paper nascosto. Il client sospende subito le valutazioni senza quotazione valida. Un'interruzione isolata inferiore a 60 secondi non genera la coppia disconnessione/ripristino. La causa del caso del 19 dicembre resta da riscontrare sui log.
+
+77 controlli mirati, Chromium 320–480 px e orizzontale, apertura menu e portafoglio simulato. Verifica di parità dei primi tre segnali osservati su finestre di OHLC archiviate Pepperstone M5 con quotazione, FX e saldo di prova. Nessuna prova del canale remoto reale. Firma debug 40007 confrontata con 40006. Vedi docs/monitor-407.md.

@@ -7,6 +7,7 @@ import { exchangeToken, createDemoSession } from './session.js';
 import { integer, SYMBOLS } from './model.js';
 import { PERIODS } from './protocol.js';
 import { macroFeed } from './macro.js';
+import { createMonitor } from './monitor.js';
 import { demoAuthorization } from './demo-oms.js';
 import { createSessionVault, reauthorization, SESSION_SECONDS } from './vault.js';
 
@@ -61,6 +62,8 @@ export function readSettings(env = process.env) {
     const namespace = createHash('sha256').update(origin.origin + '|' + env.CTRADER_CLIENT_ID).digest('hex').slice(0, 32);
     persistence = { url: endpoint.origin, token, key, namespace };
   }
+  const tokenBot=env.TB_TELEGRAM_BOT_TOKEN?.trim(), chat=env.TB_TELEGRAM_CHAT_ID?.trim();
+  const telegram=/^\d+:[\w-]{25,}$/.test(tokenBot??'') && /^[1-9]\d{3,18}$/.test(chat??'') ? {token:tokenBot,chat} : null;
   const executionFlag = env.CTRADER_EXECUTION_ENABLED?.trim() ?? 'false';
   const executionAccount = integer(env.CTRADER_EXECUTION_ACCOUNT?.trim());
   if (!['false','true'].includes(executionFlag) ||
@@ -68,7 +71,7 @@ export function readSettings(env = process.env) {
     throw new BrokerConfigurationError('Trasporto demo richiede HTTPS, vault e CTRADER_EXECUTION_ACCOUNT nella allowlist');
   }
   return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback', enabled: true,
-    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, executionEnabled:false, executionAccount, ...(persistence ? { persistence } : {}) };
+    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, telegram, executionEnabled:false, executionAccount, ...(persistence ? { persistence } : {}) };
 }
 
 export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot,
@@ -124,6 +127,9 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     if (!vault) return active && same(value, active.id) ? active : null;
     const id = vault.browserId(value);
     if (!id) return null;
+    return restoreSession(id);
+  }
+  async function restoreSession(id) {
     const current = restored.get(id);
     if (current && Date.now() - current.verifiedAt < STORE_CHECK) return current;
     if (!restoring.has(id)) {
@@ -158,6 +164,14 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     }
   }
   const readMacro = macroFeed();
+  const monitor=createMonitor({vault,account:settings.executionAccount,telegram:settings.telegram,
+    session:async id=>{
+      const session=await restoreSession(id);
+      if(session) session.expires=Date.now()+THIRTY_MINUTES;
+      return session;
+    }});
+  const watch=monitor.enabled ? setInterval(monitor.tick,30000) : null;
+  watch?.unref();
   const sweep = setInterval(cleanup, 30_000);
   sweep.unref();
   const server = http.createServer(async (req, res) => {
@@ -322,6 +336,16 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
       if (!authenticated) { json(res, 401, { code: 'BROKER_SESSION', error: 'Sessione demo da collegare' }); return; }
       authenticated.expires = Date.now() + THIRTY_MINUTES;
       const demo = authenticated.demo;
+      if(action==='monitor' && ['GET','POST'].includes(req.method)) {
+        const status=await demo.status({deferred:true});
+        if (!monitor.enabled || status.selected!==settings.executionAccount) {
+          json(res,200,{available:false});return;
+        }
+        try {
+          json(res,200,await monitor.configure(authenticated.id,req.method==='POST'?url.searchParams:null,demo));
+        } catch {json(res,503,{error:'Verifica account demo, calendario e disponibilità del monitor.'});}
+        return;
+      }
       if (action === 'status' && req.method === 'GET') {
         const deferred = req.headers.prefer === 'respond-async';
         const status = await demo.status({ deferred });
@@ -407,6 +431,6 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     }
   });
   server.requestTimeout = 30_000;
-  server.on('close', () => { clearInterval(sweep); active?.demo.close(); for (const session of restored.values()) session.demo.close(); });
+  server.on('close', () => { clearInterval(watch); clearInterval(sweep); active?.demo.close(); for (const session of restored.values()) session.demo.close(); });
   return server;
 }

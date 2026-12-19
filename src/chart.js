@@ -293,7 +293,7 @@ export function createChart(canvas, wrap) {
     const action = { '+': 'in', '-': 'out', ArrowLeft: 'left', ArrowRight: 'right', End: 'latest' }[event.key];
     if (action) { event.preventDefault(); commands[action](); }
   };
-  wrap.parentElement.querySelector('[data-chart-nav]')?.addEventListener('click', event => {
+  (wrap.id==='wrap' ? document.querySelector('#drawing-sheet [data-chart-nav]') : wrap.parentElement.querySelector('[data-chart-nav]'))?.addEventListener('click', event => {
     const command = event.target.closest('button')?.dataset.chart;
     commands[command]?.();
   });

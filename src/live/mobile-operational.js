@@ -1,5 +1,5 @@
 import { manualSignal, searchInstruments, SIGNAL_LABELS, sparkline } from './professional.js';
-import { strategyReason } from '../strategies/names.js';
+import { strategyLabel, strategyReason } from '../strategies/names.js';
 
 export function createOperationalMobile({ page, getMarket, switchInstrument, openBroker, copy, currentSignal, format, money, date }) {
   const $ = id => page.getElementById(id);
@@ -143,7 +143,7 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
       card.append(make('p','Ingresso di riferimento '+price(mark.reference)+' · '+(info.lots??'—')+' lotti'),
         make('p','SL '+price(stop)+' · TP '+price(take)+' · R/R '+(info.ratio?.toFixed(2)??'—')),
         make('p','Scadenza '+date(expiry)+' · '+(strategyReason(mark.reason)||'Motivazione non registrata')));
-      if (info.issue) card.append(make('small',info.issue));
+      if (info.issue && !info.lots) card.append(make('small',info.issue));
       const details = make('details', '');
       details.dataset.signal = mark.id;
       details.open = mark === requested || [...target.querySelectorAll('details[open]')].some(item => item.dataset.signal === mark.id);
@@ -168,6 +168,16 @@ export function createOperationalMobile({ page, getMarket, switchInstrument, ope
       if (status === 'available') card.append(button('Apri cTrader', check(openBroker)));
       card.append(details);
       cards.push(card);
+    }
+    for (const [symbol,idea] of Object.entries(root.radar??{})) {
+      if (!['forming','confirmed'].includes(idea.state) || !(idea.observedAt<=now && now-idea.observedAt<300000) ||
+          !isCurrent({instrument:symbol,frame:idea.frame??idea.setup?.frame}) ||
+          ordered.some(item=>item.instrument===symbol && item.observedAt>=idea.observedAt)) continue;
+      const row=make('article','');
+      row.className='prof-card';
+      row.append(make('strong',symbol+' · '+(idea.state==='forming'?'In formazione':'Setup tecnico')),
+        make('p',strategyLabel(idea.setup?.strategyId,idea.setup?.name)+' · '+date(idea.observedAt)+' · Nessun ingresso'));
+      cards.push(row);
     }
     target.replaceChildren(...(cards.length ? cards : [make('p', 'NO TRADE · Nessun segnale BUY o SELL registrato per questa fonte.')]));
     if (focused) {
