@@ -350,14 +350,18 @@ export function createDemoSession(settings, credentials, { protocol = demoProtoc
       }), pair: pair.label,
         calendar: pair.calendar, inverse: pair.inverse };
     },
-    async portfolio(requestedAccount) {
+    async portfolio(requestedAccount,{fresh=false}={}) {
       await ready();
       const requireAccount = () => {
         if (closed || chosen === null || chosen !== requestedAccount) throw Object.assign(new Error('Conto demo cambiato'), { status: 403 });
       };
       requireAccount();
-      if (portfolioCache?.account === requestedAccount && now() - portfolioCache.value.at < 20_000) return portfolioCache.value;
-      if (portfolioJob?.account === requestedAccount) return portfolioJob.promise;
+      if (!fresh && portfolioCache?.account === requestedAccount && now() - portfolioCache.value.at < 20_000) return portfolioCache.value;
+      if (portfolioJob?.account === requestedAccount) {
+        if (!fresh) return portfolioJob.promise;
+        await portfolioJob.promise;
+        requireAccount();
+      }
       const job = { account: requestedAccount };
       job.promise = recoverRead(async () => {
         requireAccount();

@@ -1,3 +1,4 @@
+import {scanSelective, positionBlock, refreshSignal, formatSelective, VERSION} from './selective.js';
 import { initialState, processBatch, ENTRY_AGE } from '../src/engine.js';
 import { instrumentFor, frames, GRACE } from '../src/market.js';
 import { validateHistory } from '../src/broker/client.js';
@@ -56,9 +57,9 @@ export async function sendTelegram(config,text,fetcher=fetch) {
 }
 
 // One private, pinned demo account. No network activity unless explicitly enrolled.
-export function createMonitor({vault,account,telegram,session,clock=Date.now,send=sendTelegram}) {
+export function createMonitor({vault,account,telegram,session,clock=Date.now,send=sendTelegram,selective=false}) {
   const enabled=Boolean(vault && account && telegram);
-  let busy=false, state='In attesa', engine=initialState(), epoch, next=0, last;
+  let lastDecision,cache={},busy=false, state='In attesa', engine=initialState(), epoch, next=0, last;
   const key='assistant-v407:'+account;
   async function configure(id,params,broker) {
     if(!enabled) return {available:false};
@@ -71,7 +72,7 @@ export function createMonitor({vault,account,telegram,session,clock=Date.now,sen
       await vault.update(key,record=>record.id===id?null:record);
     }
     const saved=await vault.read(key);
-    return {available:true,active:saved?.id===id,...(saved?.id===id?
+    return {available:true,strategy:selective?VERSION:'Core Momentum Original',active:saved?.id===id,...(saved?.id===id?
       {symbol:saved.symbol,frame:saved.frame,risk:saved.risk,threshold:saved.threshold,last,state}:{})};
   }
   async function tick() {
@@ -80,7 +81,7 @@ export function createMonitor({vault,account,telegram,session,clock=Date.now,sen
     try {
       const cfg=await vault.read(key);
       if (!cfg) return;
-      if(epoch!==cfg.since) {epoch=cfg.since;engine=initialState();next=0;}
+      if(epoch!==cfg.since) {epoch=cfg.since;cache={};lastDecision=null;engine=initialState();next=0;}
       const active=await session(cfg.id);
       if(!active) {state='Sessione da verificare';return;}
       const demo=active.demo, status=await demo.status();
@@ -94,15 +95,28 @@ export function createMonitor({vault,account,telegram,session,clock=Date.now,sen
       state=sessionIssue(spec,now) || (!quoteIsFresh(status.quotes?.[symbol],now)?'Attesa quotazione':'Monitoraggio');
       if(state==='Monitoraggio' && now>=next) {
         try {
-          const history=await demo.history(symbol,frame,now,undefined,310,account);
-          const fresh=await demo.status();
-          const signal=scanMarket(engine,cfg,fresh,history,clock());
-          if(signal) events.push(signal);
-          const info=engine.series[symbol+'|'+frame]?.info;
-          if (!info?.healthy) state='Storico da verificare';
-          next=Math.max(now+20000,(info?.lastConfirmed??0)+frames[frame].ms+GRACE);
-        } catch { state='Recupero storico'; }
+          if(selective) {
+            const decision=await scanSelective({demo,cfg,vault,clock,portfolio,cache});
+            lastDecision=state=VERSION+' · '+decision.action+' · '+decision.reason;
+            if(decision.action!=='NO TRADE') {
+              events.unshift(decision);
+              lastDecision='NO TRADE · setup già elaborato, attesa riarmo';
+              state='Verifica finale del segnale';
+            }
+            next=Math.floor((now-GRACE)/frames.M5.ms+1)*frames.M5.ms+GRACE;
+            if(decision.reason.startsWith('Storico') || decision.reason.startsWith('Sessione')) next=now+20000;
+          } else {
+            const history=await demo.history(symbol,frame,now,undefined,310,account);
+            const fresh=await demo.status();
+            const signal=scanMarket(engine,cfg,fresh,history,clock());
+            if(signal && !positionBlock(portfolio,spec.brokerName,clock())) events.push(signal);
+            const info=engine.series[symbol+'|'+frame]?.info;
+            if (!info?.healthy) state='Storico da verificare';
+            next=Math.max(now+20000,(info?.lastConfirmed??0)+frames[frame].ms+GRACE);
+          }
+        } catch { state='NO TRADE · recupero dati';cache={}; }
       }
+      if(selective && state==='Monitoraggio') state=lastDecision??'NO TRADE · attesa M5';
       last=clock();
       if(events.length || !cfg.positions || JSON.stringify(cfg.positions.positions)!==JSON.stringify(root.readOnlyPortfolio?.positions) ||
           last-cfg.positions.at>=300000) {
@@ -113,18 +127,31 @@ export function createMonitor({vault,account,telegram,session,clock=Date.now,sen
         if(event.expires && clock()>=event.expires) continue;
         const saved=await vault.read(key);
         if(saved?.id!==cfg.id || saved.since!==cfg.since) break;
-        if(!await vault.claimNotice(account,event.id)) continue;
+
         const {title,body}=alertText(event,at=>new Date(at).toLocaleString('it-IT',{timeZone:'Europe/Rome'}));
         try {
+          let message=title+'\n'+body;
           if (event.expires) {
+            // Bypass the dashboard cache before issuing a manual entry suggestion.
+            const reconciled=await demo.portfolio(account,{fresh:true});
             const live=await demo.status();
             if(!live.connected || live.selected!==account || !quoteIsFresh(live.quotes?.[symbol],clock()) ||
                sessionIssue(live.symbols?.[symbol],clock()) || clock()>=event.expires) continue;
+            const block=positionBlock(reconciled,live.symbols?.[symbol]?.brokerName,clock());
+            if(block) { lastDecision=state='NO TRADE · '+block;continue; }
+            if(event.action) {
+              const updated=refreshSignal(event,cfg,live,clock());
+              if(!updated) {lastDecision=state='NO TRADE · preventivo non più valido';continue;}
+              message=formatSelective(updated,live.symbols[symbol].digits);
+            }
             const quote=live.quotes[symbol];
             if(event.type==='buy' ? quote.bid<=event.stop || quote.ask>=event.target :
               quote.ask>=event.stop || quote.bid<=event.target) continue;
           }
-          await send(telegram,title+'\n'+body);
+          if(!await vault.claimNotice(account,event.id)) continue;
+          if(event.expires && clock()>=event.expires) continue;
+          await send(telegram,message);
+          if(event.action) state=VERSION+' · '+event.action+' inviato · attesa riarmo';
         }
         catch {state='Verifica consegna Telegram';}
       }

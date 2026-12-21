@@ -71,7 +71,7 @@ export function readSettings(env = process.env) {
     throw new BrokerConfigurationError('Trasporto demo richiede HTTPS, vault e CTRADER_EXECUTION_ACCOUNT nella allowlist');
   }
   return { origin: origin.origin, secure: origin.protocol === 'https:', redirect: origin.origin + PREFIX + 'callback', enabled: true,
-    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, telegram, executionEnabled:false, executionAccount, ...(persistence ? { persistence } : {}) };
+    clientId: env.CTRADER_CLIENT_ID, clientSecret: env.CTRADER_CLIENT_SECRET, allowed, symbols, telegram, selective:env.TB_TELEGRAM_STRATEGY==='selective', executionEnabled:false, executionAccount, ...(persistence ? { persistence } : {}) };
 }
 
 export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessionFactory = createDemoSession, root = appRoot,
@@ -164,7 +164,7 @@ export function createBrokerServer(settings, { fetcher = globalThis.fetch, sessi
     }
   }
   const readMacro = macroFeed();
-  const monitor=createMonitor({vault,account:settings.executionAccount,telegram:settings.telegram,
+  const monitor=createMonitor({vault,selective:settings.selective,account:settings.executionAccount,telegram:settings.telegram,
     session:async id=>{
       const session=await restoreSession(id);
       if(session) session.expires=Date.now()+THIRTY_MINUTES;

@@ -1,0 +1,38 @@
+{
+  "sample": "development",
+  "sha256": "995e9c59005552b0a6c8e34eadbf3ac678855adbd740ec2c18c87c4a94c7bcec",
+  "total": 2218,
+  "common": 1487,
+  "first": "2026-12-02T08:01:00.000Z",
+  "last": "2026-12-09T21:56:00.000Z",
+  "original": {
+    "signals": 264,
+    "buy": 128,
+    "score80": 218,
+    "flips5m": 1,
+    "valid30m": 263,
+    "mean30m": -2.0851711026615836,
+    "afterSpread": -2.2851711026615837,
+    "positiveAfterSpread": 117
+  },
+  "selective": {
+    "signals": 5,
+    "buy": 5,
+    "score80": 1,
+    "flips5m": 0,
+    "valid30m": 5,
+    "mean30m": 18.230000000000018,
+    "afterSpread": 18.03000000000002,
+    "positiveAfterSpread": 5
+  },
+  "reasons": {
+    "H1 laterale o non allineato": 399,
+    "Struttura M15 incompatibile": 534,
+    "Direzione o soglia tecnica": 119,
+    "H1 direzionale · rottura M15 · breakout e momentum M5": 5,
+    "Setup già segnalato, attesa invalidazione M15": 275,
+    "Attesa nuova rottura M15 confermata": 147,
+    "Breakout M5 non confermato": 7,
+    "Volatilità M5": 1
+  }
+}
